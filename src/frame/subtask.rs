@@ -43,6 +43,7 @@ pub enum SubtaskDirection {
         policy: crate::backup::RestorePolicy,
         restore_hardlinks: bool,
         restore_mtime: bool,
+        remote_copy_source: Option<DataLocation>,
     },
 }
 
@@ -511,6 +512,7 @@ pub fn run_restore_subtask(
         policy,
         restore_hardlinks,
         restore_mtime,
+        remote_copy_source,
     } = &config.direction
     else {
         return Err(SubtaskError::Engine(
@@ -531,6 +533,7 @@ pub fn run_restore_subtask(
     .restore_mtime(*restore_mtime)
     .worker_count(config.worker_count)
     .sync_writes(config.sync_writes)
+    .remote_copy_source(remote_copy_source.clone())
     .aggregate_config(config.aggregate_config);
 
     match restore_target {

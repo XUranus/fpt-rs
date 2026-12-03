@@ -22,6 +22,13 @@ use crate::scanner::options::ScanOption;
 
 const DOWNLOAD_CHUNK: u32 = 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadScope {
+    Full,
+    /// Download everything except D_REPO data (manifest, M_REPO, C_REPO).
+    MetadataOnly,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct DownloadStats {
     pub files: u64,
@@ -32,6 +39,66 @@ pub struct DownloadStats {
 
 /// Recursively download the NFS location into `dest`.
 pub async fn download_tree(location: &NfsLocation, dest: &Path) -> Result<DownloadStats, String> {
+    download_tree_with_scope(location, dest, DownloadScope::Full).await
+}
+
+/// Download a single file relative to the NFS location root.
+pub async fn download_single(
+    location: &NfsLocation,
+    rel_path: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    let pool = NfsConnectionPool::new(location)
+        .await
+        .map_err(|e| format!("NFS connect failed: {e}"))?;
+    let root_fh = pool.root_fh();
+    let cache = new_file_handle_cache();
+    let fh = resolve_path(&pool, &cache, rel_path, &root_fh)
+        .await
+        .map_err(|e| format!("resolve {rel_path}: {e}"))?;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut out = std::fs::File::create(dest).map_err(|e| format!("create {:?}: {e}", dest))?;
+    let mut offset = 0u64;
+    loop {
+        let res = {
+            let mut conn = pool.acquire().await;
+            conn.read(&READ3args {
+                file: fh.clone(),
+                offset,
+                count: DOWNLOAD_CHUNK,
+            })
+            .await
+        };
+        match res {
+            Ok(Nfs3Result::Ok(ok)) => {
+                let data = ok.data.0.as_ref();
+                if data.is_empty() {
+                    break;
+                }
+                use std::io::Write;
+                out.write_all(data)
+                    .map_err(|e| format!("write {:?}: {e}", dest))?;
+                offset += data.len() as u64;
+                if ok.eof {
+                    break;
+                }
+            }
+            Ok(Nfs3Result::Err((stat, _))) => {
+                return Err(format!("read {rel_path}: NFS error {stat:?}"))
+            }
+            Err(e) => return Err(format!("read {rel_path}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+pub async fn download_tree_with_scope(
+    location: &NfsLocation,
+    dest: &Path,
+    scope: DownloadScope,
+) -> Result<DownloadStats, String> {
     let pool = Arc::new(
         NfsConnectionPool::new(location)
             .await
@@ -68,7 +135,7 @@ pub async fn download_tree(location: &NfsLocation, dest: &Path) -> Result<Downlo
     let mut first_error: Option<String> = None;
 
     while let Some(batch) = rx.recv().await {
-        if let Err(e) = download_batch(&pool, &cache, &root_path, dest, batch, &mut stats).await {
+        if let Err(e) = download_batch(&pool, &cache, &root_path, dest, batch, &mut stats, scope).await {
             log::warn!("NFS download: {e}");
             first_error.get_or_insert(e);
         }
@@ -96,8 +163,14 @@ async fn download_batch(
     dest: &Path,
     batch: DirBatchScanResult,
     stats: &mut DownloadStats,
+    scope: DownloadScope,
 ) -> Result<(), String> {
     let rel_dir = relative_path(root_path, &batch.dir.path)?;
+    if scope == DownloadScope::MetadataOnly
+        && rel_dir.components().next().map(|c| c.as_os_str()) == Some(std::ffi::OsStr::new("D_REPO"))
+    {
+        return Ok(());
+    }
     let local_dir = dest.join(&rel_dir);
     std::fs::create_dir_all(&local_dir).map_err(|e| format!("create {:?}: {e}", local_dir))?;
     #[cfg(unix)]

@@ -271,6 +271,8 @@ struct BackupTaskSpec {
     #[serde(default)]
     verify: bool,
     #[serde(default)]
+    resume: Option<PathBuf>,
+    #[serde(default)]
     scan_filters: ScanPathFilterSpec,
     #[serde(default = "default_nfs_connections")]
     nfs_connections: usize,
@@ -1170,6 +1172,7 @@ fn run_backup_task(spec: &BackupTaskSpec) -> Result<TaskStats, Box<dyn std::erro
         worker_count: spec.workers,
         sync_writes: spec.sync,
         verify: spec.verify,
+        resume_copy: spec.resume.clone(),
         #[cfg(feature = "smb")]
         smb_connection_count: spec.smb_connections.max(1),
         #[cfg(feature = "smb")]

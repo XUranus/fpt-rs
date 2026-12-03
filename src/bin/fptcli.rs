@@ -94,6 +94,10 @@ enum Commands {
         #[arg(long, action = clap::ArgAction::SetTrue)]
         verify: bool,
 
+        /// Resume an existing COPY directory instead of creating a new one
+        #[arg(long, value_name = "DIR")]
+        resume: Option<PathBuf>,
+
         /// Include hidden files and directories
         #[arg(long, action = clap::ArgAction::SetTrue)]
         scan_hidden: bool,
@@ -420,6 +424,7 @@ struct BackupCliArgs {
     mtime: bool,
     sync: bool,
     verify: bool,
+    resume: Option<PathBuf>,
     scan_hidden: bool,
     follow_symlinks: bool,
     no_scan_acl: bool,
@@ -482,6 +487,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         mtime,
         sync,
         verify,
+        resume,
         scan_hidden,
         follow_symlinks,
         no_scan_acl,
@@ -585,6 +591,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         worker_count: workers,
         sync_writes: sync,
         verify,
+        resume_copy: resume,
         #[cfg(feature = "smb")]
         smb_connection_count: smb_connections.max(1),
         #[cfg(feature = "smb")]
@@ -852,6 +859,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mtime,
             sync,
             verify,
+            resume,
             scan_hidden,
             follow_symlinks,
             no_scan_acl,
@@ -890,6 +898,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mtime,
             sync,
             verify,
+            resume,
             scan_hidden,
             follow_symlinks,
             no_scan_acl,

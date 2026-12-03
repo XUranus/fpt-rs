@@ -97,6 +97,19 @@ def _verify_test_dataset(original: Path, restored: Path) -> list[str]:
         elif src.stat().st_size > 0 and file_hash(src) != file_hash(dst):
             errors.append(f"content mismatch: {rel}")
 
+    # symlink (created by _create_test_dataset when supported)
+    src_link = original / "my_link"
+    if src_link.is_symlink():
+        dst_link = restored / "my_link"
+        if not dst_link.is_symlink():
+            errors.append("missing symlink: my_link")
+        else:
+            try:
+                if os.readlink(dst_link) != os.readlink(src_link):
+                    errors.append("symlink target mismatch: my_link")
+            except OSError as e:
+                errors.append(f"symlink read failed: my_link: {e}")
+
     # check empty dirs
     for src in sorted(original.rglob("*")):
         if src.is_dir() and not any(src.iterdir()):
@@ -159,10 +172,18 @@ def test_transport_matrix(
         copy_dir = find_copy_dir(backup_root)
         assert copy_dir is not None, f"No COPY_* dir found on {tgt_transport.value}"
 
-        # restore to target mount
+        # restore to the target transport using URLs for remote endpoints.
         restore_root = tgt_mount / f"_test_restore_{test_id}"
         restore_root.mkdir(parents=True, exist_ok=True)
-        rs = fpt.restore(str(copy_dir), str(restore_root), timeout=120, log_name="restore")
+        if tgt_transport == Transport.LOCAL:
+            copy_loc = str(copy_dir)
+            restore_loc = str(restore_root)
+        else:
+            copy_loc = transport_location(
+                tgt_transport, f"_test_backup_{test_id}/{copy_dir.name}"
+            )
+            restore_loc = transport_location(tgt_transport, f"_test_restore_{test_id}")
+        rs = fpt.restore(copy_loc, restore_loc, timeout=180, log_name="restore")
         fpt.assert_success(rs, f"Restore {src_transport.value}→{tgt_transport.value} failed: ")
 
         # verify restored data matches original

@@ -961,3 +961,50 @@
 ### 29.3 说明
 - SMB symlink 依赖服务端对 `FSCTL_SET_REPARSE_POINT`/`IO_REPARSE_TAG_SYMLINK` 的支持；Samba/Windows 行为可能不同。
 - 绝对目标使用 absolute flag，相对目标使用 relative flag；路径暂不添加 `\??\` 前缀，若目标为 Windows 绝对路径可能需要服务端适配。
+
+---
+
+## 30. 第二十轮执行进度：真实 NFS/SMB 验证、按需 staging、格式版本、错误与续跑
+
+### 30.1 真实 NFS/SMB 验证（1）
+- 使用本机 NFSv4（`/mnt/nfs`）与 SMB/CIFS（`/mnt/smb`）完成 3×3 transport matrix。
+- 测试改为远端恢复目标使用 URL，覆盖：
+  - NFS/SMB 作为 backup target；
+  - NFS/SMB 作为 restore copy source（staging）；
+  - NFS/SMB 作为 restore target；
+  - SMB symlink reparse 恢复；
+  - NFS SYMLINK3 恢复。
+- 修复：NFS 多 subtask 并发时连接数放大导致挂起；按 `jobs` 缩放每个 subtask 的 NFS 连接数。
+- 结果：transport matrix 9/9 通过；smoke 全量 33 passed（含远端）。
+
+### 30.2 按需 staging（3）
+- NFS/SMB 下载器增加 `DownloadScope::{Full, MetadataOnly}`。
+- 恢复远端 **普通全量副本**（非聚合、单副本链）时：
+  - 只下载 manifest/M_REPO/C_REPO；
+  - D_REPO 数据通过新增 `RestoreSource::Nfs/Smb` 按需远程读取；
+  - 远端源连接数同样按 `jobs` 缩放；
+  - `--verify` 会强制完整 staging，保证校验可用。
+- 聚合副本、增量链仍使用完整 staging（后续可继续按需化）。
+
+### 30.3 格式版本（5/6）
+- `FORMAT_VERSION` 提升为 `2`。
+- 旧版本副本不再保证可读；按“未发行状态直接覆盖”处理。
+- Meta 固定记录 + XMeta 手写编码成为唯一写入格式。
+
+### 30.4 错误传播与续跑（9/10）
+- `spawn_backup` 失败会计入 `files_failed`，不再静默成功。
+- Restore 硬失败会计入 `files_failed`，由 subtask 返回 PartialFailure。
+- 新增扫描状态：`SCAN_<uuid>.RUNNING/DONE`。
+- 新增 `--resume <COPY_DIR>`：
+  - 复用已有 COPY；
+  - 要求 `SCAN_<uuid>.DONE` 存在，否则拒绝；
+  - 已完成的 phase subtask 通过 `CTRL_<phase>_<control>.DONE` 跳过；
+  - 适用于 copy/post-copy 阶段中断后的恢复。
+- 恢复完成后清理远端 staging（`RESTORE_*` / `CHAIN_*`）与 `RESTORE_PLAN_*`。
+
+### 30.5 验证
+- `cargo test`：42 passed
+- `cargo +1.89.0 check --all-features`：通过
+- `cargo +1.89.0 build --release --features nfs,smb`：通过
+- `pytest tests/smoke/`（含真实 NFS/SMB）：33 passed, 4 skipped
+- 新增 `test_resume.py`；transport matrix 现在校验 symlink。

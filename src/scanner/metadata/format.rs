@@ -9,7 +9,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub const META_MAGIC: [u8; 8] = *b"FPTMETA\0";
 pub const CACHE_MAGIC: [u8; 8] = *b"FPTCACH\0";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 pub const HEADER_SIZE: u32 = 16;
 
 #[derive(Debug, Clone, Copy)]

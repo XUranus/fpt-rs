@@ -68,9 +68,11 @@ pub fn spawn_backup(
             }
         };
 
+        let stats = std::sync::Arc::clone(&params.stats);
         rt.block_on(async {
             if let Err(e) = run_backup(source_location, target_location, params).await {
                 eprintln!("backup failed: {e}");
+                stats.inc_files_failed();
             }
         });
 

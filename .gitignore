@@ -22,3 +22,6 @@ Cargo.lock
 .codegraph/
 __pycache__/
 *.pyc
+
+# Local agent tooling
+.perch/

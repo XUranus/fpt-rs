@@ -152,11 +152,149 @@ impl SourceReader for LocalRepoRestoreSource {
     }
 }
 
+/// Restore data source: local staged repo or a remote D_REPO.
+#[derive(Clone)]
+pub enum RestoreSource {
+    Local(LocalRepoRestoreSource),
+    #[cfg(feature = "nfs")]
+    Nfs(NfsRestoreSource),
+    #[cfg(feature = "smb")]
+    Smb(SmbRestoreSource),
+}
+
+impl SourceReader for RestoreSource {
+    fn read_block(
+        &self,
+        block: CopyBlock,
+    ) -> futures_util::future::BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
+        match self {
+            RestoreSource::Local(source) => source.read_block(block),
+            #[cfg(feature = "nfs")]
+            RestoreSource::Nfs(source) => source.read_block(block),
+            #[cfg(feature = "smb")]
+            RestoreSource::Smb(source) => source.read_block(block),
+        }
+    }
+}
+
+#[cfg(feature = "nfs")]
+#[derive(Clone)]
+pub struct NfsRestoreSource {
+    source: crate::nfs::backup::transport::NfsSource,
+}
+
+#[cfg(feature = "nfs")]
+impl NfsRestoreSource {
+    pub fn new(
+        pool: std::sync::Arc<crate::nfs::connection::NfsConnectionPool>,
+        buffer_size: usize,
+    ) -> Self {
+        let root_fh = pool.root_fh();
+        let read_chunk = pool.server_rtmax;
+        Self {
+            source: crate::nfs::backup::transport::NfsSource {
+                pool,
+                dir_cache: crate::nfs::backup::reader::new_file_handle_cache(),
+                root_fh,
+                read_chunk,
+                buffer_size,
+            },
+        }
+    }
+}
+
+#[cfg(feature = "nfs")]
+impl SourceReader for NfsRestoreSource {
+    fn read_block(
+        &self,
+        mut block: CopyBlock,
+    ) -> futures_util::future::BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
+        block.src_path = std::path::PathBuf::from("D_REPO").join(block.src_path);
+        self.source.read_block(block)
+    }
+}
+
+#[cfg(feature = "smb")]
+#[derive(Clone)]
+pub struct SmbRestoreSource {
+    location: crate::smb::SmbLocation,
+    pool: std::sync::Arc<crate::smb::SmbClientPool>,
+    buffer_size: usize,
+}
+
+#[cfg(feature = "smb")]
+impl SmbRestoreSource {
+    pub fn new(
+        location: crate::smb::SmbLocation,
+        pool: std::sync::Arc<crate::smb::SmbClientPool>,
+        buffer_size: usize,
+    ) -> Self {
+        Self {
+            location,
+            pool,
+            buffer_size,
+        }
+    }
+}
+
+#[cfg(feature = "smb")]
+impl SourceReader for SmbRestoreSource {
+    fn read_block(
+        &self,
+        mut block: CopyBlock,
+    ) -> futures_util::future::BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let rel = format!(
+                "D_REPO/{}",
+                block.src_path.to_string_lossy().replace('\\', "/")
+            );
+            let unc = match crate::smb::relative_unc_path(&this.location, &rel) {
+                Ok(unc) => unc,
+                Err(e) => return Err((block, e)),
+            };
+            let args = smb_client::FileCreateArgs::make_open_existing(
+                smb_client::FileAccessMask::new().with_generic_read(true),
+            );
+            let resource = match this.pool.client().create_file(&unc, &args).await {
+                Ok(resource) => resource,
+                Err(e) => return Err((block, format!("open {unc}: {e}"))),
+            };
+            let file = match resource {
+                smb_client::Resource::File(file) => file,
+                other => {
+                    let _ = crate::smb::close_resource(other).await;
+                    return Err((block, format!("open {unc}: not a file")));
+                }
+            };
+            let remaining = block.file_size.saturating_sub(block.src_offset) as usize;
+            let len = remaining.min(this.buffer_size.max(1));
+            let mut chunk = vec![0u8; len];
+            let read = file.read_block(&mut chunk, block.src_offset, None, false).await;
+            let close = file.close().await;
+            match read {
+                Ok(n) => {
+                    chunk.truncate(n);
+                    block.data = chunk;
+                    block.src_offset = block.src_offset.saturating_add(n as u64);
+                    block.is_last = block.src_offset >= block.file_size || n == 0;
+                    let _ = close;
+                    Ok(block)
+                }
+                Err(e) => {
+                    let _ = close;
+                    Err((block, format!("read {rel}: {e}")))
+                }
+            }
+        })
+    }
+}
+
 pub async fn run_restore_copy_pipeline<T, R>(
     control_file: PathBuf,
     meta_dir: PathBuf,
     original_source_base: PathBuf,
-    source: LocalRepoRestoreSource,
+    source: RestoreSource,
     target: T,
     restore_ops: R,
     target_local_base: Option<PathBuf>,

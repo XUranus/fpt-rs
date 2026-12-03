@@ -143,6 +143,8 @@ pub struct RestorePrereqJob<'a> {
     pub restore_target: &'a DataLocation,
     /// Local layout where M\_REPO / C\_REPO will be prepared.
     pub local_repo: &'a RepoLayout,
+    /// Force a full copy download (e.g. when the caller needs to verify).
+    pub full_staging: bool,
 }
 
 impl<'a> RestorePrereqJob<'a> {
@@ -155,7 +157,14 @@ impl<'a> RestorePrereqJob<'a> {
             copy_source,
             restore_target,
             local_repo,
+            full_staging: false,
         }
+    }
+
+    /// Force full D_REPO staging (disables metadata-only staging).
+    pub fn full_staging(mut self, enabled: bool) -> Self {
+        self.full_staging = enabled;
+        self
     }
 
     /// Run all prerequisite steps.
@@ -190,8 +199,23 @@ impl<'a> RestorePrereqJob<'a> {
                     .map_err(PrereqError::Io)?;
                 let loc_clone = nfs_loc.clone();
                 let dest = self.local_repo.copy_root.clone();
+                let manifest_path = self.local_repo.manifest_path();
+                let full_staging = self.full_staging;
                 rt.block_on(async move {
-                    crate::nfs::download::download_tree(&loc_clone, &dest)
+                    crate::nfs::download::download_single(
+                        &loc_clone,
+                        "manifest.json",
+                        &manifest_path,
+                    )
+                    .await
+                    .map_err(|e| PrereqError::Io(std::io::Error::other(e)))?;
+                    let manifest = read_staged_manifest(&manifest_path)?;
+                    let scope = if use_metadata_only_staging(&manifest, full_staging) {
+                        crate::nfs::download::DownloadScope::MetadataOnly
+                    } else {
+                        crate::nfs::download::DownloadScope::Full
+                    };
+                    crate::nfs::download::download_tree_with_scope(&loc_clone, &dest, scope)
                         .await
                         .map_err(|e| PrereqError::Io(std::io::Error::other(e)))
                 })?;
@@ -210,8 +234,23 @@ impl<'a> RestorePrereqJob<'a> {
                     .map_err(PrereqError::Io)?;
                 let loc_clone = smb_loc.clone();
                 let dest = self.local_repo.copy_root.clone();
+                let manifest_path = self.local_repo.manifest_path();
+                let full_staging = self.full_staging;
                 rt.block_on(async move {
-                    crate::smb::download::download_tree(&loc_clone, &dest)
+                    crate::smb::download::download_single(
+                        &loc_clone,
+                        "manifest.json",
+                        &manifest_path,
+                    )
+                    .await
+                    .map_err(PrereqError::SmbConnect)?;
+                    let manifest = read_staged_manifest(&manifest_path)?;
+                    let scope = if use_metadata_only_staging(&manifest, full_staging) {
+                        crate::smb::download::DownloadScope::MetadataOnly
+                    } else {
+                        crate::smb::download::DownloadScope::Full
+                    };
+                    crate::smb::download::download_tree_with_scope(&loc_clone, &dest, scope)
                         .await
                         .map_err(PrereqError::SmbConnect)
                 })?;
@@ -222,6 +261,25 @@ impl<'a> RestorePrereqJob<'a> {
         log::info!("Prereq (restore): all checks passed");
         Ok(())
     }
+}
+
+#[allow(dead_code)]
+fn read_staged_manifest(path: &Path) -> Result<crate::frame::postjob::BackupManifest, PrereqError> {
+    let text = std::fs::read_to_string(path).map_err(PrereqError::Io)?;
+    serde_json::from_str(&text).map_err(|e| {
+        PrereqError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    })
+}
+
+#[allow(dead_code)]
+fn use_metadata_only_staging(
+    manifest: &crate::frame::postjob::BackupManifest,
+    full_staging: bool,
+) -> bool {
+    !full_staging
+        && !manifest.format.eq_ignore_ascii_case("aggr")
+        && !manifest.format.eq_ignore_ascii_case("aggregated")
+        && manifest.chain.len() <= 1
 }
 
 fn validate_backup_source(source: &DataLocation) -> Result<(), PrereqError> {

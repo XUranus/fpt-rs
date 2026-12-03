@@ -173,6 +173,7 @@ impl BackupRestoreJob for FileRestoreJob {
 
         // ── Phase 1: Prerequisites ────────────────────────────────────────────
         RestorePrereqJob::new(&cfg.copy_source, &cfg.restore_target, &repo)
+            .full_staging(cfg.verify)
             .run_sync()
             .map_err(RestoreJobError::Prereq)?;
 
@@ -197,6 +198,20 @@ impl BackupRestoreJob for FileRestoreJob {
                 repo = RepoLayout::from_existing(local_copy_root.clone());
             }
         }
+        let restore_target_for_subtasks =
+            scale_target_connections(&cfg.restore_target, cfg.max_concurrent_subtasks);
+        let remote_source = if !cfg.verify
+            && !matches!(cfg.copy_source, DataLocation::Local(_))
+            && !is_aggregated_format(&manifest.format)
+            && manifest.chain.len() <= 1
+        {
+            Some(scale_target_connections(
+                &cfg.copy_source,
+                cfg.max_concurrent_subtasks,
+            ))
+        } else {
+            None
+        };
         let restore_source_base = parse_manifest_source_base(&manifest.source);
         let aggregate_config = manifest
             .aggregation
@@ -234,6 +249,7 @@ impl BackupRestoreJob for FileRestoreJob {
                     &local_restore_target,
                     aggregate_config.clone(),
                     &manifest.source,
+                    &restore_target_for_subtasks,
                 )?;
                 if cfg.verify {
                     if !cfg.restore_target.is_local() {
@@ -343,11 +359,12 @@ impl BackupRestoreJob for FileRestoreJob {
                     failure_log: None,
                     retry_policy: RetryPolicy::default(),
                     direction: crate::frame::subtask::SubtaskDirection::Restore {
-                        restore_target: cfg.restore_target.clone(),
+                        restore_target: restore_target_for_subtasks.clone(),
                         source_base: restore_source_base.clone(),
                         policy: cfg.policy,
                         restore_hardlinks: cfg.restore_hardlinks,
                         restore_mtime: cfg.restore_mtime,
+                        remote_copy_source: remote_source.clone(),
                     },
                 };
 
@@ -422,6 +439,8 @@ impl BackupRestoreJob for FileRestoreJob {
 
         // ── Phase 3: Post-job ─────────────────────────────────────────────────
         RestorePostJob::run().map_err(RestoreJobError::PostJob)?;
+        let _ = std::fs::remove_dir_all(&restore_plan_root);
+        cleanup_remote_staging(cfg, &local_copy_root);
 
         Ok(JobResult {
             copy_uuid: String::new(), // restore does not produce a new copy UUID
@@ -513,6 +532,7 @@ fn replay_aggregated_chain(
     local_restore_target: &PathBuf,
     aggregate_config: AggregateConfig,
     source_spec: &str,
+    restore_target: &DataLocation,
 ) -> Result<(usize, usize, u64, u64), RestoreJobError> {
     let concurrency = cfg.max_concurrent_subtasks.max(1);
     let mut subtasks_ok = 0usize;
@@ -539,6 +559,7 @@ fn replay_aggregated_chain(
                 false,
                 concurrency,
                 &aggregate_config,
+                restore_target,
             )?;
             subtasks_ok += ok;
             subtasks_failed += failed;
@@ -582,6 +603,7 @@ fn replay_aggregated_chain(
         false,
         concurrency,
         &aggregate_config,
+        restore_target,
     )?;
     subtasks_ok += ok;
     subtasks_failed += failed;
@@ -603,6 +625,7 @@ fn replay_aggregated_chain(
             true,
             concurrency,
             &aggregate_config,
+            restore_target,
         )?;
         subtasks_ok += ok;
         subtasks_failed += failed;
@@ -625,6 +648,7 @@ fn run_restore_control_phase(
     restore_mtime: bool,
     concurrency: usize,
     aggregate_config: &AggregateConfig,
+    restore_target: &DataLocation,
 ) -> Result<(usize, usize, u64), RestoreJobError> {
     let mut subtasks_ok = 0;
     let mut subtasks_failed = 0;
@@ -648,11 +672,12 @@ fn run_restore_control_phase(
                 failure_log: None,
                 retry_policy: RetryPolicy::default(),
                 direction: crate::frame::subtask::SubtaskDirection::Restore {
-                    restore_target: cfg.restore_target.clone(),
+                    restore_target: restore_target.clone(),
                     source_base: source_base.clone(),
                     policy: cfg.policy,
                     restore_hardlinks,
                     restore_mtime,
+                    remote_copy_source: None,
                 },
             };
             let repo_clone = repo.clone();
@@ -681,6 +706,45 @@ fn run_restore_control_phase(
     }
 
     Ok((subtasks_ok, subtasks_failed, total_files))
+}
+
+/// Remove local staging created for a remote copy source.
+fn cleanup_remote_staging(cfg: &RestoreJobConfig, local_copy_root: &PathBuf) {
+    if matches!(cfg.copy_source, DataLocation::Local(_)) {
+        return;
+    }
+    let name = local_copy_root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if name.starts_with("COPY_") {
+        if let Some(parent) = local_copy_root.parent() {
+            let parent_name = parent
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if parent_name.starts_with("CHAIN_") {
+                let _ = std::fs::remove_dir_all(parent);
+            }
+        }
+    } else if name.starts_with("RESTORE_") {
+        let _ = std::fs::remove_dir_all(local_copy_root);
+    }
+}
+
+/// Scale per-subtask NFS connection pools so that `jobs` concurrent restore
+/// subtasks do not open `jobs * nfs_connections` connections in total.
+fn scale_target_connections(target: &DataLocation, jobs: usize) -> DataLocation {
+    let _ = jobs;
+    match target {
+        #[cfg(feature = "nfs")]
+        DataLocation::Nfs(loc) => {
+            let mut clone = loc.clone();
+            clone.connection_count = (clone.connection_count / jobs.max(1)).max(1);
+            DataLocation::Nfs(clone)
+        }
+        other => other.clone(),
+    }
 }
 
 /// Stage all ancestors of a remote aggregated copy next to the already-staged

@@ -551,6 +551,8 @@ pub struct RestoreOption {
     pub worker_count: usize,
     /// Fsync restored files before reporting success.
     pub sync_writes: bool,
+    /// Remote copy location when D_REPO was staged metadata-only.
+    pub remote_copy_source: Option<crate::frame::location::DataLocation>,
     /// Whether to restore hardlinks
     pub restore_hardlinks: bool,
     /// Whether to restore mtime attributes
@@ -579,6 +581,7 @@ impl RestoreOption {
             aggregate_config: AggregateConfig::default(),
             worker_count: 8,
             sync_writes: false,
+            remote_copy_source: None,
             restore_hardlinks: false,
             restore_mtime: true,
         }
@@ -604,6 +607,15 @@ impl RestoreOption {
     /// Fsync restored files before reporting success.
     pub fn sync_writes(mut self, enabled: bool) -> Self {
         self.sync_writes = enabled;
+        self
+    }
+
+    /// Set a remote copy source when D_REPO is not staged locally.
+    pub fn remote_copy_source(
+        mut self,
+        source: Option<crate::frame::location::DataLocation>,
+    ) -> Self {
+        self.remote_copy_source = source;
         self
     }
 
@@ -717,8 +729,10 @@ impl RestoreTask {
                 option.source_dir_base, option.target_dir_base
             );
 
+            let run_stats = std::sync::Arc::clone(&stats_inner);
             if let Err(e) = run_restore_task(option, stats_inner) {
                 log::error!("Restore operation failed: {e}");
+                run_stats.lock().unwrap().files_failed += 1;
             }
 
             terminate_indicator_inner.store(true, Ordering::Relaxed);
@@ -776,14 +790,55 @@ fn run_restore_copy_phase(
         .build()
         .map_err(RestoreError::IoError)?;
 
-    let source = restore_pipeline::LocalRepoRestoreSource::new(
-        option.source_dir_base.clone(),
-        option.original_source_base.clone(),
-        option.aggregate_config.layout,
-    )
-    .map_err(|e| RestoreError::IoError(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
-
     use crate::frame::location::DataLocation;
+
+    let source = match &option.remote_copy_source {
+        #[cfg(feature = "nfs")]
+        Some(DataLocation::Nfs(loc)) => {
+            let pool = rt
+                .block_on(crate::nfs::connection::NfsConnectionPool::new(loc))
+                .map_err(|e| {
+                    RestoreError::IoError(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        e.to_string(),
+                    ))
+                })?;
+            restore_pipeline::RestoreSource::Nfs(
+                restore_pipeline::NfsRestoreSource::new(
+                    pool,
+                    crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+                ),
+            )
+        }
+        #[cfg(feature = "smb")]
+        Some(DataLocation::Smb(loc)) => {
+            let pool = rt
+                .block_on(crate::smb::SmbClientPool::connect(loc, 4))
+                .map_err(|e| {
+                    RestoreError::IoError(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        e,
+                    ))
+                })?;
+            restore_pipeline::RestoreSource::Smb(
+                restore_pipeline::SmbRestoreSource::new(
+                    loc.clone(),
+                    pool,
+                    crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+                ),
+            )
+        }
+        _ => restore_pipeline::RestoreSource::Local(
+            restore_pipeline::LocalRepoRestoreSource::new(
+                option.source_dir_base.clone(),
+                option.original_source_base.clone(),
+                option.aggregate_config.layout,
+            )
+            .map_err(|e| {
+                RestoreError::IoError(std::io::Error::new(std::io::ErrorKind::Other, e))
+            })?,
+        ),
+    };
 
     match &option.target {
         #[cfg(feature = "nfs")]

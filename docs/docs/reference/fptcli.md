@@ -569,3 +569,14 @@ full plan from the newest copy's complete Meta, so it also supports:
 ```bash
 fptcli restore -c /backup/COPY_COMMON_FULL_<uuid> -t /restore --verify
 ```
+
+## Resume (`--resume`)
+
+`fptcli backup --resume <COPY_DIR>` reuses an existing copy directory when the
+scan already completed. Completed phase subtasks (recorded as
+`C_REPO/status/CTRL_<phase>_<control>.DONE`) are skipped. This is intended for
+recovering a backup interrupted during the copy/post-copy phases.
+
+```bash
+fptcli backup -d /opt/data -t /backup --resume /backup/COPY_COMMON_FULL_<uuid>
+```

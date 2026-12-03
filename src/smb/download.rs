@@ -18,6 +18,13 @@ use crate::smb::SmbLocation;
 
 const DOWNLOAD_CHUNK: usize = 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadScope {
+    Full,
+    /// Download everything except D_REPO data (manifest, M_REPO, C_REPO).
+    MetadataOnly,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct DownloadStats {
     pub files: u64,
@@ -28,6 +35,64 @@ pub struct DownloadStats {
 
 /// Recursively download the SMB location into `dest`.
 pub async fn download_tree(location: &SmbLocation, dest: &Path) -> Result<DownloadStats, String> {
+    download_tree_with_scope(location, dest, DownloadScope::Full).await
+}
+
+/// Download a single file relative to the SMB location root.
+pub async fn download_single(
+    location: &SmbLocation,
+    rel_path: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let client = crate::smb::connect_client(location).await?;
+    let unc = crate::smb::relative_unc_path(location, rel_path)?;
+    let args = smb_client::FileCreateArgs::make_open_existing(
+        smb_client::FileAccessMask::new().with_generic_read(true),
+    );
+    let resource = client
+        .create_file(&unc, &args)
+        .await
+        .map_err(|e| format!("open {unc}: {e}"))?;
+    let file = match resource {
+        smb_client::Resource::File(file) => file,
+        other => {
+            let _ = crate::smb::close_resource(other).await;
+            return Err(format!("open {unc}: not a file"));
+        }
+    };
+    let result = async {
+        let mut out = std::fs::File::create(dest).map_err(|e| format!("create {:?}: {e}", dest))?;
+        let mut offset = 0u64;
+        loop {
+            let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
+            let read = file
+                .read_block(&mut chunk, offset, None, false)
+                .await
+                .map_err(|e| format!("read {rel_path} at {offset}: {e}"))?;
+            if read == 0 {
+                break;
+            }
+            use std::io::Write;
+            out.write_all(&chunk[..read])
+                .map_err(|e| format!("write {:?}: {e}", dest))?;
+            offset += read as u64;
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+    let close = file.close().await.map_err(|e| e.to_string());
+    let close_client = client.close().await.map_err(|e| e.to_string());
+    result.and(close).and(close_client)
+}
+
+pub async fn download_tree_with_scope(
+    location: &SmbLocation,
+    dest: &Path,
+    scope: DownloadScope,
+) -> Result<DownloadStats, String> {
     let root = location.synthetic_root().to_string_lossy().into_owned();
 
     let scratch = dest.join(".download_scan");
@@ -43,7 +108,9 @@ pub async fn download_tree(location: &SmbLocation, dest: &Path) -> Result<Downlo
     let mut first_error: Option<String> = None;
 
     while let Some(batch) = rx.recv().await {
-        if let Err(e) = download_batch(&client, location, &root, dest, batch, &mut stats).await {
+        if let Err(e) =
+            download_batch(&client, location, &root, dest, batch, &mut stats, scope).await
+        {
             log::warn!("SMB download: {e}");
             first_error.get_or_insert(e);
         }
@@ -76,8 +143,15 @@ async fn download_batch(
     dest: &Path,
     batch: DirBatchScanResult,
     stats: &mut DownloadStats,
+    scope: DownloadScope,
 ) -> Result<(), String> {
     let rel_dir = relative_path(root, &batch.dir.path)?;
+    if scope == DownloadScope::MetadataOnly
+        && rel_dir.components().next().map(|c| c.as_os_str())
+            == Some(std::ffi::OsStr::new("D_REPO"))
+    {
+        return Ok(());
+    }
     let local_dir = dest.join(&rel_dir);
     std::fs::create_dir_all(&local_dir).map_err(|e| format!("create {:?}: {e}", local_dir))?;
     #[cfg(unix)]

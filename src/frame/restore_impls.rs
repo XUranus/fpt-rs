@@ -46,6 +46,8 @@ pub struct RestoreConfig {
     pub worker_count: usize,
     /// Fsync restored files before reporting success.
     pub sync_writes: bool,
+    /// Remote copy location when D_REPO was not staged locally.
+    pub remote_copy_source: Option<crate::frame::location::DataLocation>,
     /// Aggregation layout/settings from the backup manifest.
     pub aggregate_config: AggregateConfig,
 }
@@ -71,6 +73,7 @@ impl RestoreConfig {
             restore_mtime: true,
             worker_count: 8,
             sync_writes: false,
+            remote_copy_source: None,
             aggregate_config: AggregateConfig::default(),
         }
     }
@@ -96,6 +99,14 @@ impl RestoreConfig {
     }
     pub fn sync_writes(mut self, enabled: bool) -> Self {
         self.sync_writes = enabled;
+        self
+    }
+
+    pub fn remote_copy_source(
+        mut self,
+        source: Option<crate::frame::location::DataLocation>,
+    ) -> Self {
+        self.remote_copy_source = source;
         self
     }
 
@@ -161,6 +172,7 @@ impl FileRestore for LocalFileRestore {
         .restore_mtime(cfg.restore_mtime)
         .worker_count(cfg.worker_count)
         .sync_writes(cfg.sync_writes)
+        .remote_copy_source(cfg.remote_copy_source.clone())
         .aggregate_config(cfg.aggregate_config);
 
         run_restore_task(option)
@@ -212,6 +224,7 @@ mod nfs_impl {
             .restore_mtime(cfg.restore_mtime)
             .worker_count(cfg.worker_count)
             .sync_writes(cfg.sync_writes)
+            .remote_copy_source(cfg.remote_copy_source.clone())
             .aggregate_config(cfg.aggregate_config);
 
             run_restore_task(option)
@@ -256,6 +269,7 @@ mod smb_impl {
             .restore_mtime(cfg.restore_mtime)
             .worker_count(cfg.worker_count)
             .sync_writes(cfg.sync_writes)
+            .remote_copy_source(cfg.remote_copy_source.clone())
             .aggregate_config(cfg.aggregate_config);
 
             run_restore_task(option)

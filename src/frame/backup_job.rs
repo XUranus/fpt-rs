@@ -63,6 +63,8 @@ pub struct BackupJobConfig {
     pub sync_writes: bool,
     /// Verify copied content against the source after the copy phases.
     pub verify: bool,
+    /// Resume an existing copy directory instead of creating a new one.
+    pub resume_copy: Option<PathBuf>,
     #[cfg(feature = "smb")]
     pub smb_connection_count: usize,
     #[cfg(feature = "smb")]
@@ -96,6 +98,7 @@ impl Default for BackupJobConfig {
             worker_count: 8,
             sync_writes: false,
             verify: false,
+            resume_copy: None,
             #[cfg(feature = "smb")]
             smb_connection_count: 4,
             #[cfg(feature = "smb")]
@@ -182,7 +185,11 @@ impl BackupRestoreJob for FileBackupJob {
             }
         };
 
-        let repo = RepoLayout::new(&repo_base, &cfg.format_tag, &cfg.type_tag);
+        let repo = if let Some(existing) = &cfg.resume_copy {
+            RepoLayout::from_existing(existing.clone())
+        } else {
+            RepoLayout::new(&repo_base, &cfg.format_tag, &cfg.type_tag)
+        };
 
         // Create the logs/ directory early so we can route library module logs
         // to files immediately — before Phase 1 runs and emits fpt::* logs.
@@ -215,6 +222,19 @@ impl BackupRestoreJob for FileBackupJob {
 
         // ── Phase 2: Scan ─────────────────────────────────────────────────────
         log::info!("=== Phase 2: Scan ===");
+        let scan_done = repo.has_status(&format!("SCAN_{}.DONE", repo.copy_uuid));
+        if cfg.resume_copy.is_some() && !scan_done {
+            return Err(BackupJobError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cannot resume: scan did not complete in the existing copy",
+            )));
+        }
+        let scan_status = format!("SCAN_{}.RUNNING", repo.copy_uuid);
+        if !scan_done {
+            if let Err(e) = repo.create_status(&scan_status) {
+                log::debug!("Failed to create scan RUNNING status: {e}");
+            }
+        }
         let scan_config = {
             let mut sc = cfg.scan_config.clone();
             if let Some(ref base) = cfg.incremental_base {
@@ -235,10 +255,21 @@ impl BackupRestoreJob for FileBackupJob {
             sc
         };
 
-        let scan_stats = ScanJob::new(&cfg.source, &repo, scan_config)
-            .run()
-            .map_err(BackupJobError::Scan)?;
-
+        let scan_stats = if scan_done {
+            log::info!("Resuming existing copy; scan already completed");
+            crate::frame::traits::ScanStats::default()
+        } else {
+            let stats = ScanJob::new(&cfg.source, &repo, scan_config)
+                .run()
+                .map_err(BackupJobError::Scan)?;
+            if let Err(e) = repo.remove_status(&scan_status) {
+                log::debug!("Failed to remove scan RUNNING status: {e}");
+            }
+            if let Err(e) = repo.create_status(&format!("SCAN_{}.DONE", repo.copy_uuid)) {
+                log::debug!("Failed to create scan DONE status: {e}");
+            }
+            stats
+        };
         log::info!("Scan complete: {} — {}", cfg.source, scan_stats);
         if scan_stats.failed_files > 0 || scan_stats.failed_dirs > 0 {
             return Err(BackupJobError::Io(std::io::Error::new(
@@ -502,7 +533,7 @@ fn run_backup_phases(
 
         for chunk in phase_controls.chunks(concurrency) {
             let record_start = subtask_records.len();
-            let mut handles: Vec<(String, thread::JoinHandle<_>)> = Vec::new();
+            let mut handles: Vec<(String, String, thread::JoinHandle<_>)> = Vec::new();
 
             for ctrl_file in chunk {
                 let subtask_uuid = Uuid::new_v4().to_string();
@@ -510,6 +541,25 @@ fn run_backup_phases(
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let resume_key = format!(
+                    "CTRL_{}_{}.DONE",
+                    phase.tag(),
+                    ctrl_name.replace(['/', '\\'], "_")
+                );
+                if cfg.resume_copy.is_some() && repo.has_status(&resume_key) {
+                    log::info!(
+                        "Resuming: skipping completed phase={} ctrl_file={ctrl_name}",
+                        phase.tag()
+                    );
+                    subtask_records.push(SubtaskRecord {
+                        id: format!("resume-{ctrl_name}"),
+                        control_file: format!("C_REPO/ctrl/{ctrl_name}"),
+                        log_file: String::new(),
+                        succeeded: true,
+                    });
+                    ok += 1;
+                    continue;
+                }
 
                 log::info!(
                     "Subtask {subtask_uuid} starting  phase={} ctrl_file={ctrl_name}",
@@ -577,10 +627,10 @@ fn run_backup_phases(
                     log_file: format!("C_REPO/logs/{subtask_uuid}.log"),
                     succeeded: false,
                 });
-                handles.push((subtask_uuid, handle));
+                handles.push((subtask_uuid, resume_key, handle));
             }
 
-            for (i, (subtask_uuid, handle)) in handles.into_iter().enumerate() {
+            for (i, (subtask_uuid, resume_key, handle)) in handles.into_iter().enumerate() {
                 let result = handle.join().unwrap_or_else(|_| {
                     Err(crate::frame::subtask::SubtaskError::Engine(
                         "subtask thread panicked".to_string(),
@@ -600,6 +650,9 @@ fn run_backup_phases(
                         if let Err(e) = repo.create_status(&format!("SUBTASK_{subtask_uuid}.DONE"))
                         {
                             log::debug!("Failed to create DONE status: {e}");
+                        }
+                        if let Err(e) = repo.create_status(&resume_key) {
+                            log::debug!("Failed to create resume status: {e}");
                         }
                         if let Some(r) = subtask_records.get_mut(record_start + i) {
                             r.succeeded = true;
