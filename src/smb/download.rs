@@ -23,6 +23,8 @@ pub enum DownloadScope {
     Full,
     /// Download everything except D_REPO data (manifest, M_REPO, C_REPO).
     MetadataOnly,
+    /// Metadata + aggregate index files, but no D_REPO file data/blobs.
+    MetadataAndIndexes,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -97,7 +99,7 @@ pub async fn download_tree_with_scope(
 
     let scratch = dest.join(".download_scan");
     std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-    let scan_option = ScanOption::new(scratch.join("ctrl"), scratch.join("meta"));
+    let scan_option = ScanOption::new(scratch.join("ctrl"), scratch.join("meta")).scan_hidden(true);
 
     let scanner = SmbScanner::new(location, RetryPolicy::default(), None).await?;
     let (tx, mut rx) = mpsc::channel::<DirBatchScanResult>(256);
@@ -146,28 +148,35 @@ async fn download_batch(
     scope: DownloadScope,
 ) -> Result<(), String> {
     let rel_dir = relative_path(root, &batch.dir.path)?;
-    if scope == DownloadScope::MetadataOnly
-        && rel_dir.components().next().map(|c| c.as_os_str())
-            == Some(std::ffi::OsStr::new("D_REPO"))
-    {
+    let under_d_repo =
+        rel_dir.components().next().map(|c| c.as_os_str()) == Some(std::ffi::OsStr::new("D_REPO"));
+    if scope == DownloadScope::MetadataOnly && under_d_repo {
         return Ok(());
     }
-    let local_dir = dest.join(&rel_dir);
-    std::fs::create_dir_all(&local_dir).map_err(|e| format!("create {:?}: {e}", local_dir))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (batch.dir.common.mode & 0o7777) != 0 {
-            let _ = std::fs::set_permissions(
-                &local_dir,
-                std::fs::Permissions::from_mode(batch.dir.common.mode & 0o7777),
-            );
+    if scope == DownloadScope::Full || !under_d_repo {
+        let local_dir = dest.join(&rel_dir);
+        std::fs::create_dir_all(&local_dir).map_err(|e| format!("create {:?}: {e}", local_dir))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if (batch.dir.common.mode & 0o7777) != 0 {
+                let _ = std::fs::set_permissions(
+                    &local_dir,
+                    std::fs::Permissions::from_mode(batch.dir.common.mode & 0o7777),
+                );
+            }
         }
+        stats.dirs += 1;
     }
-    stats.dirs += 1;
 
     for file in batch.files {
         let rel_file = rel_dir.join(&file.common.name);
+        if scope == DownloadScope::MetadataAndIndexes
+            && under_d_repo
+            && !is_aggregate_index_name(&file.common.name)
+        {
+            continue;
+        }
         let local_file = dest.join(&rel_file);
         if let Some(parent) = local_file.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("create {:?}: {e}", parent))?;
@@ -281,3 +290,8 @@ fn set_local_metadata(path: &Path, meta: &FileMeta) {
 
 /// Kept for symmetry with the NFS downloader.
 pub fn _unused(_: Arc<()>) {}
+
+
+fn is_aggregate_index_name(name: &str) -> bool {
+    name == "AGGREGATE_INDEX.bidx" || name == "AGGREGATE_IDX.sqlite"
+}

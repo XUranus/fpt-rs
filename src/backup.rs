@@ -551,8 +551,8 @@ pub struct RestoreOption {
     pub worker_count: usize,
     /// Fsync restored files before reporting success.
     pub sync_writes: bool,
-    /// Remote copy location when D_REPO was staged metadata-only.
-    pub remote_copy_source: Option<crate::frame::location::DataLocation>,
+    /// Remote copy locations + local staged D_REPO dirs, newest first.
+    pub remote_copy_chain: Vec<(crate::frame::location::DataLocation, std::path::PathBuf)>,
     /// Whether to restore hardlinks
     pub restore_hardlinks: bool,
     /// Whether to restore mtime attributes
@@ -581,7 +581,7 @@ impl RestoreOption {
             aggregate_config: AggregateConfig::default(),
             worker_count: 8,
             sync_writes: false,
-            remote_copy_source: None,
+            remote_copy_chain: Vec::new(),
             restore_hardlinks: false,
             restore_mtime: true,
         }
@@ -610,12 +610,12 @@ impl RestoreOption {
         self
     }
 
-    /// Set a remote copy source when D_REPO is not staged locally.
-    pub fn remote_copy_source(
+    /// Set remote copy locations + local staged D_REPO dirs, newest first.
+    pub fn remote_copy_chain(
         mut self,
-        source: Option<crate::frame::location::DataLocation>,
+        chain: Vec<(crate::frame::location::DataLocation, std::path::PathBuf)>,
     ) -> Self {
-        self.remote_copy_source = source;
+        self.remote_copy_chain = chain;
         self
     }
 
@@ -792,43 +792,8 @@ fn run_restore_copy_phase(
 
     use crate::frame::location::DataLocation;
 
-    let source = match &option.remote_copy_source {
-        #[cfg(feature = "nfs")]
-        Some(DataLocation::Nfs(loc)) => {
-            let pool = rt
-                .block_on(crate::nfs::connection::NfsConnectionPool::new(loc))
-                .map_err(|e| {
-                    RestoreError::IoError(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        e.to_string(),
-                    ))
-                })?;
-            restore_pipeline::RestoreSource::Nfs(
-                restore_pipeline::NfsRestoreSource::new(
-                    pool,
-                    crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
-                ),
-            )
-        }
-        #[cfg(feature = "smb")]
-        Some(DataLocation::Smb(loc)) => {
-            let pool = rt
-                .block_on(crate::smb::SmbClientPool::connect(loc, 4))
-                .map_err(|e| {
-                    RestoreError::IoError(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        e,
-                    ))
-                })?;
-            restore_pipeline::RestoreSource::Smb(
-                restore_pipeline::SmbRestoreSource::new(
-                    loc.clone(),
-                    pool,
-                    crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
-                ),
-            )
-        }
-        _ => restore_pipeline::RestoreSource::Local(
+    let source = if option.remote_copy_chain.is_empty() {
+        restore_pipeline::RestoreSource::Local(
             restore_pipeline::LocalRepoRestoreSource::new(
                 option.source_dir_base.clone(),
                 option.original_source_base.clone(),
@@ -837,7 +802,75 @@ fn run_restore_copy_phase(
             .map_err(|e| {
                 RestoreError::IoError(std::io::Error::new(std::io::ErrorKind::Other, e))
             })?,
-        ),
+        )
+    } else {
+        #[cfg(any(feature = "nfs", feature = "smb"))]
+        {
+            let mut sources = Vec::with_capacity(option.remote_copy_chain.len());
+            for (location, d_repo) in &option.remote_copy_chain {
+                let data = match location {
+                    #[cfg(feature = "nfs")]
+                    DataLocation::Nfs(loc) => {
+                        let pool = rt
+                            .block_on(crate::nfs::connection::NfsConnectionPool::new(loc))
+                            .map_err(|e| {
+                                RestoreError::IoError(std::io::Error::new(
+                                    std::io::ErrorKind::Other,
+                                    e.to_string(),
+                                ))
+                            })?;
+                        restore_pipeline::RemoteData::Nfs(
+                            restore_pipeline::NfsRestoreSource::new(
+                                pool,
+                                crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+                            ),
+                        )
+                    }
+                    #[cfg(feature = "smb")]
+                    DataLocation::Smb(loc) => {
+                        let pool = rt
+                            .block_on(crate::smb::SmbClientPool::connect(loc, 4))
+                            .map_err(|e| {
+                                RestoreError::IoError(std::io::Error::new(
+                                    std::io::ErrorKind::Other,
+                                    e,
+                                ))
+                            })?;
+                        restore_pipeline::RemoteData::Smb(
+                            restore_pipeline::SmbRestoreSource::new(
+                                loc.clone(),
+                                pool,
+                                crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+                            ),
+                        )
+                    }
+                    DataLocation::Local(_) => {
+                        return Err(RestoreError::IoError(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "remote copy chain contains a local location",
+                        )));
+                    }
+                };
+                sources.push(restore_pipeline::RestoreSource::Remote(
+                    restore_pipeline::RemoteRepoRestoreSource::new(
+                        d_repo.clone(),
+                        option.aggregate_config.layout,
+                        data,
+                    ),
+                ));
+            }
+            if sources.len() == 1 {
+                sources.pop().expect("one source")
+            } else {
+                restore_pipeline::RestoreSource::Chain(
+                    restore_pipeline::RestoreChain::new(sources),
+                )
+            }
+        }
+        #[cfg(not(any(feature = "nfs", feature = "smb")))]
+        {
+            unreachable!("remote copy chain requires nfs or smb feature")
+        }
     };
 
     match &option.target {

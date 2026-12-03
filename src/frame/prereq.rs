@@ -211,7 +211,7 @@ impl<'a> RestorePrereqJob<'a> {
                     .map_err(|e| PrereqError::Io(std::io::Error::other(e)))?;
                     let manifest = read_staged_manifest(&manifest_path)?;
                     let scope = if use_metadata_only_staging(&manifest, full_staging) {
-                        crate::nfs::download::DownloadScope::MetadataOnly
+                        crate::nfs::download::DownloadScope::MetadataAndIndexes
                     } else {
                         crate::nfs::download::DownloadScope::Full
                     };
@@ -246,7 +246,7 @@ impl<'a> RestorePrereqJob<'a> {
                     .map_err(PrereqError::SmbConnect)?;
                     let manifest = read_staged_manifest(&manifest_path)?;
                     let scope = if use_metadata_only_staging(&manifest, full_staging) {
-                        crate::smb::download::DownloadScope::MetadataOnly
+                        crate::smb::download::DownloadScope::MetadataAndIndexes
                     } else {
                         crate::smb::download::DownloadScope::Full
                     };
@@ -273,13 +273,10 @@ fn read_staged_manifest(path: &Path) -> Result<crate::frame::postjob::BackupMani
 
 #[allow(dead_code)]
 fn use_metadata_only_staging(
-    manifest: &crate::frame::postjob::BackupManifest,
+    _manifest: &crate::frame::postjob::BackupManifest,
     full_staging: bool,
 ) -> bool {
     !full_staging
-        && !manifest.format.eq_ignore_ascii_case("aggr")
-        && !manifest.format.eq_ignore_ascii_case("aggregated")
-        && manifest.chain.len() <= 1
 }
 
 fn validate_backup_source(source: &DataLocation) -> Result<(), PrereqError> {

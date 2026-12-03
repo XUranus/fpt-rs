@@ -547,11 +547,12 @@ fptcli restore -c /backup/COPY_COMMON_FULL_<uuid> -t /restore --sync
 SHA-256 digests for every file in the copy control files. It supports:
 
 - local source + local target;
+- local source + remote target (the remote copy is staged locally for verification);
 - common full and permanent-incremental copies;
 - aggregated full copies (small files are read back from their blobs).
 
-It rejects remote source/target and aggregated incremental copies (the latter
-only contains a delta).
+It rejects remote sources and aggregated incremental copies (the latter only
+contains a delta).
 
 ```bash
 fptcli backup -d /opt/data -t /backup --verify

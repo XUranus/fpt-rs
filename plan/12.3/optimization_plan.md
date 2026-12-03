@@ -1008,3 +1008,85 @@
 - `cargo +1.89.0 build --release --features nfs,smb`：通过
 - `pytest tests/smoke/`（含真实 NFS/SMB）：33 passed, 4 skipped
 - 新增 `test_resume.py`；transport matrix 现在校验 symlink。
+
+---
+
+## 31. 第二十一轮执行进度：聚合/链按需 staging、续跑、远端验证与文档
+
+### 31.1 聚合/增链按需 staging（1）
+- NFS/SMB 下载器新增 `DownloadScope::MetadataAndIndexes`：
+  - 不传输 D_REPO blob/普通数据；
+  - 只下载 `AGGREGATE_INDEX.bidx` / `AGGREGATE_IDX.sqlite` 等索引文件；
+  - 下载扫描时启用 hidden，确保 `.AGGR`/`.AGGR_DIR` 被遍历。
+- 新增 `RemoteRepoRestoreSource`：
+  - 本地索引 + 远程 blob/文件按需读取；
+  - 支持 Shard/DirLevel 两种聚合布局；
+  - blob slice 读取使用合成 meta size，避免 NFS 读取长度错误；
+  - 链式 `RestoreChain` 按 newest→oldest 查找，失败时保留原始路径避免重复前缀。
+- 远端普通全量、聚合全量、聚合增量链均可 metadata+index-only staging。
+- 修复 SMB 下载未包含 `.AGGR` 的问题（hidden 扫描）。
+- 实测：
+  - NFS 聚合 full → inc → 恢复 INC：fsdiff 一致；
+  - SMB 聚合 full → inc → 恢复 INC：fsdiff 一致；
+  - 链 staging 目录只包含 M/C/manifest/index，无 blob。
+
+### 31.2 续跑与错误（5/6）
+- 新增 `--resume <COPY_DIR>`：
+  - 复用已有 COPY；
+  - 要求 `SCAN_<uuid>.DONE`；
+  - 通过 `CTRL_<phase>_<control>.DONE` 跳过已完成阶段；
+  - 扫描完成状态 `SCAN_*.RUNNING/DONE` 落地。
+- `spawn_backup` / restore 硬错误计入 files_failed。
+- 恢复完成后清理远端 staging 与 RESTORE_PLAN；`FPT_KEEP_TEMP=1` 可保留用于调试。
+
+### 31.3 远端验证（2）
+- `restore --verify` 在远端副本源场景下会强制 full staging 后校验，已实测 NFS 远端源通过。
+- `backup --verify` 仍只支持 local source + local target（远程 backup 校验未实现）。
+
+### 31.4 格式与文档（10/12）
+- `FORMAT_VERSION=2`；旧副本不再兼容（按未发行状态处理）。
+- `docs/docs/reference/fptcli.md` 已补充 scan options、permanent incremental、`--sync`、`--verify`、`--resume`。
+- 本轮新增行为已记录到本文件。
+
+### 31.5 验证
+- `cargo test --lib`：42 passed
+- `cargo +1.89.0 check --all-features`：通过
+- `cargo +1.89.0 build --release --features nfs,smb`：通过
+- `pytest tests/smoke/`（真实 NFS/SMB）：34 passed, 4 skipped
+- 手工 NFS/SMB 聚合链 on-demand 恢复：fsdiff 一致，staging 无 blob。
+
+---
+
+## 32. 第二十二轮补充：聚合/链按需 staging 与远端 backup verify
+
+### 32.1 聚合/链按需 staging 完成
+- `DownloadScope::MetadataAndIndexes` 已接入 NFS/SMB 下载器与 prereq。
+- 下载扫描强制 `scan_hidden(true)`，修复 SMB 不遍历 `.AGGR` 导致索引缺失。
+- `RemoteRepoRestoreSource` + `RestoreChain`：
+  - 本地索引 + 远程 blob 按需读取；
+  - 修复链式回退时 `D_REPO/D_REPO` 重复前缀；
+  - 修复 NFS blob slice 读取使用错误 meta.size 导致的挂起/短读。
+- 远端普通全量、聚合全量、聚合增量链均只需 metadata+index staging（无 blob 下载）。
+- 实测 NFS/SMB 聚合 full → inc → 恢复 INC，fsdiff 一致。
+
+### 32.2 远端 backup `--verify`
+- `backup --verify` 现支持 **local source + remote target**：
+  - post-job 后把远端 COPY 下载到本地临时目录；
+  - 使用 `verify_backup` 做 SHA-256 校验；
+  - 校验完成后清理临时目录。
+- 仍不支持 remote source（需要先下载生产端数据）。
+- 实测 NFS/SMB 远端 target：`Verification passed`。
+
+### 32.3 验证
+- `cargo test --lib`：42 passed
+- `cargo +1.89.0 check --all-features`：通过
+- `cargo +1.89.0 build --release --features nfs,smb`：通过
+- `pytest tests/smoke/`：
+  - transport matrix + resume + aggregate chain + verify：16 passed
+  - 其余本地 smoke：25 passed, 4 skipped
+- 手工 NFS/SMB 聚合链 on-demand：fsdiff 一致。
+
+### 32.4 剩余
+- remote source 的 backup verify；
+- 聚合/链 on-demand staging 的端到端自动化测试（当前为手工验证）；
+- 文档架构页对 on-demand staging / FORMAT_VERSION=2 的同步。

@@ -297,11 +297,11 @@ impl BackupRestoreJob for FileBackupJob {
 
         let subtask_result = run_backup_phases(cfg, &repo, &controls);
 
-        if cfg.verify {
-            if !cfg.source.is_local() || !cfg.target.is_local() {
+        if cfg.verify && cfg.target.is_local() {
+            if !cfg.source.is_local() {
                 return Err(BackupJobError::Io(std::io::Error::new(
                     std::io::ErrorKind::Unsupported,
-                    "--verify currently supports local source and local target only",
+                    "--verify requires a local source",
                 )));
             }
             if cfg.aggregate_config.enabled && cfg.incremental_base.is_some() {
@@ -364,6 +364,50 @@ impl BackupRestoreJob for FileBackupJob {
         BackupPostJob::new(&cfg.target, &repo, &manifest)
             .run()
             .map_err(BackupJobError::PostJob)?;
+
+        #[cfg(any(feature = "nfs", feature = "smb"))]
+        if cfg.verify && !cfg.target.is_local() {
+            if !cfg.source.is_local() {
+                return Err(BackupJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "--verify requires a local source",
+                )));
+            }
+            if cfg.aggregate_config.enabled && cfg.incremental_base.is_some() {
+                return Err(BackupJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "--verify is not supported for aggregated incremental copies",
+                )));
+            }
+            let source_dir = cfg.source.local_path().ok_or_else(|| {
+                BackupJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "source is not local",
+                ))
+            })?;
+            let staged = stage_remote_copy_for_verify(cfg, &repo)?;
+            let staged_repo = RepoLayout::from_existing(staged.clone());
+            log::info!("Verifying remote copy content against source...");
+            let stats = crate::backup::verify::verify_backup(
+                source_dir,
+                &staged_repo,
+                cfg.aggregate_config,
+            )
+            .map_err(|e| {
+                let _ = std::fs::remove_dir_all(&staged);
+                BackupJobError::Io(std::io::Error::other(format!("verification failed: {e}")))
+            })?;
+            let _ = std::fs::remove_dir_all(&staged);
+            if stats.failed > 0 {
+                return Err(BackupJobError::Io(std::io::Error::other(format!(
+                    "verification failed: {} of {} file(s) mismatch: {}",
+                    stats.failed,
+                    stats.checked,
+                    stats.mismatches.join("; ")
+                ))));
+            }
+            log::info!("Verification passed: {} file(s) checked", stats.checked);
+        }
 
         log::info!(
             "Backup job finished  subtasks_ok={}  subtasks_failed={}  \
@@ -433,7 +477,55 @@ fn clone_base_snapshot(base: &std::path::Path, repo: &RepoLayout) -> Result<(), 
     Ok(())
 }
 
-/// Build the ordered copy UUID chain for this copy.
+#[cfg(any(feature = "nfs", feature = "smb"))]
+fn stage_remote_copy_for_verify(
+    cfg: &BackupJobConfig,
+    repo: &RepoLayout,
+) -> Result<PathBuf, BackupJobError> {
+    let folder = repo
+        .copy_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("COPY_UNKNOWN")
+        .to_string();
+    let staging = cfg
+        .temp_config
+        .temp_base
+        .join(format!("VERIFY_{}", Uuid::new_v4()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(BackupJobError::Io)?;
+    match &cfg.target {
+        #[cfg(feature = "nfs")]
+        DataLocation::Nfs(loc) => {
+            let mut loc = loc.clone();
+            loc.sub_path = append_sub_path(&loc.sub_path, &folder);
+            rt.block_on(crate::nfs::download::download_tree(&loc, &staging))
+                .map_err(|e| BackupJobError::Io(std::io::Error::other(e)))?;
+        }
+        #[cfg(feature = "smb")]
+        DataLocation::Smb(loc) => {
+            let mut loc = loc.clone();
+            loc.sub_path = append_sub_path(&loc.sub_path, &folder);
+            rt.block_on(crate::smb::download::download_tree(&loc, &staging))
+                .map_err(|e| BackupJobError::Io(std::io::Error::other(e)))?;
+        }
+        DataLocation::Local(_) => unreachable!(),
+    }
+    Ok(staging)
+}
+
+#[cfg(any(feature = "nfs", feature = "smb"))]
+fn append_sub_path(sub_path: &str, folder: &str) -> String {
+    if sub_path.is_empty() {
+        folder.to_string()
+    } else {
+        format!("{}/{}", sub_path.trim_end_matches('/'), folder)
+    }
+}
+
+/// Build the ordered copy UUID chain for this copy./// Build the ordered copy UUID chain for this copy.
 ///
 /// The chain is oldest-first and always ends with the current copy UUID. Base
 /// manifests written by older versions may not have a chain; in that case the

@@ -192,25 +192,19 @@ impl BackupRestoreJob for FileRestoreJob {
             RestoreJobError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         })?;
 
+        let on_demand = !cfg.verify && !matches!(cfg.copy_source, DataLocation::Local(_));
         if !matches!(cfg.copy_source, DataLocation::Local(_)) {
-            if let Some(new_root) = stage_remote_chain(cfg, &local_copy_root, &manifest)? {
+            if let Some(new_root) = stage_remote_chain(cfg, &local_copy_root, &manifest, on_demand)? {
                 local_copy_root = new_root;
                 repo = RepoLayout::from_existing(local_copy_root.clone());
             }
         }
         let restore_target_for_subtasks =
             scale_target_connections(&cfg.restore_target, cfg.max_concurrent_subtasks);
-        let remote_source = if !cfg.verify
-            && !matches!(cfg.copy_source, DataLocation::Local(_))
-            && !is_aggregated_format(&manifest.format)
-            && manifest.chain.len() <= 1
-        {
-            Some(scale_target_connections(
-                &cfg.copy_source,
-                cfg.max_concurrent_subtasks,
-            ))
+        let remote_copy_chain = if on_demand {
+            build_remote_copy_chain(cfg, &manifest, &local_copy_root)?
         } else {
-            None
+            Vec::new()
         };
         let restore_source_base = parse_manifest_source_base(&manifest.source);
         let aggregate_config = manifest
@@ -239,7 +233,7 @@ impl BackupRestoreJob for FileRestoreJob {
         // Aggregated copies are restored by replaying each copy's stored
         // CopyControl/DeleteControl along the manifest chain. The target copy's
         // Meta (full scan) supplies metadata/symlink/hardlink information.
-        if is_aggregated_format(&manifest.format) {
+        if is_aggregated_format(&manifest.format) && !on_demand {
             {
                 let chain = resolve_copy_chain(&local_copy_root, &manifest)?;
                 let stats = replay_aggregated_chain(
@@ -364,7 +358,7 @@ impl BackupRestoreJob for FileRestoreJob {
                         policy: cfg.policy,
                         restore_hardlinks: cfg.restore_hardlinks,
                         restore_mtime: cfg.restore_mtime,
-                        remote_copy_source: remote_source.clone(),
+                        remote_copy_chain: remote_copy_chain.clone(),
                     },
                 };
 
@@ -677,7 +671,7 @@ fn run_restore_control_phase(
                     policy: cfg.policy,
                     restore_hardlinks,
                     restore_mtime,
-                    remote_copy_source: None,
+                    remote_copy_chain: Vec::new(),
                 },
             };
             let repo_clone = repo.clone();
@@ -708,9 +702,77 @@ fn run_restore_control_phase(
     Ok((subtasks_ok, subtasks_failed, total_files))
 }
 
+fn build_remote_copy_chain(
+    cfg: &RestoreJobConfig,
+    manifest: &BackupManifest,
+    local_copy_root: &PathBuf,
+) -> Result<Vec<(DataLocation, PathBuf)>, RestoreJobError> {
+    let local_roots = if manifest.chain.len() > 1 {
+        resolve_copy_chain(local_copy_root, manifest)?
+    } else {
+        vec![local_copy_root.clone()]
+    };
+    let remote_locations = if manifest.chain.len() <= 1 {
+        vec![cfg.copy_source.clone()]
+    } else {
+        if manifest.chain_copies.len() != manifest.chain.len() {
+            return Err(RestoreJobError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "manifest copy chain lacks folder names (chain_copies)",
+            )));
+        }
+        let current_folder = manifest.chain_copies.last().cloned().unwrap_or_default();
+        let mut locations = Vec::with_capacity(manifest.chain_copies.len());
+        for folder in &manifest.chain_copies {
+            let location = if folder == &current_folder {
+                cfg.copy_source.clone()
+            } else {
+                remote_sibling_location(&cfg.copy_source, folder)?
+            };
+            locations.push(location);
+        }
+        locations
+    };
+    if local_roots.len() != remote_locations.len() {
+        return Err(RestoreJobError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "copy chain length mismatch between local and remote roots",
+        )));
+    }
+    let divisor = cfg.max_concurrent_subtasks.max(1) * local_roots.len().max(1);
+    let mut pairs: Vec<(DataLocation, PathBuf)> = local_roots
+        .into_iter()
+        .zip(remote_locations)
+        .map(|(local, remote)| {
+            (
+                scale_connections_by(&remote, divisor),
+                local.join("D_REPO"),
+            )
+        })
+        .collect();
+    pairs.reverse(); // newest first
+    Ok(pairs)
+}
+
+fn scale_connections_by(target: &DataLocation, divisor: usize) -> DataLocation {
+    let _ = divisor;
+    match target {
+        #[cfg(feature = "nfs")]
+        DataLocation::Nfs(loc) => {
+            let mut clone = loc.clone();
+            clone.connection_count = (clone.connection_count / divisor.max(1)).max(1);
+            DataLocation::Nfs(clone)
+        }
+        other => other.clone(),
+    }
+}
+
 /// Remove local staging created for a remote copy source.
 fn cleanup_remote_staging(cfg: &RestoreJobConfig, local_copy_root: &PathBuf) {
     if matches!(cfg.copy_source, DataLocation::Local(_)) {
+        return;
+    }
+    if std::env::var("FPT_KEEP_TEMP").map(|v| v == "1").unwrap_or(false) {
         return;
     }
     let name = local_copy_root
@@ -753,6 +815,7 @@ fn stage_remote_chain(
     cfg: &RestoreJobConfig,
     current_staging: &PathBuf,
     manifest: &BackupManifest,
+    on_demand: bool,
 ) -> Result<Option<PathBuf>, RestoreJobError> {
     if manifest.chain.len() <= 1 {
         return Ok(None);
@@ -788,7 +851,7 @@ fn stage_remote_chain(
         }
         let location = remote_sibling_location(&cfg.copy_source, folder)?;
         let dest = chain_base.join(folder);
-        download_remote_copy(&location, &dest)?;
+        download_remote_copy(&location, &dest, on_demand)?;
     }
 
     Ok(Some(current_dest))
@@ -827,7 +890,12 @@ fn remote_sibling_location(
     }
 }
 
-fn download_remote_copy(location: &DataLocation, dest: &PathBuf) -> Result<(), RestoreJobError> {
+fn download_remote_copy(
+    location: &DataLocation,
+    dest: &PathBuf,
+    on_demand: bool,
+) -> Result<(), RestoreJobError> {
+    let _ = on_demand;
     let _rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -841,15 +909,31 @@ fn download_remote_copy(location: &DataLocation, dest: &PathBuf) -> Result<(), R
             )))
         }
         #[cfg(feature = "nfs")]
-        DataLocation::Nfs(loc) => _rt
-            .block_on(crate::nfs::download::download_tree(loc, dest))
+        DataLocation::Nfs(loc) => {
+            let scope = if on_demand {
+                crate::nfs::download::DownloadScope::MetadataAndIndexes
+            } else {
+                crate::nfs::download::DownloadScope::Full
+            };
+            _rt.block_on(crate::nfs::download::download_tree_with_scope(
+                loc, dest, scope,
+            ))
             .map(|_| ())
-            .map_err(|e| RestoreJobError::Io(std::io::Error::other(e))),
+            .map_err(|e| RestoreJobError::Io(std::io::Error::other(e)))
+        }
         #[cfg(feature = "smb")]
-        DataLocation::Smb(loc) => _rt
-            .block_on(crate::smb::download::download_tree(loc, dest))
+        DataLocation::Smb(loc) => {
+            let scope = if on_demand {
+                crate::smb::download::DownloadScope::MetadataAndIndexes
+            } else {
+                crate::smb::download::DownloadScope::Full
+            };
+            _rt.block_on(crate::smb::download::download_tree_with_scope(
+                loc, dest, scope,
+            ))
             .map(|_| ())
-            .map_err(|e| RestoreJobError::Io(std::io::Error::other(e))),
+            .map_err(|e| RestoreJobError::Io(std::io::Error::other(e)))
+        }
     }
 }
 

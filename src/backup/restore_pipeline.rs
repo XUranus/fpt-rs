@@ -152,14 +152,14 @@ impl SourceReader for LocalRepoRestoreSource {
     }
 }
 
-/// Restore data source: local staged repo or a remote D_REPO.
+/// Restore data source: local staged repo, remote D_REPO, or a chain.
 #[derive(Clone)]
 pub enum RestoreSource {
     Local(LocalRepoRestoreSource),
-    #[cfg(feature = "nfs")]
-    Nfs(NfsRestoreSource),
-    #[cfg(feature = "smb")]
-    Smb(SmbRestoreSource),
+    #[cfg(any(feature = "nfs", feature = "smb"))]
+    Remote(RemoteRepoRestoreSource),
+    #[allow(dead_code)]
+    Chain(RestoreChain),
 }
 
 impl SourceReader for RestoreSource {
@@ -169,11 +169,218 @@ impl SourceReader for RestoreSource {
     ) -> futures_util::future::BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
         match self {
             RestoreSource::Local(source) => source.read_block(block),
-            #[cfg(feature = "nfs")]
-            RestoreSource::Nfs(source) => source.read_block(block),
-            #[cfg(feature = "smb")]
-            RestoreSource::Smb(source) => source.read_block(block),
+            #[cfg(any(feature = "nfs", feature = "smb"))]
+            RestoreSource::Remote(source) => source.read_block(block),
+            RestoreSource::Chain(source) => source.read_block(block),
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct RestoreChain {
+    sources: Vec<RestoreSource>,
+}
+
+impl RestoreChain {
+    #[allow(dead_code)]
+    pub fn new(sources: Vec<RestoreSource>) -> Self {
+        Self { sources }
+    }
+}
+
+impl SourceReader for RestoreChain {
+    fn read_block(
+        &self,
+        block: CopyBlock,
+    ) -> futures_util::future::BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
+        let sources = self.sources.clone();
+        Box::pin(async move {
+            let original = block.clone();
+            let mut last_error = String::new();
+            for source in &sources {
+                match source.read_block(original.clone()).await {
+                    Ok(done) => return Ok(done),
+                    Err((_, error)) => {
+                        last_error = error;
+                    }
+                }
+            }
+            Err((
+                original,
+                format!("file not found in any copy of the chain: {last_error}"),
+            ))
+        })
+    }
+}
+
+#[cfg(feature = "nfs")]
+#[derive(Clone)]
+pub enum RemoteData {
+    Nfs(NfsRestoreSource),
+    #[cfg(feature = "smb")]
+    Smb(SmbRestoreSource),
+}
+
+#[cfg(not(feature = "nfs"))]
+#[cfg(feature = "smb")]
+#[derive(Clone)]
+pub enum RemoteData {
+    Smb(SmbRestoreSource),
+}
+
+#[cfg(any(feature = "nfs", feature = "smb"))]
+#[derive(Clone)]
+pub struct RemoteRepoRestoreSource {
+    d_repo_base: PathBuf,
+    layout: AggregateLayout,
+    data: RemoteData,
+    index_cache: Arc<Mutex<std::collections::HashMap<PathBuf, Arc<AggregateIndex>>>>,
+}
+
+#[cfg(any(feature = "nfs", feature = "smb"))]
+impl RemoteRepoRestoreSource {
+    pub fn new(
+        d_repo_base: PathBuf,
+        layout: AggregateLayout,
+        data: RemoteData,
+    ) -> Self {
+        Self {
+            d_repo_base,
+            layout,
+            data,
+            index_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    fn get_or_open_index(&self, index_path: &Path) -> Result<Arc<AggregateIndex>, String> {
+        let mut cache = self.index_cache.lock().unwrap();
+        if let Some(index) = cache.get(index_path) {
+            return Ok(Arc::clone(index));
+        }
+        let index = Arc::new(
+            AggregateIndex::open(index_path)
+                .map_err(|e| format!("open aggregate index {}: {e}", index_path.display()))?,
+        );
+        cache.insert(index_path.to_path_buf(), Arc::clone(&index));
+        Ok(index)
+    }
+
+    async fn read_remote(&self, block: CopyBlock) -> Result<CopyBlock, (CopyBlock, String)> {
+        match &self.data {
+            #[cfg(feature = "nfs")]
+            RemoteData::Nfs(data) => data.read_block(block).await,
+            #[cfg(feature = "smb")]
+            RemoteData::Smb(data) => data.read_block(block).await,
+        }
+    }
+}
+
+#[cfg(any(feature = "nfs", feature = "smb"))]
+impl SourceReader for RemoteRepoRestoreSource {
+    fn read_block(
+        &self,
+        block: CopyBlock,
+    ) -> futures_util::future::BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let rel_path = block.src_path.clone();
+            let rel_path_string = rel_path.to_string_lossy().replace('\\', "/");
+            let aggregate_info = match this.layout {
+                AggregateLayout::Shard => {
+                    let index_path = this
+                        .d_repo_base
+                        .join(AGGREGATE_ROOT_DIR)
+                        .join(BINARY_INDEX_FILE_NAME);
+                    this.get_or_open_index(&index_path).and_then(|index| {
+                        index.query_file(&rel_path_string).map_err(|e| {
+                            format!("query aggregate index {}: {e}", index_path.display())
+                        })
+                    })
+                }
+                AggregateLayout::DirLevel => {
+                    let rel_path_obj = PathBuf::from(&rel_path_string);
+                    let file_name = rel_path_obj
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .ok_or_else(|| format!("invalid restore path {}", rel_path_string));
+                    let parent = rel_path_obj.parent().unwrap_or_else(|| Path::new(""));
+                    let blob_dir = if parent.as_os_str().is_empty() {
+                        PathBuf::from(AGGREGATE_DIR_NAME)
+                    } else {
+                        parent.join(AGGREGATE_DIR_NAME)
+                    };
+                    let index_path = this
+                        .d_repo_base
+                        .join(&blob_dir)
+                        .join(SQLITE_INDEX_FILE_NAME);
+                    match file_name {
+                        Ok(name) => read_dir_index(
+                            &index_path,
+                            name,
+                            &blob_dir.to_string_lossy().replace('\\', "/"),
+                        )
+                        .map_err(|e| {
+                            format!("query dir aggregate index {}: {e}", index_path.display())
+                        }),
+                        Err(e) => Err(e),
+                    }
+                }
+            };
+
+            match aggregate_info {
+                Ok(Some(info)) => {
+                    let mut blob_block = block.clone();
+                    // The NFS source derives its read size from meta.size; make
+                    // the block describe the blob slice rather than the file.
+                    let mut blob_meta = (*blob_block.meta).clone();
+                    blob_meta.size = info.offset + info.size;
+                    blob_block.meta = Arc::new(blob_meta);
+                    blob_block.src_path = PathBuf::from(&info.blob_path);
+                    blob_block.src_offset = info.offset;
+                    blob_block.file_size = info.offset + info.size;
+                    blob_block.is_last = false;
+                    blob_block.data.clear();
+                    let mut collected = Vec::with_capacity(info.size as usize);
+                    loop {
+                        let next = match this.read_remote(blob_block).await {
+                            Ok(next) => next,
+                            Err((failed, msg)) => {
+                                return Err((
+                                    failed,
+                                    format!("read aggregated {:?}: {msg}", rel_path),
+                                ))
+                            }
+                        };
+                        let empty = next.data.is_empty();
+                        collected.extend_from_slice(&next.data);
+                        if next.src_offset >= next.file_size || empty {
+                            break;
+                        }
+                        blob_block = next;
+                        blob_block.data.clear();
+                    }
+                    collected.truncate(info.size as usize);
+                    if collected.len() != info.size as usize {
+                        return Err((
+                            block,
+                            format!(
+                                "aggregated blob slice {:?} short read: {} of {} bytes",
+                                rel_path,
+                                collected.len(),
+                                info.size
+                            ),
+                        ));
+                    }
+                    let mut done = block;
+                    done.data = collected;
+                    done.src_offset = done.file_size;
+                    done.is_last = true;
+                    Ok(done)
+                }
+                Ok(None) => this.read_remote(block).await,
+                Err(e) => Err((block, format!("lookup aggregated {:?}: {e}", rel_path))),
+            }
+        })
     }
 }
 
