@@ -34,6 +34,17 @@ pub async fn run_copy_pipeline<S, T>(
     S: SourceReader,
     T: TargetWriter,
 {
+    if crate::scanner::metadata::ControlFileReader::open(&control_file).is_err()
+        || !meta_dir.exists()
+    {
+        error!(
+            "{log_prefix}: cannot open control file or meta dir (ctrl={:?}, meta={:?})",
+            control_file, meta_dir
+        );
+        stats.files_failed.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+
     let task_sem = Arc::new(Semaphore::new(max_concurrent_tasks.max(1)));
     let (entry_tx, mut entry_rx) = mpsc::channel::<CopyPlanEntry>(256);
 
@@ -64,8 +75,9 @@ pub async fn run_copy_pipeline<S, T>(
                 let path = dst_path;
                 debug!("{log_prefix}: mkdir {:?}", path);
 
+                let permit = task_sem2.acquire_owned().await.unwrap();
                 let h = tokio::spawn(async move {
-                    let _permit = task_sem2.acquire_owned().await.unwrap();
+                    let _permit = permit;
                     match retry_create_dir(&target2, path.clone(), retry_policy).await {
                         Ok(()) => {
                             stats2.dirs_created.fetch_add(1, Ordering::Relaxed);
@@ -95,8 +107,9 @@ pub async fn run_copy_pipeline<S, T>(
                 let task_sem2 = Arc::clone(&task_sem);
                 let failure_recorder2 = failure_recorder.clone();
 
+                let permit = task_sem2.acquire_owned().await.unwrap();
                 let h = tokio::spawn(async move {
-                    let _permit = task_sem2.acquire_owned().await.unwrap();
+                    let _permit = permit;
                     execute_async_file_plan(
                         plan,
                         source2,

@@ -5,6 +5,7 @@ mod diff;
 mod filecache;
 mod filecontrol;
 mod filemeta;
+pub mod format;
 mod hardlink;
 mod mtime;
 mod sharded_control;
@@ -12,7 +13,11 @@ mod sharded_control;
 mod cache_storage;
 mod meta_storage;
 
-pub use filemeta::{DirMeta, FileMeta, MetaCommon};
+pub use filemeta::{
+    is_regular_mode, is_special_mode, DirMeta, FileMeta, FixedDirMeta, FixedFileMeta, MetaCommon,
+    XMeta, FILE_TYPE_BLOCK,
+    FILE_TYPE_CHAR, FILE_TYPE_FIFO, FILE_TYPE_MASK, FILE_TYPE_REGULAR, FILE_TYPE_SOCKET,
+};
 pub use control_codec::ControlFileHeader;
 
 pub use meta_storage::{
@@ -23,7 +28,7 @@ pub use meta_storage::{
 pub use filecache::{DirCacheEntry, FileCacheEntry, FixedSize};
 
 pub use cache_storage::{
-    dir_cache_path, file_cache_path, BinaryObjectSeqIterator, CacheRepoReader, DirCacheIterator,
+    dir_cache_path, BinObjectSeqWriter, file_cache_path, BinaryObjectSeqIterator, CacheRepoReader, DirCacheIterator,
     DirCacheRandomReader, DirCacheWriter, FileCacheIterator, FileCacheRandomReader,
     FileCacheWriter,
 };

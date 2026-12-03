@@ -7,7 +7,9 @@ use crate::backup::aio::transport::{SourceReader, TargetWriter};
 use crate::backup::copy_block::CopyBlock;
 use crate::backup::copy_plan::FileCopyPlan;
 use crate::backup::stats::BackupStats;
-use crate::failure::{retry_async_item, FailureItemType, FailureRecord, FailureRecorder, RetryPolicy};
+use crate::failure::{
+    retry_async_item, FailureItemType, FailureRecord, FailureRecorder, RetryPolicy,
+};
 
 pub(crate) async fn execute_async_file_plan<S, T>(
     plan: FileCopyPlan,
@@ -35,6 +37,13 @@ pub(crate) async fn execute_async_file_plan<S, T>(
     };
     if meta.common.symlink_target_path.is_some() {
         debug!("{log_prefix}: skipping symlink {:?}", src_path);
+        return;
+    }
+    if !crate::scanner::metadata::is_regular_mode(meta.common.mode) {
+        debug!(
+            "{log_prefix}: skipping special file {:?} (mode=0o{:o})",
+            src_path, meta.common.mode
+        );
         return;
     }
 

@@ -103,6 +103,20 @@ pub struct ScanConfig {
     pub prev_meta_dir: Option<PathBuf>,
     /// Whether the current backup job uses aggregate storage.
     pub enable_aggregation: bool,
+    /// Include hidden files and directories.
+    pub scan_hidden: bool,
+    /// Follow symlinks that point to directories.
+    pub follow_symlinks: bool,
+    /// Capture POSIX ACLs / Windows security descriptors.
+    pub scan_acl: bool,
+    /// Capture extended attributes.
+    pub scan_xattrs: bool,
+    /// Build the hardlink index and emit hardlink control files.
+    pub scan_hardlinks: bool,
+    /// Skip block devices during traversal.
+    pub skip_block_devices: bool,
+    /// Entry names to skip during traversal.
+    pub skip_entries: Vec<String>,
     /// Maximum aggregate blob size in bytes.
     pub max_aggregate_blob_size: u64,
     /// Files smaller than this threshold are aggregate candidates.
@@ -122,6 +136,13 @@ impl Default for ScanConfig {
             writer_count: 1,
             prev_meta_dir: None,
             enable_aggregation: false,
+            scan_hidden: false,
+            follow_symlinks: false,
+            scan_acl: true,
+            scan_xattrs: true,
+            scan_hardlinks: false,
+            skip_block_devices: true,
+            skip_entries: Vec::new(),
             max_aggregate_blob_size: crate::scanner::options::DEFAULT_MAX_AGGREGATE_BLOB_SIZE,
             aggregate_file_threshold: crate::scanner::options::DEFAULT_AGGREGATE_FILE_THRESHOLD,
             failure_log: None,
@@ -159,6 +180,13 @@ impl<'a> ScanJob<'a> {
             .writer_count(self.config.writer_count)
             .prev_meta_dir(self.config.prev_meta_dir.clone())
             .enable_aggregation(self.config.enable_aggregation)
+            .scan_hidden(self.config.scan_hidden)
+            .follow_symlinks(self.config.follow_symlinks)
+            .scan_acl(self.config.scan_acl)
+            .scan_xattrs(self.config.scan_xattrs)
+            .scan_hardlinks(self.config.scan_hardlinks)
+            .skip_block_devices(self.config.skip_block_devices)
+            .skip_entries(self.config.skip_entries.clone())
             .max_aggregate_blob_size(self.config.max_aggregate_blob_size)
             .aggregate_file_threshold(self.config.aggregate_file_threshold)
             .failure_log(self.config.failure_log.clone())

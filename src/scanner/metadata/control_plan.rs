@@ -404,8 +404,8 @@ fn load_sorted_dirs(
                 atime: dmeta.common.atime as u64,
                 mtime: dmeta.common.mtime as u64,
                 mode: dmeta.common.mode,
-                uid: 0,
-                gid: 0,
+                uid: dmeta.common.uid,
+                gid: dmeta.common.gid,
             });
         }
     }
@@ -507,7 +507,10 @@ mod tests {
     fn normalize_logical_paths() {
         assert_eq!(crate::path_util::normalize_logical("/d1//d2/"), "/d1/d2");
         assert_eq!(crate::path_util::normalize_logical("d1/d2"), "/d1/d2");
-        assert_eq!(crate::path_util::normalize_logical("/d1/./d2/../f1"), "/d1/f1");
+        assert_eq!(
+            crate::path_util::normalize_logical("/d1/./d2/../f1"),
+            "/d1/f1"
+        );
     }
 
     #[test]

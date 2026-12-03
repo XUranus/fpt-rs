@@ -63,6 +63,15 @@ impl From<crate::scanner::ScanOption> for Scanner {
     }
 }
 
+/// Sets an atomic flag when dropped, so a panicking job still marks itself done.
+pub(crate) struct TerminateGuard(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for TerminateGuard {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// A running scan instance.
 pub struct RunningScan {
     stats: Arc<ScanStatistics>,
@@ -142,6 +151,7 @@ impl Scanner {
         let hardlink_index_clone = hardlink_index.clone();
 
         let terminator_handle = std::thread::spawn(move || {
+            let _terminate_guard = TerminateGuard(Arc::clone(&terminate_indicator_cloned));
             for handle in traversal_handles {
                 if let Err(e) = handle.join() {
                     error!("Traversal worker panicked: {:?}", e);
@@ -168,8 +178,10 @@ impl Scanner {
                 if scan_hardlinks {
                     if let Some(index) = hardlink_index_clone {
                         if let Ok(idx) = index.lock() {
-                            let hardlink_ctrl_path =
-                                primary_control_file_path(&scan_option.target_dir.ctrl_dir, "hardlink");
+                            let hardlink_ctrl_path = primary_control_file_path(
+                                &scan_option.target_dir.ctrl_dir,
+                                "hardlink",
+                            );
                             if let Err(e) = idx.write_to_file_with_source(
                                 &hardlink_ctrl_path,
                                 &scan_option.control_path.source_kind,

@@ -1,27 +1,155 @@
 use crate::scanner::metadata::{DirDiff, FileDiff};
 use log::{error, info};
 use std::{
+    cmp::Ordering,
+    collections::BinaryHeap,
     fs, io,
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
 };
 
+use crate::frame::control_files::primary_control_file_path;
 use crate::scanner::{
     metadata::{
-        generate_incremental_control_files, ControlFileHeader, ControlFileWriter, DirCacheEntry,
-        DirCacheIterator, DirCacheRandomReader, DirCacheWriter, DirControlEntry, FileCacheEntry,
-        FileCacheIterator, FileCacheRandomReader, FileCacheWriter, FileControlEntry, FixedSize,
-        HardlinkIndex, MetaRepoReader, MetaRepoWriter, MtimeControlFileWriter, MtimeDirEntry,
+        dir_cache_path, generate_incremental_control_files, ControlFileHeader, ControlFileWriter,
+        DirCacheEntry, DirCacheIterator, DirCacheRandomReader, DirCacheWriter, DirControlEntry,
+        FileCacheEntry, FileCacheIterator, FileCacheRandomReader, FileCacheWriter, FileControlEntry,
+        FixedSize, HardlinkIndex, MetaRepoReader, MetaRepoWriter, MtimeControlFileWriter,
+        MtimeDirEntry,
     },
     models::DirBatchScanResult,
     options::ScanOption,
     ScanWorkerContext,
 };
-use crate::frame::control_files::primary_control_file_path;
 
 pub(crate) mod aio;
 pub(crate) mod common;
+
+const DCACHE_SORT_CHUNK_ENTRIES: usize = 1_000_000;
+
+struct DcacheHeapItem {
+    source: usize,
+    entry: DirCacheEntry,
+}
+
+impl PartialEq for DcacheHeapItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.entry.id == other.entry.id && self.source == other.source
+    }
+}
+impl Eq for DcacheHeapItem {}
+impl PartialOrd for DcacheHeapItem {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for DcacheHeapItem {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .entry
+            .id
+            .cmp(&self.entry.id)
+            .then_with(|| other.source.cmp(&self.source))
+    }
+}
+
+struct DcacheExternalSorter {
+    dir: PathBuf,
+    shard: u32,
+    buffer: Vec<DirCacheEntry>,
+    chunks: Vec<PathBuf>,
+    next_chunk: u32,
+    chunk_entries: usize,
+}
+
+impl DcacheExternalSorter {
+    fn new(dir: PathBuf, shard: u32) -> Self {
+        Self {
+            dir,
+            shard,
+            buffer: Vec::new(),
+            chunks: Vec::new(),
+            next_chunk: 0,
+            chunk_entries: std::env::var("FPT_DCACHE_SORT_CHUNK")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(DCACHE_SORT_CHUNK_ENTRIES)
+                .max(1),
+        }
+    }
+
+    fn push(&mut self, entry: DirCacheEntry) -> io::Result<()> {
+        self.buffer.push(entry);
+        if self.buffer.len() >= self.chunk_entries {
+            self.flush_chunk()?;
+        }
+        Ok(())
+    }
+
+    fn flush_chunk(&mut self) -> io::Result<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        self.buffer.sort_by_key(|entry| entry.id);
+        let path = self.dir.join(format!(
+            ".dcache_sort_{}_{}.tmp",
+            self.shard, self.next_chunk
+        ));
+        self.next_chunk += 1;
+        let mut writer = crate::scanner::metadata::BinObjectSeqWriter::<
+            DirCacheEntry,
+        >::open(&path)?;
+        for entry in &self.buffer {
+            writer.write(entry)?;
+        }
+        writer.flush()?;
+        self.buffer.clear();
+        self.chunks.push(path);
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        self.flush_chunk()?;
+        let final_path = dir_cache_path(&self.dir, self.shard);
+        let _ = fs::remove_file(&final_path);
+
+        if self.chunks.is_empty() {
+            DirCacheWriter::new(&self.dir, self.shard)?;
+            return Ok(());
+        }
+
+        let mut iterators = Vec::with_capacity(self.chunks.len());
+        let mut heap = BinaryHeap::new();
+        for path in &self.chunks {
+            let mut iter = DirCacheIterator::from(DirCacheRandomReader::open(path)?);
+            if let Some(first) = iter.next() {
+                let source = iterators.len();
+                heap.push(DcacheHeapItem {
+                    source,
+                    entry: first,
+                });
+            }
+            iterators.push(iter);
+        }
+
+        let mut writer = DirCacheWriter::new(&self.dir, self.shard)?;
+        while let Some(item) = heap.pop() {
+            writer.write(&item.entry)?;
+            if let Some(next) = iterators[item.source].next() {
+                heap.push(DcacheHeapItem {
+                    source: item.source,
+                    entry: next,
+                });
+            }
+        }
+        writer.flush()?;
+        for path in &self.chunks {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
+    }
+}
 
 // generate meta data to files
 pub fn start_meta_writers(
@@ -45,12 +173,10 @@ pub fn start_meta_writers(
             let writer_shard = i as u32;
             let mut meta_writer = MetaRepoWriter::new(meta_dir, writer_shard as u16)
                 .expect("failed to create meta writer");
-            let mut dcache_writer: DirCacheWriter =
-                DirCacheWriter::new(dcache_dir, writer_shard)
-                    .expect("failed to create dir cache writer");
-            let mut fcache_writer: FileCacheWriter =
-                FileCacheWriter::new(fcache_dir, writer_shard)
-                    .expect("failed to create file cache writer");
+            let mut dcache_sorter =
+                DcacheExternalSorter::new(dcache_dir, writer_shard);
+            let mut fcache_writer: FileCacheWriter = FileCacheWriter::new(fcache_dir, writer_shard)
+                .expect("failed to create file cache writer");
             info!("Writer thread {} started", i);
             loop {
                 // pop path from output meta queue and process
@@ -59,7 +185,7 @@ pub fn start_meta_writers(
                     process_scan_result(
                         dir_scan_result,
                         &mut meta_writer,
-                        &mut dcache_writer,
+                        &mut dcache_sorter,
                         &mut fcache_writer,
                         writer_shard,
                         hardlink_index.as_ref(),
@@ -68,6 +194,9 @@ pub fn start_meta_writers(
                 } else {
                     break;
                 }
+            }
+            if let Err(e) = dcache_sorter.finish() {
+                error!("Writer thread {} dcache sort failed: {}", i, e);
             }
             info!("Writer thread {} exit", i);
         });
@@ -94,7 +223,7 @@ pub fn start_stats_consumers(
 fn process_scan_result(
     dir_scan_result: DirBatchScanResult,
     meta_writer: &mut MetaRepoWriter,
-    dcache_writer: &mut DirCacheWriter,
+    dcache_sorter: &mut DcacheExternalSorter,
     fcache_writer: &mut FileCacheWriter,
     writer_shard: u32,
     hardlink_index: Option<&Arc<Mutex<HardlinkIndex>>>,
@@ -123,7 +252,10 @@ fn process_scan_result(
             if let Some(index) = hardlink_index {
                 if let Ok(mut idx) = index.lock() {
                     // Build full path from directory path and file name
-                    let full_path = crate::path_util::join_logical(&dir_scan_result.dir.path, &fmeta.common.name);
+                    let full_path = crate::path_util::join_logical(
+                        &dir_scan_result.dir.path,
+                        &fmeta.common.name,
+                    );
                     idx.add_file(
                         fmeta.common.id,    // inode
                         fmeta.common.devno, // device
@@ -152,11 +284,10 @@ fn process_scan_result(
     dcache.meta_loc = dmeta_loc;
     dcache.files_count = files_count as u32;
     (dcache.fcache_fid, dcache.fcache_offset) = (fcache_fid, fcache_offset);
-    dcache_writer
-        .write(&dcache)
-        .expect("failed to write dir cache entry");
+    dcache_sorter
+        .push(dcache)
+        .expect("failed to buffer dir cache entry");
 
-    // TODO:: sort dcache later
     // TODO:: merge fcache later
 }
 
@@ -232,8 +363,8 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
                 let mtime_entry = MtimeDirEntry {
                     path: dmeta.path,
                     mode: dmeta.common.mode,
-                    uid: 0,
-                    gid: 0,
+                    uid: dmeta.common.uid,
+                    gid: dmeta.common.gid,
                     atime: dmeta.common.atime as u64,
                     mtime: dmeta.common.mtime as u64,
                 };
@@ -254,8 +385,11 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
         None
     } else {
         Some(
-            ControlFileWriter::new_with_header(primary_control_file_path(&ctrl_dir, "copy"), &ctrl_header)
-                .unwrap(),
+            ControlFileWriter::new_with_header(
+                primary_control_file_path(&ctrl_dir, "copy"),
+                &ctrl_header,
+            )
+            .unwrap(),
         )
     };
     let mut sharded_copy = if scan_option.shard_option.enabled {
@@ -313,8 +447,8 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
             let mtime_entry = MtimeDirEntry {
                 path: dmeta.path,
                 mode: dmeta.common.mode,
-                uid: 0, // TODO: extract from metadata if available
-                gid: 0, // TODO: extract from metadata if available
+                uid: dmeta.common.uid,
+                gid: dmeta.common.gid,
                 atime: dmeta.common.atime as u64,
                 mtime: dmeta.common.mtime as u64,
             };

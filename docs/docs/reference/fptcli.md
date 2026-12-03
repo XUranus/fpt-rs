@@ -496,3 +496,76 @@ fptcli backup \
     --failure-log-format json \
     -v
 ```
+
+## Scan Options (backup)
+
+`fptcli backup` exposes scanner-level controls:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--scan-hidden` | off | Include dotfiles/dot-directories |
+| `--follow-symlinks` | off | Traverse symlinked directories |
+| `--no-scan-acl` | off | Disable POSIX ACL / Windows SD capture |
+| `--no-scan-xattrs` | off | Disable extended attribute capture |
+| `--scan-hardlinks` | on for common | Build the hardlink index and emit HardlinkControl |
+| `--skip-entry <NAME>` | | Skip an entry name during traversal (repeatable) |
+
+## Permanent Incremental (common format)
+
+Common (snapshot) copies support permanent incremental backups. The base copy
+is cloned first (reflink where supported), then the diff is applied in place, so
+the new copy is a complete snapshot that can be mounted or restored directly:
+
+```bash
+fptcli backup \
+    --data /opt/data \
+    --target /backup \
+    --format common \
+    --incremental-base /backup/COPY_COMMON_FULL_<uuid> \
+    --hardlink --mtime
+```
+
+Currently permanent incremental requires a local target. Aggregated incremental
+copies form a chain and are restored by replaying each copy's stored
+CopyControl/DeleteControl; hardlink and directory mtime are rebuilt from the
+newest copy's full Meta.
+
+## Durability (`--sync`)
+
+Both `backup` and `restore` accept `--sync`. When enabled, each copied/restored
+file is fsynced before the subtask reports success, and the manifest is fsynced
+after writing. This trades throughput for durability on power loss.
+
+```bash
+fptcli backup -d /opt/data -t /backup --sync
+fptcli restore -c /backup/COPY_COMMON_FULL_<uuid> -t /restore --sync
+```
+
+## Content Verification (`--verify`)
+
+`fptcli backup --verify` re-reads the source and the produced copy and compares
+SHA-256 digests for every file in the copy control files. It supports:
+
+- local source + local target;
+- common full and permanent-incremental copies;
+- aggregated full copies (small files are read back from their blobs).
+
+It rejects remote source/target and aggregated incremental copies (the latter
+only contains a delta).
+
+```bash
+fptcli backup -d /opt/data -t /backup --verify
+```
+
+## Restore Verification (`--verify`)
+
+`fptcli restore --verify` re-reads the restored local target and compares each
+file against the copy repository (including aggregated blobs). It generates a
+full plan from the newest copy's complete Meta, so it also supports:
+
+- common permanent-incremental copies (synthetic full);
+- aggregated incremental copy chains (data is looked up newest-to-oldest).
+
+```bash
+fptcli restore -c /backup/COPY_COMMON_FULL_<uuid> -t /restore --verify
+```

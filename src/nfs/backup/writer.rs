@@ -437,10 +437,15 @@ fn file_meta_to_sattr3(fcb: &FileControlBlock) -> sattr3 {
 
     sattr3 {
         mode: set_mode3::Some(meta.mode),
-        uid: set_uid3::Some(0), // NFS clients typically use uid 0 (root)
-        gid: set_gid3::Some(0),
+        uid: set_uid3::Some(meta.uid),
+        gid: set_gid3::Some(meta.gid),
         size: nfs3_client::nfs3_types::nfs3::set_size3::None,
-        atime: nfs3_client::nfs3_types::nfs3::set_atime::SET_TO_SERVER_TIME,
+        atime: nfs3_client::nfs3_types::nfs3::set_atime::SET_TO_CLIENT_TIME(
+            nfs3_client::nfs3_types::nfs3::nfstime3 {
+                seconds: meta.atime,
+                nseconds: 0,
+            },
+        ),
         mtime: set_mtime::SET_TO_CLIENT_TIME(nfs3_client::nfs3_types::nfs3::nfstime3 {
             seconds: meta.mtime,
             nseconds: 0,

@@ -54,6 +54,7 @@ pub fn spawn_backup(
     terminate_indicator: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        let _terminate_guard = crate::native::TerminateGuard(Arc::clone(&terminate_indicator));
         let rt = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("fpt-backup")
@@ -141,10 +142,7 @@ async fn run_copy_for_source_target(
 
         // ── Local → NFS ──
         #[cfg(feature = "nfs")]
-        (
-            BackupSource::Local { source_dir_base },
-            BackupTarget::Nfs { pool },
-        ) => {
+        (BackupSource::Local { source_dir_base }, BackupTarget::Nfs { pool }) => {
             crate::nfs::backup::pipeline::run_local_to_nfs(
                 params.control_file.clone(),
                 params.meta_dir.clone(),
@@ -162,10 +160,7 @@ async fn run_copy_for_source_target(
 
         // ── Local → SMB ──
         #[cfg(feature = "smb")]
-        (
-            BackupSource::Local { source_dir_base },
-            BackupTarget::Smb { location, pool },
-        ) => {
+        (BackupSource::Local { source_dir_base }, BackupTarget::Smb { location, pool }) => {
             crate::smb::backup::pipeline::run_local_to_smb_copy_pipeline(
                 params.control_file.clone(),
                 params.meta_dir.clone(),
@@ -185,10 +180,7 @@ async fn run_copy_for_source_target(
 
         // ── NFS → Local ──
         #[cfg(feature = "nfs")]
-        (
-            BackupSource::Nfs { pool },
-            BackupTarget::Local { target_dir_base },
-        ) => {
+        (BackupSource::Nfs { pool }, BackupTarget::Local { target_dir_base }) => {
             crate::nfs::backup::pipeline::run_nfs_to_local(
                 params.control_file.clone(),
                 params.meta_dir.clone(),
@@ -206,10 +198,7 @@ async fn run_copy_for_source_target(
 
         // ── NFS → NFS ──
         #[cfg(feature = "nfs")]
-        (
-            BackupSource::Nfs { pool: source_pool },
-            BackupTarget::Nfs { pool: target_pool },
-        ) => {
+        (BackupSource::Nfs { pool: source_pool }, BackupTarget::Nfs { pool: target_pool }) => {
             crate::nfs::backup::pipeline::run_nfs_to_nfs(
                 params.control_file.clone(),
                 params.meta_dir.clone(),
@@ -230,7 +219,10 @@ async fn run_copy_for_source_target(
         #[cfg(all(feature = "nfs", feature = "smb"))]
         (
             BackupSource::Nfs { pool: source_pool },
-            BackupTarget::Smb { location: target_loc, pool: target_pool },
+            BackupTarget::Smb {
+                location: target_loc,
+                pool: target_pool,
+            },
         ) => {
             crate::nfs::backup::pipeline::run_nfs_to_smb(
                 params.control_file.clone(),
@@ -252,10 +244,7 @@ async fn run_copy_for_source_target(
 
         // ── SMB → Local ──
         #[cfg(feature = "smb")]
-        (
-            BackupSource::Smb { location, pool },
-            BackupTarget::Local { target_dir_base },
-        ) => {
+        (BackupSource::Smb { location, pool }, BackupTarget::Local { target_dir_base }) => {
             crate::smb::backup::pipeline::run_smb_to_local_copy_pipeline(
                 params.control_file.clone(),
                 params.meta_dir.clone(),
@@ -276,8 +265,14 @@ async fn run_copy_for_source_target(
         // ── SMB → SMB ──
         #[cfg(feature = "smb")]
         (
-            BackupSource::Smb { location: src_loc, pool: src_pool },
-            BackupTarget::Smb { location: tgt_loc, pool: tgt_pool },
+            BackupSource::Smb {
+                location: src_loc,
+                pool: src_pool,
+            },
+            BackupTarget::Smb {
+                location: tgt_loc,
+                pool: tgt_pool,
+            },
         ) => {
             crate::smb::backup::pipeline::run_smb_to_smb_copy_pipeline(
                 params.control_file.clone(),
@@ -301,7 +296,10 @@ async fn run_copy_for_source_target(
         // ── SMB → NFS ──
         #[cfg(all(feature = "nfs", feature = "smb"))]
         (
-            BackupSource::Smb { location: src_loc, pool: src_pool },
+            BackupSource::Smb {
+                location: src_loc,
+                pool: src_pool,
+            },
             BackupTarget::Nfs { pool: tgt_pool },
         ) => {
             crate::smb::backup::pipeline::run_smb_to_nfs(

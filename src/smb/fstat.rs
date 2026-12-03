@@ -31,6 +31,8 @@ pub fn smb_all_info_to_dir_meta(
                 info.basic.file_attributes.directory(),
                 info.basic.file_attributes.readonly(),
             ),
+            uid: 0,
+            gid: 0,
             attr: file_attributes_to_u32(info.basic.file_attributes),
             atime: filetime_to_unix_seconds(info.basic.last_access_time),
             ctime: filetime_to_unix_seconds(info.basic.change_time),
@@ -44,6 +46,7 @@ pub fn smb_all_info_to_dir_meta(
             xattributes: None,
         },
         path: path.to_string(),
+        xmeta: None,
     }
 }
 
@@ -63,6 +66,8 @@ pub fn smb_seed_to_dir_meta(seed: &SmbDirSeed, path: &str, devno: u64) -> DirMet
         common: MetaCommon {
             id: seed.id,
             mode: synthesize_mode(true, seed.attr & 0x1 != 0),
+            uid: 0,
+            gid: 0,
             attr: seed.attr,
             atime: seed.atime,
             ctime: seed.ctime,
@@ -76,6 +81,7 @@ pub fn smb_seed_to_dir_meta(seed: &SmbDirSeed, path: &str, devno: u64) -> DirMet
             xattributes: None,
         },
         path: path.to_string(),
+        xmeta: None,
     }
 }
 
@@ -89,6 +95,8 @@ pub fn smb_dir_info_to_file_meta(
         common: MetaCommon {
             id: entry.file_id,
             mode: synthesize_mode(false, entry.file_attributes.readonly()),
+            uid: 0,
+            gid: 0,
             attr: file_attributes_to_u32(entry.file_attributes),
             atime: filetime_to_unix_seconds(entry.last_access_time),
             ctime: filetime_to_unix_seconds(entry.change_time),
@@ -102,8 +110,11 @@ pub fn smb_dir_info_to_file_meta(
             xattributes: None,
         },
         size: entry.end_of_file,
+        rdev: 0,
         links,
         sparse_range: None,
+
+        xmeta: None,
     }
 }
 

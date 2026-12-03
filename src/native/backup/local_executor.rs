@@ -62,6 +62,7 @@ pub(crate) fn execute_local_file_plan(
     stats: &BackupStats,
     buffer: &mut [u8],
     retry_policy: RetryPolicy,
+    sync_writes: bool,
     failure_recorder: Option<&FailureRecorder>,
 ) -> io::Result<()> {
     match plan {
@@ -76,6 +77,7 @@ pub(crate) fn execute_local_file_plan(
             stats,
             buffer,
             retry_policy,
+            sync_writes,
             failure_recorder,
         ),
         FileCopyPlan::Aggregate { meta, src_path } => {
@@ -215,6 +217,7 @@ fn copy_one_local_file(
     stats: &BackupStats,
     buffer: &mut [u8],
     retry_policy: RetryPolicy,
+    sync_writes: bool,
     failure_recorder: Option<&FailureRecorder>,
 ) -> io::Result<()> {
     if let Some(ref symlink_target) = meta.common.symlink_target_path {
@@ -222,6 +225,16 @@ fn copy_one_local_file(
             retry_local_io(retry_policy, || std::fs::create_dir_all(parent))?;
         }
         create_symlink(dst_path, symlink_target)?;
+        restore_common_metadata(dst_path, &meta.common);
+        stats.inc_files_copied();
+        return Ok(());
+    }
+
+    if crate::scanner::metadata::is_special_mode(meta.common.mode) {
+        if let Some(parent) = dst_path.parent() {
+            retry_local_io(retry_policy, || std::fs::create_dir_all(parent))?;
+        }
+        crate::native::backup::local_metadata::create_special_node(dst_path, meta)?;
         restore_common_metadata(dst_path, &meta.common);
         stats.inc_files_copied();
         return Ok(());
@@ -278,6 +291,9 @@ fn copy_one_local_file(
     };
     stats.add_bytes_copied(copied);
     dst.flush()?;
+    if sync_writes {
+        dst.sync_data()?;
+    }
     drop(dst);
     stats.inc_dst_closed();
 

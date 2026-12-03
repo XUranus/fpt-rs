@@ -21,13 +21,14 @@
 //! 4. Generate `copy_<hash>.control.bin` with only NN/MM/DM entries (files to copy)
 //! 5. Generate `delete_<hash>.control.bin` with deleted entries
 
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::scanner::metadata::{
     ControlFileHeader, ControlFileWriter, DeleteControlFileWriter, DeleteEntry, DeleteEntryType,
-    DirCacheEntry, DirCacheRandomReader, DirControlEntry, DirDiff, FileCacheEntry,
+    DirCacheEntry, DirCacheIterator, DirCacheRandomReader, DirControlEntry, DirDiff, FileCacheEntry,
     FileCacheRandomReader, FileControlEntry, FileDiff, FixedSize, MetaRepoReader,
 };
 use crate::frame::control_files::primary_control_file_path;
@@ -63,12 +64,122 @@ enum FileSource {
     Curr(FileCacheEntry),
 }
 
+struct HeapDir {
+    source: usize,
+    entry: DirCacheEntry,
+}
+
+impl PartialEq for HeapDir {
+    fn eq(&self, other: &Self) -> bool {
+        self.entry.id == other.entry.id && self.source == other.source
+    }
+}
+impl Eq for HeapDir {}
+impl PartialOrd for HeapDir {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for HeapDir {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Reverse ordering: BinaryHeap is a max-heap, we want the smallest id.
+        other
+            .entry
+            .id
+            .cmp(&self.entry.id)
+            .then_with(|| other.source.cmp(&self.source))
+    }
+}
+
+/// K-way merge over sorted dcache shard files.
+struct DirMerger {
+    iters: Vec<DirCacheIterator>,
+    heap: BinaryHeap<HeapDir>,
+}
+
+impl DirMerger {
+    fn open(dir: &Path) -> io::Result<Self> {
+        let mut iters = Vec::new();
+        let mut heap = BinaryHeap::new();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name.starts_with("dcache_") || !name.ends_with(".dat") {
+                continue;
+            }
+            let mut iter = DirCacheIterator::from(DirCacheRandomReader::open(&path)?);
+            if let Some(first) = iter.next() {
+                let source = iters.len();
+                heap.push(HeapDir {
+                    source,
+                    entry: first,
+                });
+            }
+            iters.push(iter);
+        }
+        Ok(Self { iters, heap })
+    }
+
+    fn next_entry(&mut self) -> Option<DirCacheEntry> {
+        let item = self.heap.pop()?;
+        if let Some(next) = self.iters[item.source].next() {
+            self.heap.push(HeapDir {
+                source: item.source,
+                entry: next,
+            });
+        }
+        Some(item.entry)
+    }
+}
+
+/// Directory diff source: streaming when the shard files are sorted, otherwise
+/// a bounded fallback that loads/sorts all shards (legacy copies).
+enum DirDiffSource {
+    Stream(DirMerger),
+    Memory(std::vec::IntoIter<DirCacheEntry>),
+}
+
+impl DirDiffSource {
+    fn open(dir: &Path) -> io::Result<Self> {
+        if dcache_is_sorted(dir)? {
+            Ok(Self::Stream(DirMerger::open(dir)?))
+        } else {
+            let map = IncrementalDiff::load_all_dcache(dir)?;
+            Ok(Self::Memory(map.into_values().collect::<Vec<_>>().into_iter()))
+        }
+    }
+
+    fn next_entry(&mut self) -> Option<DirCacheEntry> {
+        match self {
+            Self::Stream(merger) => merger.next_entry(),
+            Self::Memory(iter) => iter.next(),
+        }
+    }
+}
+
+fn dcache_is_sorted(dir: &Path) -> io::Result<bool> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("dcache_") || !name.ends_with(".dat") {
+            continue;
+        }
+        let mut iter = DirCacheIterator::from(DirCacheRandomReader::open(&path)?);
+        let mut last = None;
+        for item in iter.by_ref() {
+            if let Some(prev) = last {
+                if item.id < prev {
+                    return Ok(false);
+                }
+            }
+            last = Some(item.id);
+        }
+    }
+    Ok(true)
+}
+
 /// Performs incremental diff between previous and current cache files.
 pub struct IncrementalDiff {
-    /// Previous directory cache (inode -> entry)
-    prev_dcache: BTreeMap<u64, DirCacheEntry>,
-    /// Current directory cache (inode -> entry)
-    curr_dcache: BTreeMap<u64, DirCacheEntry>,
     /// Current metadata directory path
     curr_meta_dir: PathBuf,
     /// Previous metadata directory path (optional)
@@ -80,19 +191,7 @@ impl IncrementalDiff {
     ///
     /// Loads all dcache_* files from the provided directories.
     pub fn from_dirs(prev_meta_dir: Option<&Path>, curr_meta_dir: &Path) -> io::Result<Self> {
-        // Load previous dcache if available
-        let prev_dcache = if let Some(dir) = prev_meta_dir {
-            Self::load_all_dcache(dir)?
-        } else {
-            BTreeMap::new()
-        };
-
-        // Load current dcache
-        let curr_dcache = Self::load_all_dcache(curr_meta_dir)?;
-
         Ok(Self {
-            prev_dcache,
-            curr_dcache,
             curr_meta_dir: curr_meta_dir.to_path_buf(),
             prev_meta_dir: prev_meta_dir.map(|p| p.to_path_buf()),
         })
@@ -161,14 +260,46 @@ impl IncrementalDiff {
 
         let mut stats = DiffStats::default();
 
-        // Get sorted iterators for directories
-        let prev_dirs: Vec<_> = self.prev_dcache.values().collect();
-        let curr_dirs: Vec<_> = self.curr_dcache.values().collect();
+        // Stream-merge previous/current directories by inode. When shard cache
+        // files are sorted (new scans) this is O(shards) memory; legacy
+        // unsorted copies fall back to per-repository sort.
+        let mut prev_source = match self.prev_meta_dir.as_ref() {
+            Some(dir) => Some(DirDiffSource::open(dir)?),
+            None => None,
+        };
+        let mut curr_source = DirDiffSource::open(&self.curr_meta_dir)?;
+        let mut prev_next = prev_source.as_mut().and_then(|s| s.next_entry());
+        let mut curr_next = curr_source.next_entry();
 
-        // Perform heap-based merge diff on directories
-        let dir_diffs = Self::heap_diff(&prev_dirs, &curr_dirs, |e| e.id);
-
-        for dir_diff in dir_diffs {
+        loop {
+            let prev_entry = prev_next.clone();
+            let curr_entry = curr_next.clone();
+            let dir_diff = match (prev_entry, curr_entry) {
+                (None, None) => break,
+                (Some(p), None) => {
+                    prev_next = prev_source.as_mut().and_then(|s| s.next_entry());
+                    DiffItem::LeftOnly(p)
+                }
+                (None, Some(c)) => {
+                    curr_next = curr_source.next_entry();
+                    DiffItem::RightOnly(c)
+                }
+                (Some(p), Some(c)) => match p.id.cmp(&c.id) {
+                    Ordering::Less => {
+                        prev_next = prev_source.as_mut().and_then(|s| s.next_entry());
+                        DiffItem::LeftOnly(p)
+                    }
+                    Ordering::Greater => {
+                        curr_next = curr_source.next_entry();
+                        DiffItem::RightOnly(c)
+                    }
+                    Ordering::Equal => {
+                        prev_next = prev_source.as_mut().and_then(|s| s.next_entry());
+                        curr_next = curr_source.next_entry();
+                        DiffItem::Both(p, c)
+                    }
+                },
+            };
             match dir_diff {
                 DiffItem::LeftOnly(prev_entry) => {
                     // Deleted directory
@@ -200,7 +331,7 @@ impl IncrementalDiff {
 
                         // Write all files in this new directory
                         self.write_all_directory_files(
-                            curr_entry,
+                            &curr_entry,
                             &curr_meta_reader,
                             &mut copy_writer,
                             &mut stats,
@@ -210,8 +341,8 @@ impl IncrementalDiff {
                 DiffItem::Both(prev_entry, curr_entry) => {
                     if let Ok(dmeta) = curr_meta_reader.get_dmeta(curr_entry.meta_loc) {
                         let file_diff = self.diff_directory_files(
-                            prev_entry,
-                            curr_entry,
+                            &prev_entry,
+                            &curr_entry,
                             &dmeta.path,
                             prev_meta_reader.as_ref(),
                             &curr_meta_reader,
@@ -258,6 +389,7 @@ impl IncrementalDiff {
     /// Heap-based diff of two sorted slices.
     ///
     /// Returns a vector of DiffItem indicating which side each element is from.
+    #[allow(dead_code)]
     fn heap_diff<T, K: Ord + Copy>(
         left: &[T],
         right: &[T],

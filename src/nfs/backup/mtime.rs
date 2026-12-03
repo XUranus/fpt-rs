@@ -67,7 +67,8 @@ pub async fn run_nfs_mtime_phase(
         };
 
         stats.dirs_processed += 1;
-        let nfs_path = crate::path_util::target_relative_path(source_dir_base, target_prefix, &entry.path);
+        let nfs_path =
+            crate::path_util::target_relative_path(source_dir_base, target_prefix, &entry.path);
 
         let dir_fh = match resolve_path(&pool, &dir_cache, &nfs_path, &root_fh).await {
             Ok(fh) => fh,
@@ -83,11 +84,14 @@ pub async fn run_nfs_mtime_phase(
         let mtime_secs = entry.mtime as u32;
 
         let new_attrs = sattr3 {
-            mode: set_mode3::None,
-            uid: set_uid3::None,
-            gid: set_gid3::None,
+            mode: set_mode3::Some(entry.mode),
+            uid: set_uid3::Some(entry.uid),
+            gid: set_gid3::Some(entry.gid),
             size: set_size3::None,
-            atime: set_atime::SET_TO_SERVER_TIME,
+            atime: set_atime::SET_TO_CLIENT_TIME(nfstime3 {
+                seconds: entry.atime as u32,
+                nseconds: 0,
+            }),
             mtime: set_mtime::SET_TO_CLIENT_TIME(nfstime3 {
                 seconds: mtime_secs,
                 nseconds: 0,

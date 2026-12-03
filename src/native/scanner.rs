@@ -29,10 +29,23 @@ use crate::{
     scanner::{
         engine::common::record_scan_failure,
         filter::logical_path_from_physical,
+        metadata::MetaCommon,
         models::{DirBatchScanResult, DirScanEntry},
+        options::MetaScanOption,
         ScanWorkerContext,
     },
 };
+
+fn apply_meta_flags(common: &mut MetaCommon, opt: &MetaScanOption) {
+    if !opt.scan_acl {
+        common.posix_access_acl = None;
+        common.posix_default_acl = None;
+        common.security_descriptor = None;
+    }
+    if !opt.scan_xattrs {
+        common.xattributes = None;
+    }
+}
 
 fn retry_scan_io<T, F>(context: &ScanWorkerContext, mut op: F) -> io::Result<(T, u32)>
 where
@@ -53,7 +66,6 @@ where
     }
 }
 
-
 /// Process a symlink entry: stat it, optionally follow if target is a directory.
 fn process_symlink_entry(
     context: &ScanWorkerContext,
@@ -67,7 +79,8 @@ fn process_symlink_entry(
     let dirent_queue = &context.dirent_queue;
     debug!("Processing symlink: {:?}", path);
     match retry_scan_io(context, || fstat::stat_file(path)) {
-        Ok((file_meta, _)) => {
+        Ok((mut file_meta, _)) => {
+            apply_meta_flags(&mut file_meta.common, &context.scan_option.meta_option);
             if let (Some(filters), Some(lp)) = (path_filters, logical_path) {
                 if !filters.should_emit_file(lp) {
                     return;
@@ -102,7 +115,8 @@ fn process_symlink_entry(
         Err(e) => {
             error!("Failed to stat symlink {:?}: {} (may be broken)", path, e);
             match fstat::stat_file(path) {
-                Ok(file_meta) => {
+                Ok(mut file_meta) => {
+                    apply_meta_flags(&mut file_meta.common, &context.scan_option.meta_option);
                     dir_result.files.push(file_meta);
                     stats.inc_files();
                 }
@@ -177,7 +191,8 @@ fn process_regular_file_entry(
     }
     debug!("Processing file: {:?}", path);
     match retry_scan_io(context, || fstat::stat_file(path)) {
-        Ok((file_meta, _)) => {
+        Ok((mut file_meta, _)) => {
+            apply_meta_flags(&mut file_meta.common, &context.scan_option.meta_option);
             let file_size = file_meta.size;
             dir_result.files.push(file_meta);
             stats.add_file_size(file_size);
@@ -229,7 +244,8 @@ fn process_special_file_entry(
         path, file_type
     );
     match retry_scan_io(context, || fstat::stat_file(path)) {
-        Ok((file_meta, _)) => {
+        Ok((mut file_meta, _)) => {
+            apply_meta_flags(&mut file_meta.common, &context.scan_option.meta_option);
             let file_size = file_meta.size;
             dir_result.files.push(file_meta);
             stats.add_file_size(file_size);

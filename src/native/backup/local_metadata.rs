@@ -3,11 +3,13 @@ use std::path::Path;
 
 use log::error;
 
-use crate::scanner::metadata::MetaCommon;
+use crate::scanner::metadata::{FileMeta, MetaCommon};
 
 pub(crate) fn restore_common_metadata(path: &Path, meta: &MetaCommon) {
     restore_xattrs(path, &meta.xattributes);
     restore_acl(path, &meta.posix_access_acl, &meta.posix_default_acl);
+    #[cfg(unix)]
+    restore_unix_metadata(path, meta);
     #[cfg(windows)]
     {
         restore_windows_attrs(path, meta.attr);
@@ -15,12 +17,70 @@ pub(crate) fn restore_common_metadata(path: &Path, meta: &MetaCommon) {
     }
 }
 
+/// Restore POSIX permission bits and file timestamps.
+///
+/// Ownership (uid/gid) is not yet part of `MetaCommon`, so it cannot be
+/// restored here. For symlinks we only adjust timestamps without following the
+/// link; chmod on a symlink would affect its target.
+#[cfg(unix)]
+fn restore_unix_metadata(path: &Path, meta: &MetaCommon) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if meta.symlink_target_path.is_none() && (meta.mode & 0o7777) != 0 {
+        let perms = std::fs::Permissions::from_mode(meta.mode & 0o7777);
+        if let Err(e) = std::fs::set_permissions(path, perms) {
+            error!("Failed to set permissions on {:?}: {}", path, e);
+        }
+    }
+
+    if meta.uid != 0 || meta.gid != 0 {
+        let Ok(path_cstr) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+            return;
+        };
+        let rc = unsafe { libc::lchown(path_cstr.as_ptr(), meta.uid, meta.gid) };
+        if rc != 0 {
+            log::debug!(
+                "Failed to restore owner on {:?}: {}",
+                path,
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+
+    let times = [
+        libc::timespec {
+            tv_sec: meta.atime as i64,
+            tv_nsec: 0,
+        },
+        libc::timespec {
+            tv_sec: meta.mtime as i64,
+            tv_nsec: 0,
+        },
+    ];
+    let Ok(path_cstr) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return;
+    };
+    let flags = if meta.symlink_target_path.is_some() {
+        libc::AT_SYMLINK_NOFOLLOW
+    } else {
+        0
+    };
+    let rc = unsafe { libc::utimensat(libc::AT_FDCWD, path_cstr.as_ptr(), times.as_ptr(), flags) };
+    if rc != 0 {
+        error!(
+            "Failed to set timestamps on {:?}: {}",
+            path,
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
 /// Mark a file as sparse on Windows (call before writing content).
 /// Returns true if successfully marked.
 #[cfg(windows)]
 pub(crate) fn mark_file_sparse(path: &Path) -> bool {
-    use std::os::windows::io::AsRawHandle;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
 
     const FSCTL_SET_SPARSE: u32 = 0x000900C4;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
@@ -124,10 +184,8 @@ fn restore_windows_attrs(path: &Path, attr: u32) {
         return;
     }
     unsafe {
-        use windows::Win32::Storage::FileSystem::{
-            SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES,
-        };
         use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES};
         let wide = crate::path_util::to_wide_for_win32(path);
         // Retry a few times — the file handle may not be fully released yet
         for _ in 0..3 {
@@ -136,7 +194,10 @@ fn restore_windows_attrs(path: &Path, attr: u32) {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        error!("Failed to set file attributes on {:?} (attr=0x{:x})", path, attr);
+        error!(
+            "Failed to set file attributes on {:?} (attr=0x{:x})",
+            path, attr
+        );
     }
 }
 
@@ -153,15 +214,12 @@ fn restore_windows_sd(path: &Path, sddl: &Option<String>) {
 
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::*;
-    use windows::Win32::Security::*;
     use windows::Win32::Security::Authorization::*;
+    use windows::Win32::Security::*;
 
     unsafe {
         // Convert SDDL string to binary security descriptor
-        let sddl_w: Vec<u16> = sddl_str
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        let sddl_w: Vec<u16> = sddl_str.encode_utf16().chain(std::iter::once(0)).collect();
         let mut sd_ptr = PSECURITY_DESCRIPTOR::default();
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
             windows::core::PCWSTR(sddl_w.as_ptr()),
@@ -178,16 +236,19 @@ fn restore_windows_sd(path: &Path, sddl: &Option<String>) {
         // Extract owner, group, DACL from the SD
         let mut owner_sid: PSID = PSID::default();
         let mut owner_defaulted = BOOL::default();
-        let has_owner = GetSecurityDescriptorOwner(sd_ptr, &mut owner_sid, &mut owner_defaulted).is_ok();
+        let has_owner =
+            GetSecurityDescriptorOwner(sd_ptr, &mut owner_sid, &mut owner_defaulted).is_ok();
 
         let mut group_sid: PSID = PSID::default();
         let mut group_defaulted = BOOL::default();
-        let has_group = GetSecurityDescriptorGroup(sd_ptr, &mut group_sid, &mut group_defaulted).is_ok();
+        let has_group =
+            GetSecurityDescriptorGroup(sd_ptr, &mut group_sid, &mut group_defaulted).is_ok();
 
         let mut dacl_present = BOOL::default();
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut dacl_defaulted = BOOL::default();
-        let _ = GetSecurityDescriptorDacl(sd_ptr, &mut dacl_present, &mut dacl, &mut dacl_defaulted);
+        let _ =
+            GetSecurityDescriptorDacl(sd_ptr, &mut dacl_present, &mut dacl, &mut dacl_defaulted);
 
         // Determine what to set
         let mut se_info = OBJECT_SECURITY_INFORMATION(0);
@@ -256,9 +317,8 @@ pub(crate) fn create_symlink(dst_path: &Path, target: &str) -> io::Result<()> {
     {
         // On Windows, directory symlinks require symlink_dir, not symlink_file.
         // Try symlink_dir first if the target looks like a directory path.
-        let is_dir_target = target.ends_with('/')
-            || target.ends_with('\\')
-            || Path::new(target).is_dir();
+        let is_dir_target =
+            target.ends_with('/') || target.ends_with('\\') || Path::new(target).is_dir();
         if is_dir_target {
             std::os::windows::fs::symlink_dir(target, dst_path)
                 .or_else(|_| std::os::windows::fs::symlink_file(target, dst_path))
@@ -266,4 +326,29 @@ pub(crate) fn create_symlink(dst_path: &Path, target: &str) -> io::Result<()> {
             std::os::windows::fs::symlink_file(target, dst_path)
         }
     }
+}
+
+
+/// Create a FIFO/socket/character/block device node at `path`.
+#[cfg(unix)]
+pub(crate) fn create_special_node(path: &Path, meta: &FileMeta) -> io::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let path_cstr = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let mode = meta.common.mode as libc::mode_t;
+    let rdev = meta.rdev as libc::dev_t;
+    let rc = unsafe { libc::mknod(path_cstr.as_ptr(), mode, rdev) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn create_special_node(_path: &Path, _meta: &FileMeta) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "special file creation is not supported on this platform",
+    ))
 }

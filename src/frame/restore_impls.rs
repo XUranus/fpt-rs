@@ -38,6 +38,14 @@ pub struct RestoreConfig {
     pub control_file: PathBuf,
     /// Conflict resolution policy.
     pub policy: RestorePolicy,
+    /// Whether to rebuild hardlinks from the hardlink control file.
+    pub restore_hardlinks: bool,
+    /// Whether to restore directory modification times.
+    pub restore_mtime: bool,
+    /// Number of worker threads per restore subtask.
+    pub worker_count: usize,
+    /// Fsync restored files before reporting success.
+    pub sync_writes: bool,
     /// Aggregation layout/settings from the backup manifest.
     pub aggregate_config: AggregateConfig,
 }
@@ -59,12 +67,35 @@ impl RestoreConfig {
             ctrl_dir: ctrl_dir.into(),
             control_file: control_file.into(),
             policy: RestorePolicy::Replace,
+            restore_hardlinks: false,
+            restore_mtime: true,
+            worker_count: 8,
+            sync_writes: false,
             aggregate_config: AggregateConfig::default(),
         }
     }
 
     pub fn policy(mut self, p: RestorePolicy) -> Self {
         self.policy = p;
+        self
+    }
+
+    pub fn restore_hardlinks(mut self, enable: bool) -> Self {
+        self.restore_hardlinks = enable;
+        self
+    }
+
+    pub fn restore_mtime(mut self, enable: bool) -> Self {
+        self.restore_mtime = enable;
+        self
+    }
+
+    pub fn worker_count(mut self, count: usize) -> Self {
+        self.worker_count = count.max(1);
+        self
+    }
+    pub fn sync_writes(mut self, enabled: bool) -> Self {
+        self.sync_writes = enabled;
         self
     }
 
@@ -126,6 +157,10 @@ impl FileRestore for LocalFileRestore {
             cfg.control_file.clone(),
         )
         .policy(cfg.policy)
+        .restore_hardlinks(cfg.restore_hardlinks)
+        .restore_mtime(cfg.restore_mtime)
+        .worker_count(cfg.worker_count)
+        .sync_writes(cfg.sync_writes)
         .aggregate_config(cfg.aggregate_config);
 
         run_restore_task(option)
@@ -173,6 +208,10 @@ mod nfs_impl {
                 cfg.control_file.clone(),
             )
             .policy(cfg.policy)
+            .restore_hardlinks(cfg.restore_hardlinks)
+            .restore_mtime(cfg.restore_mtime)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .aggregate_config(cfg.aggregate_config);
 
             run_restore_task(option)
@@ -213,6 +252,10 @@ mod smb_impl {
                 cfg.control_file.clone(),
             )
             .policy(cfg.policy)
+            .restore_hardlinks(cfg.restore_hardlinks)
+            .restore_mtime(cfg.restore_mtime)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .aggregate_config(cfg.aggregate_config);
 
             run_restore_task(option)

@@ -23,6 +23,8 @@ pub fn nfs_fattr3_to_file_meta(
         common: MetaCommon {
             id: attrs.fileid,
             mode: attrs.mode,
+            uid: attrs.uid,
+            gid: attrs.gid,
             attr: 0,
             atime: attrs.atime.seconds,
             ctime: attrs.ctime.seconds,
@@ -36,8 +38,11 @@ pub fn nfs_fattr3_to_file_meta(
             xattributes: None,
         },
         size: attrs.size,
+        rdev: 0,
         links: u64::from(attrs.nlink),
         sparse_range: None,
+
+        xmeta: None,
     }
 }
 
@@ -52,6 +57,8 @@ pub fn nfs_fattr3_to_dir_meta(attrs: &fattr3, path: &str, name: &str) -> DirMeta
         common: MetaCommon {
             id: attrs.fileid,
             mode: attrs.mode,
+            uid: attrs.uid,
+            gid: attrs.gid,
             attr: 0,
             atime: attrs.atime.seconds,
             ctime: attrs.ctime.seconds,
@@ -65,5 +72,6 @@ pub fn nfs_fattr3_to_dir_meta(attrs: &fattr3, path: &str, name: &str) -> DirMeta
             xattributes: None,
         },
         path: path.to_string(),
+        xmeta: None,
     }
 }

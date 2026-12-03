@@ -27,3 +27,11 @@ pub trait RestoreOps: Send + Sync {
     /// through their own transport-specific mechanisms.
     fn restore_metadata(&self, _path: &Path, _meta: &MetaCommon) {}
 }
+
+/// Restore operations for transports that do not support local-style
+/// symlink/metadata restoration. All operations are no-ops.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct NoopRestoreOps;
+
+impl RestoreOps for NoopRestoreOps {}

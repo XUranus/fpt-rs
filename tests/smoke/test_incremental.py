@@ -23,7 +23,7 @@ def test_incremental_backup(tmp_workspace: FptCli):
     source = str(fpt.source_dir)
 
     # full scan
-    scan1 = fpt.fsscan(source)
+    scan1 = fpt.fsscan(source, writers=4)
     fpt.assert_success(scan1, "Full scan failed: ")
 
     # full backup
@@ -73,7 +73,7 @@ def test_incremental_backup(tmp_workspace: FptCli):
         if f.is_file():
             f.unlink()
 
-    scan2 = fpt.fsscan(source, prev_meta_dir=str(full_meta_dir))
+    scan2 = fpt.fsscan(source, prev_meta_dir=str(full_meta_dir), writers=4)
     fpt.assert_success(scan2, "Incremental scan failed: ")
 
     ctrl2 = fpt.find_control_file("copy")

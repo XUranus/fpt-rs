@@ -180,42 +180,42 @@ impl<'a> RestorePrereqJob<'a> {
             #[cfg(feature = "nfs")]
             DataLocation::Nfs(nfs_loc) => {
                 log::info!(
-                    "Prereq (restore): verifying NFS copy structure at {}",
-                    nfs_display(nfs_loc)
+                    "Prereq (restore): staging NFS copy {} -> {}",
+                    nfs_display(nfs_loc),
+                    self.local_repo.copy_root.display()
                 );
-                let rt = tokio::runtime::Builder::new_current_thread()
+                let rt = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .build()
                     .map_err(PrereqError::Io)?;
                 let loc_clone = nfs_loc.clone();
-                rt.block_on(async {
-                    validate_copy_structure_nfs(&loc_clone)
+                let dest = self.local_repo.copy_root.clone();
+                rt.block_on(async move {
+                    crate::nfs::download::download_tree(&loc_clone, &dest)
                         .await
-                        .map_err(PrereqError::NfsConnect)
+                        .map_err(|e| PrereqError::Io(std::io::Error::other(e)))
                 })?;
-                return Err(PrereqError::Unsupported(
-                    "NFS restore copy-source staging is not implemented yet".to_string(),
-                ));
+                validate_copy_structure_local(&self.local_repo.copy_root)?;
             }
             #[cfg(feature = "smb")]
             DataLocation::Smb(smb_loc) => {
                 log::info!(
-                    "Prereq (restore): verifying SMB copy structure at {}",
-                    smb_loc.display_string()
+                    "Prereq (restore): staging SMB copy {} -> {}",
+                    smb_loc.display_string(),
+                    self.local_repo.copy_root.display()
                 );
-                let rt = tokio::runtime::Builder::new_current_thread()
+                let rt = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .build()
                     .map_err(PrereqError::Io)?;
                 let loc_clone = smb_loc.clone();
-                rt.block_on(async {
-                    validate_copy_structure_smb(&loc_clone)
+                let dest = self.local_repo.copy_root.clone();
+                rt.block_on(async move {
+                    crate::smb::download::download_tree(&loc_clone, &dest)
                         .await
                         .map_err(PrereqError::SmbConnect)
                 })?;
-                return Err(PrereqError::Unsupported(
-                    "SMB restore copy-source staging is not implemented yet".to_string(),
-                ));
+                validate_copy_structure_local(&self.local_repo.copy_root)?;
             }
         }
         validate_target_writable(self.restore_target)?;
@@ -416,6 +416,7 @@ fn nfs_display(loc: &crate::nfs::NfsLocation) -> String {
 }
 
 #[cfg(feature = "nfs")]
+#[allow(dead_code)]
 async fn validate_copy_structure_nfs(
     loc: &crate::nfs::NfsLocation,
 ) -> Result<(), crate::nfs::NfsError> {
@@ -441,7 +442,8 @@ async fn validate_smb_target_writable(loc: &crate::smb::SmbLocation) -> Result<(
     let dir_cache = crate::smb::new_dir_cache();
     let magic_dir = prereq_magic_file_name();
     let result = async {
-        crate::smb::backup::writer::ensure_relative_directory(&client, loc, &dir_cache, &magic_dir).await?;
+        crate::smb::backup::writer::ensure_relative_directory(&client, loc, &dir_cache, &magic_dir)
+            .await?;
         crate::smb::backup::delete::mark_delete_pending(&client, loc, &magic_dir, true)
             .await
             .and_then(|deleted| {
@@ -460,6 +462,7 @@ async fn validate_smb_target_writable(loc: &crate::smb::SmbLocation) -> Result<(
 }
 
 #[cfg(feature = "smb")]
+#[allow(dead_code)]
 async fn validate_copy_structure_smb(loc: &crate::smb::SmbLocation) -> Result<(), String> {
     let client = crate::smb::connect_client(loc).await?;
     let result = async {
@@ -475,6 +478,7 @@ async fn validate_copy_structure_smb(loc: &crate::smb::SmbLocation) -> Result<()
 }
 
 #[cfg(feature = "smb")]
+#[allow(dead_code)]
 async fn open_smb_existing(
     client: &smb_client::Client,
     loc: &crate::smb::SmbLocation,

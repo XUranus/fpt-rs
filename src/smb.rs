@@ -10,6 +10,7 @@ use crate::path_util;
 
 pub mod backup;
 pub(crate) mod connection;
+pub mod download;
 pub(crate) mod fstat;
 pub mod scanner;
 

@@ -25,6 +25,7 @@ use std::path::PathBuf;
 
 pub mod backup;
 pub mod connection;
+pub mod download;
 pub mod error;
 pub(crate) mod fstat;
 pub mod scanner;

@@ -54,7 +54,7 @@ pub trait PostCopyPhases: Send + Sync {
         // Default: no-op
     }
 
-    /// Run all enabled post-copy phases in order: hardlink, delete, mtime.
+    /// Run all enabled post-copy phases in order: delete, hardlink, mtime.
     async fn run_all_phases(
         &self,
         ctrl_dir: &Path,
@@ -64,8 +64,32 @@ pub trait PostCopyPhases: Send + Sync {
         retry_policy: RetryPolicy,
         failure_recorder: Option<&FailureRecorder>,
     ) {
-        self.run_hardlink_phase(ctrl_dir, source_dir_base, target_prefix, phase_flags, retry_policy, failure_recorder).await;
-        self.run_delete_phase(ctrl_dir, source_dir_base, target_prefix, phase_flags, retry_policy, failure_recorder).await;
-        self.run_mtime_phase(ctrl_dir, source_dir_base, target_prefix, phase_flags, retry_policy, failure_recorder).await;
+        self.run_delete_phase(
+            ctrl_dir,
+            source_dir_base,
+            target_prefix,
+            phase_flags,
+            retry_policy,
+            failure_recorder,
+        )
+        .await;
+        self.run_hardlink_phase(
+            ctrl_dir,
+            source_dir_base,
+            target_prefix,
+            phase_flags,
+            retry_policy,
+            failure_recorder,
+        )
+        .await;
+        self.run_mtime_phase(
+            ctrl_dir,
+            source_dir_base,
+            target_prefix,
+            phase_flags,
+            retry_policy,
+            failure_recorder,
+        )
+        .await;
     }
 }

@@ -15,10 +15,10 @@ use std::time::{Duration, UNIX_EPOCH};
 use log::{debug, error, info, warn};
 use tokio::sync::{mpsc, Semaphore};
 
-use crate::backup::aggregate::{AggregateLayout, AGGREGATE_DIR_NAME, AGGREGATE_ROOT_DIR};
 use crate::backup::aggregate::aggregate_dir_index::{read_dir_index, SQLITE_INDEX_FILE_NAME};
 use crate::backup::aggregate::aggregate_index::{AggregateIndex, BINARY_INDEX_FILE_NAME};
 use crate::backup::aggregate::aggregate_restore::AggregateRestoreEngine;
+use crate::backup::aggregate::{AggregateLayout, AGGREGATE_DIR_NAME, AGGREGATE_ROOT_DIR};
 use crate::backup::aio::entry::EntryMapping;
 use crate::backup::aio::transport::{SourceReader, TargetWriter};
 use crate::backup::copy_block::CopyBlock;
@@ -161,6 +161,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
     restore_ops: R,
     target_local_base: Option<PathBuf>,
     policy: RestorePolicy,
+    sync_writes: bool,
     stats: Arc<Mutex<RestoreStats>>,
     log_prefix: &'static str,
     max_concurrent_tasks: usize,
@@ -170,6 +171,17 @@ pub async fn run_restore_copy_pipeline<T, R>(
 {
     if target_local_base.is_none() && policy != RestorePolicy::Replace {
         warn!("{log_prefix}: restore policy {policy:?} is only enforced for local targets; remote target will use Replace semantics");
+    }
+
+    if crate::scanner::metadata::ControlFileReader::open(&control_file).is_err()
+        || !meta_dir.exists()
+    {
+        error!(
+            "{log_prefix}: cannot open control file or meta dir (ctrl={:?}, meta={:?})",
+            control_file, meta_dir
+        );
+        stats.lock().unwrap().files_failed += 1;
+        return;
     }
 
     let task_sem = Arc::new(Semaphore::new(max_concurrent_tasks.max(1)));
@@ -201,8 +213,9 @@ pub async fn run_restore_copy_pipeline<T, R>(
                 let stats2 = Arc::clone(&stats);
                 let task_sem2 = Arc::clone(&task_sem);
                 let path = dst_path;
+                let permit = task_sem2.acquire_owned().await.unwrap();
                 let h = tokio::spawn(async move {
-                    let _permit = task_sem2.acquire_owned().await.unwrap();
+                    let _permit = permit;
                     match target2.create_dir(path.clone()).await {
                         Ok(()) => {
                             stats2.lock().unwrap().dirs_created += 1;
@@ -225,10 +238,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
                         .as_ref()
                         .map(|base| base.join(&dst_path))
                         .unwrap_or_else(|| dst_path.clone());
-                    debug!("{log_prefix}: restoring symlink {:?} -> {:?}", symlink_full_path, symlink_target);
+                    debug!(
+                        "{log_prefix}: restoring symlink {:?} -> {:?}",
+                        symlink_full_path, symlink_target
+                    );
                     if let Some(parent) = symlink_full_path.parent() {
                         if let Err(e) = tokio::fs::create_dir_all(parent).await {
-                            log::warn!("{log_prefix}: failed to create symlink parent dir {:?}: {e}", parent);
+                            log::warn!(
+                                "{log_prefix}: failed to create symlink parent dir {:?}: {e}",
+                                parent
+                            );
                         }
                     }
                     match restore_ops.create_symlink(&symlink_full_path, symlink_target) {
@@ -244,6 +263,33 @@ pub async fn run_restore_copy_pipeline<T, R>(
                     continue;
                 }
 
+                if crate::scanner::metadata::is_special_mode(meta.common.mode) {
+                    if let Some(base) = target_local_base.as_ref() {
+                        let full = base.join(&dst_path);
+                        if let Some(parent) = full.parent() {
+                            let _ = tokio::fs::create_dir_all(parent).await;
+                        }
+                        match crate::native::backup::local_metadata::create_special_node(
+                            &full, &meta,
+                        ) {
+                            Ok(()) => {
+                                restore_ops.restore_metadata(&full, &meta.common);
+                                stats.lock().unwrap().files_restored += 1;
+                            }
+                            Err(e) => {
+                                error!("{log_prefix}: special {:?}: {e}", full);
+                                stats.lock().unwrap().files_failed += 1;
+                            }
+                        }
+                    } else {
+                        warn!(
+                            "{log_prefix}: skipping special file {:?} on remote target",
+                            dst_path
+                        );
+                    }
+                    continue;
+                }
+
                 let target2 = target.clone();
                 let source2 = source.clone();
                 let stats2 = Arc::clone(&stats);
@@ -251,8 +297,9 @@ pub async fn run_restore_copy_pipeline<T, R>(
                 let local_target_base2 = target_local_base.clone();
                 let restore_ops2 = restore_ops.clone();
 
+                let permit = task_sem2.acquire_owned().await.unwrap();
                 let h = tokio::spawn(async move {
-                    let _permit = task_sem2.acquire_owned().await.unwrap();
+                    let _permit = permit;
 
                     if should_skip_restore(&meta, &dst_path, local_target_base2.as_ref(), policy)
                         .await
@@ -308,7 +355,19 @@ pub async fn run_restore_copy_pipeline<T, R>(
                         };
 
                         if block.read_complete() && block.write_complete() {
-                            debug!("{log_prefix}: restored {:?} (attr=0x{:x})", restore_rel, block.meta.common.attr);
+                            debug!(
+                                "{log_prefix}: restored {:?} (attr=0x{:x})",
+                                restore_rel, block.meta.common.attr
+                            );
+                            if sync_writes && local_target_base2.is_some() {
+                                if let Ok(file) = tokio::fs::OpenOptions::new()
+                                    .write(true)
+                                    .open(&restore_full_path)
+                                    .await
+                                {
+                                    let _ = file.sync_all().await;
+                                }
+                            }
                             // Restore metadata (attributes, xattrs, ACLs)
                             restore_ops2.restore_metadata(&restore_full_path, &block.meta.common);
                             let mut guard = stats2.lock().unwrap();

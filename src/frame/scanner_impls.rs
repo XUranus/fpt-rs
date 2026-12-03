@@ -38,6 +38,20 @@ pub struct ScannerConfig {
     pub stats_only: bool,
     /// Whether the backup job stores small files in aggregate blobs.
     pub enable_aggregation: bool,
+    /// Include hidden files and directories.
+    pub scan_hidden: bool,
+    /// Follow symlinks that point to directories.
+    pub follow_symlinks: bool,
+    /// Capture POSIX ACLs / Windows security descriptors.
+    pub scan_acl: bool,
+    /// Capture extended attributes.
+    pub scan_xattrs: bool,
+    /// Build the hardlink index and emit hardlink control files.
+    pub scan_hardlinks: bool,
+    /// Skip block devices during traversal.
+    pub skip_block_devices: bool,
+    /// Entry names to skip during traversal.
+    pub skip_entries: Vec<String>,
     /// Maximum aggregate blob size in bytes.
     pub max_aggregate_blob_size: u64,
     /// Files smaller than this threshold are aggregate candidates.
@@ -60,6 +74,13 @@ impl Default for ScannerConfig {
             prev_meta_dir: None,
             stats_only: false,
             enable_aggregation: false,
+            scan_hidden: false,
+            follow_symlinks: false,
+            scan_acl: true,
+            scan_xattrs: true,
+            scan_hardlinks: false,
+            skip_block_devices: true,
+            skip_entries: Vec::new(),
             max_aggregate_blob_size: crate::scanner::options::DEFAULT_MAX_AGGREGATE_BLOB_SIZE,
             aggregate_file_threshold: crate::scanner::options::DEFAULT_AGGREGATE_FILE_THRESHOLD,
             failure_log: None,
@@ -98,6 +119,34 @@ impl ScannerConfig {
         self.enable_aggregation = enabled;
         self
     }
+    pub fn scan_hidden(mut self, enabled: bool) -> Self {
+        self.scan_hidden = enabled;
+        self
+    }
+    pub fn follow_symlinks(mut self, enabled: bool) -> Self {
+        self.follow_symlinks = enabled;
+        self
+    }
+    pub fn scan_acl(mut self, enabled: bool) -> Self {
+        self.scan_acl = enabled;
+        self
+    }
+    pub fn scan_xattrs(mut self, enabled: bool) -> Self {
+        self.scan_xattrs = enabled;
+        self
+    }
+    pub fn scan_hardlinks(mut self, enabled: bool) -> Self {
+        self.scan_hardlinks = enabled;
+        self
+    }
+    pub fn skip_block_devices(mut self, enabled: bool) -> Self {
+        self.skip_block_devices = enabled;
+        self
+    }
+    pub fn skip_entries(mut self, entries: Vec<String>) -> Self {
+        self.skip_entries = entries;
+        self
+    }
     pub fn max_aggregate_blob_size(mut self, size: u64) -> Self {
         self.max_aggregate_blob_size = size;
         self
@@ -132,6 +181,13 @@ impl ScannerConfig {
             .control_path(control_base, source_root, source_kind)
             .stats_only(self.stats_only)
             .enable_aggregation(self.enable_aggregation)
+            .scan_hidden(self.scan_hidden)
+            .follow_symlinks(self.follow_symlinks)
+            .scan_acl(self.scan_acl)
+            .scan_xattrs(self.scan_xattrs)
+            .scan_hardlinks(self.scan_hardlinks)
+            .skip_block_devices(self.skip_block_devices)
+            .skip_entries(self.skip_entries.clone())
             .max_aggregate_blob_size(self.max_aggregate_blob_size)
             .aggregate_file_threshold(self.aggregate_file_threshold)
             .failure_log(self.failure_log.clone())

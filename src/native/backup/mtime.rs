@@ -125,6 +125,38 @@ pub fn process_mtime(
             continue;
         }
 
+        // Restore permission bits before timestamps: chmod updates ctime but
+        // not mtime, so setting times afterwards keeps the directory mtime.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if (entry.mode & 0o7777) != 0 {
+                let perms = std::fs::Permissions::from_mode(entry.mode & 0o7777);
+                if let Err(e) = std::fs::set_permissions(&target_path, perms) {
+                    warn!(
+                        "Failed to set directory permissions on {:?}: {}",
+                        target_path, e
+                    );
+                }
+            }
+        }
+
+        #[cfg(unix)]
+        if entry.uid != 0 || entry.gid != 0 {
+            if let Ok(path_cstr) =
+                std::ffi::CString::new(target_path.as_os_str().as_encoded_bytes())
+            {
+                let rc = unsafe { libc::chown(path_cstr.as_ptr(), entry.uid, entry.gid) };
+                if rc != 0 {
+                    debug!(
+                        "Failed to restore directory owner on {:?}: {}",
+                        target_path,
+                        std::io::Error::last_os_error()
+                    );
+                }
+            }
+        }
+
         // Set directory timestamps
         match retry_sync(retry_policy, || {
             set_dir_times(&target_path, entry.atime, entry.mtime)

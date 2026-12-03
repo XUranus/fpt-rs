@@ -83,6 +83,9 @@ struct HardlinkFileInfo {
     meta_offset: u32,
     src_path: PathBuf,
     dst_path: PathBuf,
+    /// Expected modification time from the current scan; used to pick the
+    /// freshest member as the hardlink target after an incremental copy.
+    expected_mtime: u32,
 }
 
 /// Processes the hardlink control file and creates hardlinks.
@@ -184,7 +187,7 @@ fn read_hardlink_groups(
                 if let Some(ref mut group) = current_group {
                     // Get metadata to find the source path
                     match meta_repo.get_fmeta((file_entry.meta_fid, file_entry.meta_offset)) {
-                        Ok(_fmeta) => {
+                        Ok(fmeta) => {
                             // Build source and destination paths
                             let src_path = PathBuf::from(&file_entry.path);
                             let dst_path = crate::path_util::make_relative_and_join(
@@ -199,6 +202,7 @@ fn read_hardlink_groups(
                                 meta_offset: file_entry.meta_offset,
                                 src_path,
                                 dst_path,
+                                expected_mtime: fmeta.common.mtime,
                             });
                         }
                         Err(e) => {
@@ -237,8 +241,15 @@ fn process_hardlink_group(
 
     stats.groups_processed.fetch_add(1, Ordering::Relaxed);
 
-    // The first file is the target (already copied)
-    let target_info = &group.files[0];
+    // Prefer the group member whose target mtime matches the current scan.
+    // After a permanent-incremental copy, only the changed member(s) are
+    // refreshed; an unchanged sibling may still hold the base snapshot's
+    // content, so linking to it would revert the changed file.
+    let target_info = group
+        .files
+        .iter()
+        .find(|info| target_mtime_matches_scan(info))
+        .unwrap_or(&group.files[0]);
     let target_path = &target_info.dst_path;
 
     // Verify the target exists
@@ -283,6 +294,19 @@ fn process_hardlink_group(
         retry_policy,
         failure_recorder,
     );
+}
+
+fn target_mtime_matches_scan(info: &HardlinkFileInfo) -> bool {
+    use std::time::UNIX_EPOCH;
+    let Ok(metadata) = fs::metadata(&info.dst_path) else {
+        return false;
+    };
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as u32)
+        == Some(info.expected_mtime)
 }
 
 /// Creates hardlinks for all files in a group pointing to the target.

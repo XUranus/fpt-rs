@@ -25,7 +25,7 @@ use crate::frame::postjob::{AggregationManifest, BackupManifest, BackupPostJob, 
 use crate::frame::prereq::BackupPrereqJob;
 use crate::frame::repo::{RepoLayout, TempRepoConfig};
 use crate::frame::scan::{ScanConfig, ScanJob};
-use crate::frame::subtask::{find_backup_control_files, run_backup_subtask, SubtaskConfig};
+use crate::frame::subtask::{find_restore_control_files, SubtaskConfig};
 use crate::frame::traits::{BackupRestoreJob, JobResult};
 
 // ---------------------------------------------------------------------------
@@ -57,6 +57,12 @@ pub struct BackupJobConfig {
     pub enable_delete: bool,
     pub enable_mtime: bool,
     pub max_concurrent_subtasks: usize,
+    /// Number of worker threads per subtask.
+    pub worker_count: usize,
+    /// Fsync copied files before reporting success.
+    pub sync_writes: bool,
+    /// Verify copied content against the source after the copy phases.
+    pub verify: bool,
     #[cfg(feature = "smb")]
     pub smb_connection_count: usize,
     #[cfg(feature = "smb")]
@@ -87,6 +93,9 @@ impl Default for BackupJobConfig {
             enable_delete: false,
             enable_mtime: false,
             max_concurrent_subtasks: 4,
+            worker_count: 8,
+            sync_writes: false,
+            verify: false,
             #[cfg(feature = "smb")]
             smb_connection_count: 4,
             #[cfg(feature = "smb")]
@@ -231,19 +240,73 @@ impl BackupRestoreJob for FileBackupJob {
             .map_err(BackupJobError::Scan)?;
 
         log::info!("Scan complete: {} — {}", cfg.source, scan_stats);
+        if scan_stats.failed_files > 0 || scan_stats.failed_dirs > 0 {
+            return Err(BackupJobError::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!(
+                    "scan reported {} failed file(s) and {} failed dir(s)",
+                    scan_stats.failed_files, scan_stats.failed_dirs
+                ),
+            )));
+        }
+
+        // ── Permanent incremental: clone the base snapshot first ─────────────
+        if !cfg.aggregate_config.enabled {
+            if let Some(base) = &cfg.incremental_base {
+                clone_base_snapshot(base, &repo)?;
+            }
+        }
 
         // ── Phase 3: Subtasks ─────────────────────────────────────────────────
-        let ctrl_files = find_backup_control_files(&repo.ctrl_dir);
+        let controls = find_restore_control_files(&repo.ctrl_dir);
         log::info!(
             "=== Phase 3: Subtasks ({} control file(s)) ===",
-            ctrl_files.len()
+            controls.len()
         );
 
-        let subtask_result =
-            spawn_and_join_subtasks(cfg, &repo, &ctrl_files);
+        let subtask_result = run_backup_phases(cfg, &repo, &controls);
+
+        if cfg.verify {
+            if !cfg.source.is_local() || !cfg.target.is_local() {
+                return Err(BackupJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "--verify currently supports local source and local target only",
+                )));
+            }
+            if cfg.aggregate_config.enabled && cfg.incremental_base.is_some() {
+                return Err(BackupJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "--verify is not supported for aggregated incremental copies",
+                )));
+            }
+            let source_dir = cfg.source.local_path().ok_or_else(|| {
+                BackupJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "source is not local",
+                ))
+            })?;
+            log::info!("Verifying copied content against source...");
+            let stats = crate::backup::verify::verify_backup(
+                source_dir,
+                &repo,
+                cfg.aggregate_config,
+            )
+            .map_err(|e| {
+                BackupJobError::Io(std::io::Error::other(format!("verification failed: {e}")))
+            })?;
+            if stats.failed > 0 {
+                let detail = stats.mismatches.join("; ");
+                return Err(BackupJobError::Io(std::io::Error::other(format!(
+                    "verification failed: {} of {} file(s) mismatch: {}",
+                    stats.failed, stats.checked, detail
+                ))));
+            }
+            log::info!("Verification passed: {} file(s) checked", stats.checked);
+        }
 
         // ── Phase 4: Post-job ─────────────────────────────────────────────────
         log::info!("=== Phase 4: Post-job ===");
+        let (chain, chain_copies) = build_manifest_chain(cfg, &repo);
         let manifest = BackupManifest {
             version: "1.0".to_string(),
             copy_uuid: repo.copy_uuid.clone(),
@@ -256,6 +319,8 @@ impl BackupRestoreJob for FileBackupJob {
                 .incremental_base
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            chain,
+            chain_copies,
             aggregation: cfg.aggregate_config.enabled.then_some(AggregationManifest {
                 layout: cfg.aggregate_config.layout,
                 max_blob_size: cfg.aggregate_config.max_blob_size,
@@ -302,117 +367,263 @@ struct SubtaskExecResult {
     total_bytes: u64,
 }
 
-fn spawn_and_join_subtasks(
-    cfg: &BackupJobConfig,
-    repo: &RepoLayout,
-    ctrl_files: &[std::path::PathBuf],
-) -> SubtaskExecResult {
-    let mut subtask_records: Vec<SubtaskRecord> = Vec::new();
-    let mut handles: Vec<(String, thread::JoinHandle<_>)> = Vec::new();
+/// Clone the base snapshot's D_REPO into the new copy before applying the
+/// permanent-incremental delta. The new copy must start as a complete snapshot.
+fn clone_base_snapshot(base: &std::path::Path, repo: &RepoLayout) -> Result<(), BackupJobError> {
+    let base_repo = RepoLayout::from_existing(base.to_path_buf());
+    if !base_repo.d_repo.is_dir() {
+        return Err(BackupJobError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("base D_REPO not found: {}", base_repo.d_repo.display()),
+        )));
+    }
+    if !repo.d_repo.is_dir() {
+        std::fs::create_dir_all(&repo.d_repo).map_err(BackupJobError::Io)?;
+    }
+    log::info!(
+        "Cloning base snapshot {} -> {}",
+        base_repo.d_repo.display(),
+        repo.d_repo.display()
+    );
+    let stats = repoclone::clone_tree(
+        &base_repo.d_repo,
+        &repo.d_repo,
+        repoclone::CloneMode::Reflink,
+    )
+    .map_err(BackupJobError::Io)?;
+    log::info!(
+        "Base snapshot cloned: {} dirs, {} files, {} symlinks, {} bytes ({} reflinked)",
+        stats.dirs,
+        stats.files,
+        stats.symlinks,
+        stats.bytes,
+        stats.reflinked
+    );
+    Ok(())
+}
 
-    for ctrl_file in ctrl_files {
-        let subtask_uuid = Uuid::new_v4().to_string();
-        let ctrl_name = ctrl_file
+/// Build the ordered copy UUID chain for this copy.
+///
+/// The chain is oldest-first and always ends with the current copy UUID. Base
+/// manifests written by older versions may not have a chain; in that case the
+/// base copy UUID is derived from its directory name.
+fn build_manifest_chain(cfg: &BackupJobConfig, repo: &RepoLayout) -> (Vec<String>, Vec<String>) {
+    let mut chain = Vec::new();
+    let mut chain_copies = Vec::new();
+    if let Some(base) = &cfg.incremental_base {
+        let base_repo = RepoLayout::from_existing(base.clone());
+        let base_folder = base
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-
-        log::info!("Subtask {subtask_uuid} starting  ctrl_file={ctrl_name}");
-        let log_path = repo.subtask_log(&subtask_uuid);
-        for module in &[
-            "fpt::backup",
-            "fpt::nfs::aio",
-            "fpt::smb::aio",
-            "exacl",
-            "sspi",
-            "smb::",
-            "smb",
-        ] {
-            crate::logging::remove_route(module);
-            crate::logging::add_route(module, &log_path);
+        match std::fs::read_to_string(base_repo.manifest_path())
+            .ok()
+            .and_then(|text| serde_json::from_str::<BackupManifest>(&text).ok())
+        {
+            Some(manifest) if !manifest.chain.is_empty() => {
+                chain = manifest.chain;
+                chain_copies = if manifest.chain_copies.len() == chain.len() {
+                    manifest.chain_copies
+                } else {
+                    Vec::new()
+                };
+            }
+            Some(manifest) => {
+                chain.push(manifest.copy_uuid);
+                chain_copies.push(base_folder);
+            }
+            None => {
+                if let Some(uuid) = copy_uuid_from_folder(base) {
+                    chain.push(uuid);
+                    chain_copies.push(base_folder);
+                }
+            }
         }
-
-        let subtask_cfg = SubtaskConfig {
-            subtask_uuid: subtask_uuid.clone(),
-            control_file: ctrl_file.clone(),
-            aggregate_config: cfg.aggregate_config.clone(),
-            enable_hardlink: cfg.enable_hardlink,
-            enable_delete: cfg.enable_delete,
-            enable_mtime: cfg.enable_mtime,
-            copy_buffer_size: cfg.copy_buffer_size,
-            failure_log: cfg.failure_log_format.map(|format| {
-                FailureLogConfig::new(
-                    failure_file_path(
-                        &repo.logs_dir,
-                        &format!("SUBTASK_{}_FAILURE", subtask_uuid),
-                        format,
-                    ),
-                    format,
-                )
-            }),
-            retry_policy: cfg.retry_policy,
-            direction: crate::frame::subtask::SubtaskDirection::Backup {
-                source: cfg.source.clone(),
-                target: cfg.target.clone(),
-                source_dir: cfg.source.base_path(),
-            },
-        };
-
-        let repo_clone = repo.clone();
-        if let Err(e) = repo.create_status(&format!("SUBTASK_{subtask_uuid}.RUNNING")) {
-            log::debug!("Failed to create RUNNING status for subtask {subtask_uuid}: {e}");
-        }
-
-        let handle = thread::spawn(move || run_backup_subtask(&subtask_cfg, &repo_clone));
-        subtask_records.push(SubtaskRecord {
-            id: subtask_uuid.clone(),
-            control_file: format!("C_REPO/ctrl/{ctrl_name}"),
-            log_file: format!("C_REPO/logs/{subtask_uuid}.log"),
-            succeeded: false,
-        });
-        handles.push((subtask_uuid, handle));
     }
+    chain.push(repo.copy_uuid.clone());
+    let current_folder = repo
+        .copy_root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    chain_copies.push(current_folder);
+    (chain, chain_copies)
+}
 
+fn copy_uuid_from_folder(path: &std::path::Path) -> Option<String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.rsplit('_').next())
+        .filter(|uuid| !uuid.is_empty())
+        .map(|uuid| uuid.to_string())
+}
+
+fn run_backup_phases(
+    cfg: &BackupJobConfig,
+    repo: &RepoLayout,
+    controls: &[(std::path::PathBuf, &'static str)],
+) -> SubtaskExecResult {
+    let mut subtask_records: Vec<SubtaskRecord> = Vec::new();
     let mut ok = 0usize;
     let mut failed = 0usize;
     let mut total_files = 0u64;
     let mut total_bytes = 0u64;
 
-    for (i, (subtask_uuid, handle)) in handles.into_iter().enumerate() {
-        let result = handle.join().unwrap_or_else(|_| {
-            Err(crate::frame::subtask::SubtaskError::Engine(
-                "subtask thread panicked".to_string(),
-            ))
-        });
+    let target_prefix = repo
+        .copy_root
+        .file_name()
+        .map(|name| format!("{}/D_REPO", name.to_string_lossy()))
+        .unwrap_or_default();
 
-        match result {
-            Ok(stats) => {
-                ok += 1;
-                total_files += stats.files_transferred;
-                total_bytes += stats.bytes_transferred;
-                if let Err(e) = repo.remove_status(&format!("SUBTASK_{subtask_uuid}.RUNNING")) {
-                    log::debug!("Failed to remove RUNNING status: {e}");
-                }
-                if let Err(e) = repo.create_status(&format!("SUBTASK_{subtask_uuid}.DONE")) {
-                    log::debug!("Failed to create DONE status: {e}");
-                }
-                if let Some(r) = subtask_records.get_mut(i) {
-                    r.succeeded = true;
-                }
+    let mut phases = vec![crate::frame::subtask::BackupPhase::Copy];
+    if !cfg.aggregate_config.enabled {
+        if cfg.enable_delete {
+            phases.push(crate::frame::subtask::BackupPhase::Delete);
+        }
+        if cfg.enable_hardlink {
+            phases.push(crate::frame::subtask::BackupPhase::Hardlink);
+        }
+        if cfg.enable_mtime {
+            phases.push(crate::frame::subtask::BackupPhase::Mtime);
+        }
+    }
+
+    let concurrency = cfg.max_concurrent_subtasks.max(1);
+
+    for phase in &phases {
+        let phase_controls: Vec<&std::path::PathBuf> = controls
+            .iter()
+            .filter(|(_, tag)| *tag == phase.tag())
+            .map(|(path, _)| path)
+            .collect();
+        if phase_controls.is_empty() {
+            continue;
+        }
+
+        for chunk in phase_controls.chunks(concurrency) {
+            let record_start = subtask_records.len();
+            let mut handles: Vec<(String, thread::JoinHandle<_>)> = Vec::new();
+
+            for ctrl_file in chunk {
+                let subtask_uuid = Uuid::new_v4().to_string();
+                let ctrl_name = ctrl_file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+
                 log::info!(
-                    "Subtask {subtask_uuid} OK  files={}  bytes={}",
-                    stats.files_transferred,
-                    stats.bytes_transferred
+                    "Subtask {subtask_uuid} starting  phase={} ctrl_file={ctrl_name}",
+                    phase.tag()
                 );
-            }
-            Err(e) => {
-                failed += 1;
-                log::error!("Subtask {subtask_uuid} FAILED: {e}");
-                if let Err(e) = repo.remove_status(&format!("SUBTASK_{subtask_uuid}.RUNNING")) {
-                    log::debug!("Failed to remove RUNNING status: {e}");
+                let log_path = repo.subtask_log(&subtask_uuid);
+                for module in &[
+                    "fpt::backup",
+                    "fpt::nfs::aio",
+                    "fpt::smb::aio",
+                    "exacl",
+                    "sspi",
+                    "smb::",
+                    "smb",
+                ] {
+                    crate::logging::remove_route(module);
+                    crate::logging::add_route(module, &log_path);
                 }
-                if let Err(e) = repo.create_status(&format!("SUBTASK_{subtask_uuid}.FAILED")) {
-                    log::debug!("Failed to create FAILED status: {e}");
+
+                let subtask_cfg = SubtaskConfig {
+                    subtask_uuid: subtask_uuid.clone(),
+                    control_file: (*ctrl_file).clone(),
+                    aggregate_config: cfg.aggregate_config.clone(),
+                    enable_hardlink: false,
+                    enable_delete: false,
+                    enable_mtime: false,
+                    copy_buffer_size: cfg.copy_buffer_size,
+                    worker_count: cfg.worker_count,
+                    sync_writes: cfg.sync_writes,
+                    target_prefix: target_prefix.clone(),
+                    failure_log: cfg.failure_log_format.map(|format| {
+                        FailureLogConfig::new(
+                            failure_file_path(
+                                &repo.logs_dir,
+                                &format!("SUBTASK_{}_FAILURE", subtask_uuid),
+                                format,
+                            ),
+                            format,
+                        )
+                    }),
+                    retry_policy: cfg.retry_policy,
+                    direction: crate::frame::subtask::SubtaskDirection::Backup {
+                        source: cfg.source.clone(),
+                        target: cfg.target.clone(),
+                        source_dir: cfg.source.base_path(),
+                    },
+                };
+
+                let repo_clone = repo.clone();
+                if let Err(e) = repo.create_status(&format!("SUBTASK_{subtask_uuid}.RUNNING")) {
+                    log::debug!("Failed to create RUNNING status for subtask {subtask_uuid}: {e}");
+                }
+
+                let phase = *phase;
+                let handle = thread::spawn(move || {
+                    crate::frame::subtask::run_backup_phase_subtask(
+                        &subtask_cfg,
+                        &repo_clone,
+                        phase,
+                    )
+                });
+                subtask_records.push(SubtaskRecord {
+                    id: subtask_uuid.clone(),
+                    control_file: format!("C_REPO/ctrl/{ctrl_name}"),
+                    log_file: format!("C_REPO/logs/{subtask_uuid}.log"),
+                    succeeded: false,
+                });
+                handles.push((subtask_uuid, handle));
+            }
+
+            for (i, (subtask_uuid, handle)) in handles.into_iter().enumerate() {
+                let result = handle.join().unwrap_or_else(|_| {
+                    Err(crate::frame::subtask::SubtaskError::Engine(
+                        "subtask thread panicked".to_string(),
+                    ))
+                });
+
+                match result {
+                    Ok(stats) => {
+                        ok += 1;
+                        total_files += stats.files_transferred;
+                        total_bytes += stats.bytes_transferred;
+                        if let Err(e) =
+                            repo.remove_status(&format!("SUBTASK_{subtask_uuid}.RUNNING"))
+                        {
+                            log::debug!("Failed to remove RUNNING status: {e}");
+                        }
+                        if let Err(e) = repo.create_status(&format!("SUBTASK_{subtask_uuid}.DONE"))
+                        {
+                            log::debug!("Failed to create DONE status: {e}");
+                        }
+                        if let Some(r) = subtask_records.get_mut(record_start + i) {
+                            r.succeeded = true;
+                        }
+                        log::info!(
+                            "Subtask {subtask_uuid} OK  files={}  bytes={}",
+                            stats.files_transferred,
+                            stats.bytes_transferred
+                        );
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        log::error!("Subtask {subtask_uuid} FAILED: {e}");
+                        if let Err(e) =
+                            repo.remove_status(&format!("SUBTASK_{subtask_uuid}.RUNNING"))
+                        {
+                            log::debug!("Failed to remove RUNNING status: {e}");
+                        }
+                        if let Err(e) =
+                            repo.create_status(&format!("SUBTASK_{subtask_uuid}.FAILED"))
+                        {
+                            log::debug!("Failed to create FAILED status: {e}");
+                        }
+                    }
                 }
             }
         }
@@ -430,7 +641,6 @@ fn spawn_and_join_subtasks(
 // ---------------------------------------------------------------------------
 // Legacy type alias — keeps fptcli.rs compiling without changes
 // ---------------------------------------------------------------------------
-
 /// Type alias: `BackupJob` is the old name; `FileBackupJob` is canonical.
 pub type BackupJob = FileBackupJob;
 /// Old config alias kept for compatibility.

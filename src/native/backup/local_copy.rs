@@ -24,6 +24,7 @@ pub(crate) fn spawn_local_common_copy_pipeline(
     ctrl_dir: PathBuf,
     worker_count: usize,
     copy_buffer_size: usize,
+    sync_writes: bool,
     retry_policy: RetryPolicy,
     failure_recorder: Option<FailureRecorder>,
     aggregate_config: AggregateConfig,
@@ -75,6 +76,7 @@ pub(crate) fn spawn_local_common_copy_pipeline(
                         &stats,
                         &mut buffer,
                         retry_policy,
+                        sync_writes,
                         worker_failure_recorder.as_ref(),
                     ) {
                         error!("Local copy worker {} failed: {}", i, e);

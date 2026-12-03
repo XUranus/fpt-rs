@@ -86,6 +86,38 @@ enum Commands {
         #[arg(long, action = clap::ArgAction::SetTrue)]
         mtime: bool,
 
+        /// Fsync copied files before reporting success
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        sync: bool,
+
+        /// Verify copied content against the source after copy
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        verify: bool,
+
+        /// Include hidden files and directories
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        scan_hidden: bool,
+
+        /// Follow symlinks that point to directories
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        follow_symlinks: bool,
+
+        /// Disable POSIX ACL / Windows security descriptor capture
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        no_scan_acl: bool,
+
+        /// Disable extended attribute capture
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        no_scan_xattrs: bool,
+
+        /// Build hardlink index and emit hardlink control files
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        scan_hardlinks: bool,
+
+        /// Entry name to skip during traversal (repeatable)
+        #[arg(long = "skip-entry", value_name = "NAME")]
+        skip_entries: Vec<String>,
+
         #[command(flatten)]
         scan_filters: ScanFilterArgs,
 
@@ -184,6 +216,14 @@ enum Commands {
         /// Restore modification times
         #[arg(long, action = clap::ArgAction::SetTrue, default_value = "true")]
         mtime: bool,
+
+        /// Fsync restored files before reporting success
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        sync: bool,
+
+        /// Verify restored content against the copy
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        verify: bool,
 
         /// Fine-grained restore path. Repeat to restore multiple files/directories.
         /// Files are exact matches; directories restore the full subtree.
@@ -378,6 +418,14 @@ struct BackupCliArgs {
     hardlink: bool,
     delete: bool,
     mtime: bool,
+    sync: bool,
+    verify: bool,
+    scan_hidden: bool,
+    follow_symlinks: bool,
+    no_scan_acl: bool,
+    no_scan_xattrs: bool,
+    scan_hardlinks: bool,
+    skip_entries: Vec<String>,
     scan_filters: ScanFilterArgs,
     workers: usize,
     nfs_connections: usize,
@@ -403,6 +451,11 @@ struct RestoreCliArgs {
     target: String,
     policy: RestorePolicy,
     jobs: usize,
+    workers: usize,
+    restore_hardlinks: bool,
+    restore_mtime: bool,
+    sync_writes: bool,
+    verify: bool,
     paths: Vec<String>,
     nfs_connections: usize,
     nfs_uid: Option<u32>,
@@ -427,6 +480,14 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         hardlink,
         delete,
         mtime,
+        sync,
+        verify,
+        scan_hidden,
+        follow_symlinks,
+        no_scan_acl,
+        no_scan_xattrs,
+        scan_hardlinks,
+        skip_entries,
         scan_filters,
         workers,
         nfs_connections,
@@ -451,14 +512,16 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         format = BackupFormat::Aggregated;
     }
 
-    if incremental_base.is_some() && matches!(format, BackupFormat::Common) {
-        return Err("Incremental backup is only supported with aggregated format".into());
-    }
-
     let source = parse_data_location(&data, nfs_connections, nfs_uid, nfs_gid)?;
     let target_loc = parse_data_location(&target, nfs_connections, nfs_uid, nfs_gid)?;
 
     let is_incremental = incremental_base.is_some();
+    let permanent_incremental = is_incremental && matches!(format, BackupFormat::Common);
+    if permanent_incremental && !target_loc.is_local() {
+        return Err(
+            "permanent incremental backups currently require a local target (repoclone)".into(),
+        );
+    }
     let type_tag = if is_incremental { "INC" } else { "FULL" }.to_string();
     let format_tag = format_abbr(format).to_string();
 
@@ -487,6 +550,13 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         writer_count: 1,
         prev_meta_dir: None, // set by BackupJob for incremental
         enable_aggregation: matches!(format, BackupFormat::Aggregated),
+        scan_hidden,
+        follow_symlinks,
+        scan_acl: !no_scan_acl,
+        scan_xattrs: !no_scan_xattrs,
+        scan_hardlinks: scan_hardlinks || !matches!(format, BackupFormat::Aggregated),
+        skip_block_devices: true,
+        skip_entries,
         max_aggregate_blob_size: blob_size * 1024 * 1024,
         aggregate_file_threshold: threshold * 1024,
         failure_log: None,
@@ -505,10 +575,16 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         },
         scan_config,
         aggregate_config,
-        enable_hardlink: hardlink && !matches!(format, BackupFormat::Aggregated),
-        enable_delete: delete && !matches!(format, BackupFormat::Aggregated),
-        enable_mtime: mtime && !matches!(format, BackupFormat::Aggregated),
+        enable_hardlink: (hardlink || permanent_incremental)
+            && !matches!(format, BackupFormat::Aggregated),
+        enable_delete: (delete || permanent_incremental)
+            && !matches!(format, BackupFormat::Aggregated),
+        enable_mtime: (mtime || permanent_incremental)
+            && !matches!(format, BackupFormat::Aggregated),
         max_concurrent_subtasks: jobs,
+        worker_count: workers,
+        sync_writes: sync,
+        verify,
         #[cfg(feature = "smb")]
         smb_connection_count: smb_connections.max(1),
         #[cfg(feature = "smb")]
@@ -594,6 +670,11 @@ fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         target,
         policy,
         jobs,
+        workers,
+        restore_hardlinks,
+        restore_mtime,
+        sync_writes,
+        verify,
         paths,
         nfs_connections,
         nfs_uid,
@@ -623,6 +704,11 @@ fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         copy_source,
         restore_target,
         policy,
+        restore_hardlinks,
+        restore_mtime,
+        sync_writes,
+        verify,
+        worker_count: workers,
         temp_config: match temp_dir {
             Some(p) => TempRepoConfig::new(p),
             None => TempRepoConfig::default(),
@@ -764,6 +850,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hardlink,
             delete,
             mtime,
+            sync,
+            verify,
+            scan_hidden,
+            follow_symlinks,
+            no_scan_acl,
+            no_scan_xattrs,
+            scan_hardlinks,
+            skip_entries,
             scan_filters,
             workers,
             nfs_connections,
@@ -794,6 +888,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hardlink,
             delete,
             mtime,
+            sync,
+            verify,
+            scan_hidden,
+            follow_symlinks,
+            no_scan_acl,
+            no_scan_xattrs,
+            scan_hardlinks,
+            skip_entries,
             scan_filters,
             workers,
             nfs_connections,
@@ -817,9 +919,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             target,
             policy,
             jobs,
-            workers: _workers,
-            hardlinks: _hardlinks,
-            mtime: _mtime,
+            workers,
+            hardlinks,
+            mtime,
+            sync,
+            verify,
             paths,
             nfs_connections,
             nfs_uid,
@@ -832,6 +936,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             target,
             policy: policy.into(),
             jobs,
+            workers,
+            restore_hardlinks: hardlinks,
+            restore_mtime: mtime,
+            sync_writes: sync,
+            verify,
             paths,
             nfs_connections,
             nfs_uid,

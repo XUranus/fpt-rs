@@ -101,6 +101,12 @@ pub struct BackupManifest {
     pub target: String,    // DataLocation::display_string()
     pub created_at: String,
     pub base_copy: Option<String>,
+    /// Ordered ancestor UUID chain, oldest first, ending with this copy's UUID.
+    #[serde(default)]
+    pub chain: Vec<String>,
+    /// Ordered copy folder names matching `chain` (e.g. `COPY_AGGR_FULL_<uuid>`).
+    #[serde(default)]
+    pub chain_copies: Vec<String>,
     pub aggregation: Option<AggregationManifest>,
     pub subtasks: Vec<SubtaskRecord>,
 }
@@ -143,6 +149,9 @@ impl<'a> BackupPostJob<'a> {
         let manifest_json = serde_json::to_string_pretty(self.manifest)
             .map_err(|e| PostJobError::ManifestWrite(e.to_string()))?;
         std::fs::write(&manifest_path, &manifest_json)?;
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&manifest_path) {
+            let _ = file.sync_all();
+        }
         log::debug!("Post-job: manifest written ({} bytes)", manifest_json.len());
 
         // 2. If target is remote, upload manifest, M_REPO, and C_REPO.

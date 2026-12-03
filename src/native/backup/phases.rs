@@ -2,9 +2,9 @@ use std::path::Path;
 
 use log::{error, info};
 
-use crate::native::backup::{delete, hardlink, mtime};
 use crate::backup::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
+use crate::native::backup::{delete, hardlink, mtime};
 
 pub(crate) fn run_local_followup_phases(
     phases: PhaseFlags,
@@ -15,6 +15,27 @@ pub(crate) fn run_local_followup_phases(
     retry_policy: RetryPolicy,
     failure_recorder: Option<&FailureRecorder>,
 ) {
+    if phases.delete {
+        info!("Starting delete phase...");
+        match delete::run_delete_phase(
+            ctrl_dir,
+            source_dir_base,
+            target_dir_base,
+            retry_policy,
+            failure_recorder,
+        ) {
+            Ok(del_stats) => {
+                info!(
+                    "Delete phase completed: {} files deleted, {} dirs deleted",
+                    del_stats.files_deleted, del_stats.dirs_deleted
+                );
+            }
+            Err(e) => {
+                error!("Delete phase failed: {}", e);
+            }
+        }
+    }
+
     if phases.hardlink {
         info!("Starting hardlink phase...");
         match hardlink::run_hardlink_phase(
@@ -33,27 +54,6 @@ pub(crate) fn run_local_followup_phases(
             }
             Err(e) => {
                 error!("Hardlink phase failed: {}", e);
-            }
-        }
-    }
-
-    if phases.delete {
-        info!("Starting delete phase...");
-        match delete::run_delete_phase(
-            ctrl_dir,
-            source_dir_base,
-            target_dir_base,
-            retry_policy,
-            failure_recorder,
-        ) {
-            Ok(del_stats) => {
-                info!(
-                    "Delete phase completed: {} files deleted, {} dirs deleted",
-                    del_stats.files_deleted, del_stats.dirs_deleted
-                );
-            }
-            Err(e) => {
-                error!("Delete phase failed: {}", e);
             }
         }
     }

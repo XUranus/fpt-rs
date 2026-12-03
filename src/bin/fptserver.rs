@@ -3,6 +3,8 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use chrono::Utc;
+use clap::{Parser, ValueEnum};
 use fpt::backup::{
     aggregate::{AggregateConfig, AggregateLayout},
     RestorePolicy,
@@ -14,8 +16,6 @@ use fpt::frame::{
 };
 use fpt::native::Scanner;
 use fpt::scanner::{ScanOption, ScanPathFilterSet};
-use chrono::Utc;
-use clap::{Parser, ValueEnum};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -256,6 +256,8 @@ struct BackupTaskSpec {
     scan_writers: usize,
     #[serde(default = "default_job_count")]
     jobs: usize,
+    #[serde(default = "default_worker_count")]
+    workers: usize,
     #[serde(default)]
     aggregate: AggregateOptionsSpec,
     #[serde(default)]
@@ -264,6 +266,10 @@ struct BackupTaskSpec {
     delete: bool,
     #[serde(default)]
     mtime: bool,
+    #[serde(default)]
+    sync: bool,
+    #[serde(default)]
+    verify: bool,
     #[serde(default)]
     scan_filters: ScanPathFilterSpec,
     #[serde(default = "default_nfs_connections")]
@@ -320,6 +326,16 @@ struct RestoreTaskSpec {
     temp_dir: PathBuf,
     #[serde(default = "default_job_count")]
     jobs: usize,
+    #[serde(default = "default_worker_count")]
+    workers: usize,
+    #[serde(default)]
+    hardlinks: bool,
+    #[serde(default = "default_true")]
+    mtime: bool,
+    #[serde(default)]
+    sync: bool,
+    #[serde(default)]
+    verify: bool,
     #[serde(default)]
     paths: Vec<String>,
     #[serde(default = "default_nfs_connections")]
@@ -859,7 +875,10 @@ async fn kill_task(state: AppState, task_id: &str) -> Result<TaskStatusSnapshot,
     #[cfg(not(unix))]
     {
         let _ = (state, task_id);
-        Err((-32001, "task.kill is not supported on this platform".to_string()))
+        Err((
+            -32001,
+            "task.kill is not supported on this platform".to_string(),
+        ))
     }
 }
 
@@ -1096,6 +1115,12 @@ fn run_backup_task(spec: &BackupTaskSpec) -> Result<TaskStats, Box<dyn std::erro
     let retry_policy = spec.retry.build();
     let aggregate_enabled =
         matches!(spec.format, BackupFormatArg::Aggregated) || spec.aggregate.enabled;
+    let permanent_incremental = spec.incremental_base.is_some() && !aggregate_enabled;
+    if permanent_incremental && !target.is_local() {
+        return Err(
+            "permanent incremental backups currently require a local target (repoclone)".into(),
+        );
+    }
     let aggregate_config = if aggregate_enabled {
         AggregateConfig::enabled()
             .layout(spec.aggregate.layout.into())
@@ -1110,6 +1135,13 @@ fn run_backup_task(spec: &BackupTaskSpec) -> Result<TaskStats, Box<dyn std::erro
         writer_count: spec.scan_writers,
         prev_meta_dir: None,
         enable_aggregation: aggregate_enabled,
+        scan_hidden: false,
+        follow_symlinks: false,
+        scan_acl: true,
+        scan_xattrs: true,
+        scan_hardlinks: !aggregate_enabled,
+        skip_block_devices: true,
+        skip_entries: Vec::new(),
         max_aggregate_blob_size: spec.aggregate.blob_size_mb * 1024 * 1024,
         aggregate_file_threshold: spec.aggregate.threshold_kb * 1024,
         failure_log: None,
@@ -1131,10 +1163,13 @@ fn run_backup_task(spec: &BackupTaskSpec) -> Result<TaskStats, Box<dyn std::erro
         temp_config: TempRepoConfig::new(spec.temp_dir.clone()),
         scan_config,
         aggregate_config,
-        enable_hardlink: spec.hardlink && !aggregate_enabled,
-        enable_delete: spec.delete && !aggregate_enabled,
-        enable_mtime: spec.mtime && !aggregate_enabled,
+        enable_hardlink: (spec.hardlink || permanent_incremental) && !aggregate_enabled,
+        enable_delete: (spec.delete || permanent_incremental) && !aggregate_enabled,
+        enable_mtime: (spec.mtime || permanent_incremental) && !aggregate_enabled,
         max_concurrent_subtasks: spec.jobs,
+        worker_count: spec.workers,
+        sync_writes: spec.sync,
+        verify: spec.verify,
         #[cfg(feature = "smb")]
         smb_connection_count: spec.smb_connections.max(1),
         #[cfg(feature = "smb")]
@@ -1174,6 +1209,11 @@ fn run_restore_task(spec: &RestoreTaskSpec) -> Result<TaskStats, Box<dyn std::er
         copy_source,
         restore_target,
         policy: spec.policy.into(),
+        restore_hardlinks: spec.hardlinks,
+        restore_mtime: spec.mtime,
+        sync_writes: spec.sync,
+        verify: spec.verify,
+        worker_count: spec.workers,
         temp_config: TempRepoConfig::new(spec.temp_dir.clone()),
         max_concurrent_subtasks: spec.jobs,
         fine_grain_paths: spec.paths.clone(),
@@ -1202,17 +1242,25 @@ fn parse_data_location(
             let mut loc = fpt::nfs::NfsLocation::from_url(spec)?.connection_count(connections);
             let default_uid = if loc.uid == 0 {
                 #[cfg(unix)]
-                { unsafe { libc::geteuid() as u32 } }
+                {
+                    unsafe { libc::geteuid() as u32 }
+                }
                 #[cfg(not(unix))]
-                { 0u32 }
+                {
+                    0u32
+                }
             } else {
                 loc.uid
             };
             let default_gid = if loc.gid == 0 {
                 #[cfg(unix)]
-                { unsafe { libc::getegid() as u32 } }
+                {
+                    unsafe { libc::getegid() as u32 }
+                }
                 #[cfg(not(unix))]
-                { 0u32 }
+                {
+                    0u32
+                }
             } else {
                 loc.gid
             };
@@ -1228,9 +1276,7 @@ fn parse_data_location(
         #[cfg(feature = "smb")]
         {
             let _ = (connections, uid, gid);
-            Ok(DataLocation::smb(fpt::smb::SmbLocation::from_url(
-                spec,
-            )?))
+            Ok(DataLocation::smb(fpt::smb::SmbLocation::from_url(spec)?))
         }
         #[cfg(not(feature = "smb"))]
         {
@@ -1328,6 +1374,14 @@ fn default_smb_connections() -> usize {
 
 fn default_job_count() -> usize {
     4
+}
+
+fn default_worker_count() -> usize {
+    8
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_buffer_size_kb() -> usize {

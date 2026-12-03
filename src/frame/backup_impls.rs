@@ -50,6 +50,10 @@ pub struct BackupConfig {
     pub smb_copy_task_count: usize,
     /// Maximum per-file copy buffer size in bytes for local common backup paths.
     pub copy_buffer_size: usize,
+    /// Number of worker threads per subtask.
+    pub worker_count: usize,
+    /// Fsync copied files before reporting success.
+    pub sync_writes: bool,
     /// Whether to run the hardlink phase.
     pub enable_hardlink: bool,
     /// Whether to run the delete phase.
@@ -83,6 +87,8 @@ impl BackupConfig {
             #[cfg(feature = "smb")]
             smb_copy_task_count: 0,
             copy_buffer_size: 1024 * 1024,
+            worker_count: 8,
+            sync_writes: false,
             enable_hardlink: false,
             enable_delete: false,
             enable_mtime: false,
@@ -111,6 +117,14 @@ impl BackupConfig {
     }
     pub fn copy_buffer_size(mut self, size: usize) -> Self {
         self.copy_buffer_size = size.clamp(256 * 1024, 4 * 1024 * 1024);
+        self
+    }
+    pub fn worker_count(mut self, count: usize) -> Self {
+        self.worker_count = count.max(1);
+        self
+    }
+    pub fn sync_writes(mut self, enabled: bool) -> Self {
+        self.sync_writes = enabled;
         self
     }
     pub fn enable_hardlink(mut self, v: bool) -> Self {
@@ -192,6 +206,7 @@ impl FileBackup for LocalFileBackup {
         .enable_mtime_phase(cfg.enable_mtime)
         .aggregate_config(cfg.aggregate_config.clone())
         .copy_buffer_size(cfg.copy_buffer_size)
+        .worker_count(cfg.worker_count)
         .failure_log(cfg.failure_log.clone())
         .retry_policy(cfg.retry_policy);
 
@@ -255,6 +270,8 @@ mod nfs_impl {
             .enable_mtime_phase(cfg.enable_mtime)
             .aggregate_config(cfg.aggregate_config.clone())
             .copy_buffer_size(cfg.copy_buffer_size)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
             .target_prefix(
@@ -299,6 +316,8 @@ mod nfs_impl {
             .enable_mtime_phase(cfg.enable_mtime)
             .aggregate_config(cfg.aggregate_config.clone())
             .copy_buffer_size(cfg.copy_buffer_size)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy);
 
@@ -344,6 +363,8 @@ mod nfs_impl {
             .enable_mtime_phase(cfg.enable_mtime)
             .aggregate_config(cfg.aggregate_config.clone())
             .copy_buffer_size(cfg.copy_buffer_size)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
             .target_prefix(
@@ -396,6 +417,8 @@ mod mixed_impl {
             .enable_mtime_phase(cfg.enable_mtime)
             .aggregate_config(cfg.aggregate_config.clone())
             .copy_buffer_size(cfg.copy_buffer_size)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
             .smb_connection_count(cfg.smb_connection_count)
@@ -443,6 +466,8 @@ mod mixed_impl {
             .enable_mtime_phase(cfg.enable_mtime)
             .aggregate_config(cfg.aggregate_config.clone())
             .copy_buffer_size(cfg.copy_buffer_size)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
             .smb_connection_count(cfg.smb_connection_count)
@@ -495,10 +520,17 @@ mod smb_impl {
             .enable_mtime_phase(cfg.enable_mtime)
             .aggregate_config(cfg.aggregate_config.clone())
             .copy_buffer_size(cfg.copy_buffer_size)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
             .smb_connection_count(cfg.smb_connection_count)
-            .smb_copy_task_count(cfg.smb_copy_task_count);
+            .smb_copy_task_count(cfg.smb_copy_task_count)
+            .target_prefix(
+                cfg.remote_target_prefix
+                    .clone()
+                    .unwrap_or_else(|| extract_repo_relative_path(&cfg.local_target_dir)),
+            );
 
             run_backup_task(option)
         }
@@ -533,6 +565,8 @@ mod smb_impl {
             .enable_mtime_phase(cfg.enable_mtime)
             .aggregate_config(cfg.aggregate_config.clone())
             .copy_buffer_size(cfg.copy_buffer_size)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
             .smb_connection_count(cfg.smb_connection_count)
@@ -576,6 +610,8 @@ mod smb_impl {
             .enable_mtime_phase(cfg.enable_mtime)
             .aggregate_config(cfg.aggregate_config.clone())
             .copy_buffer_size(cfg.copy_buffer_size)
+            .worker_count(cfg.worker_count)
+            .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
             .smb_connection_count(cfg.smb_connection_count)

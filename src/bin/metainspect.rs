@@ -2,18 +2,22 @@ use anyhow::{bail, Context, Result};
 use fpt::scanner::metadata::{
     ControlEntry, ControlFileReader, DeleteControlFileReader, DeleteEntryType, DirCacheEntry,
     DirMeta, FileCacheEntry, FileMeta, FixedSize, HardlinkControlFileReader, HardlinkEntry,
-    MtimeControlFileReader,
+    FixedDirMeta, FixedFileMeta, MtimeControlFileReader, XMeta,
 };
+use fpt::scanner::metadata::format::{read_header, CACHE_MAGIC, META_MAGIC};
 use clap::{ArgGroup, Parser, ValueEnum};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const TAG_DIR: u8 = 1;
 const TAG_FILE: u8 = 2;
+const TAG_XMETA: u8 = 3;
+const TAG_FILE_FIXED: u8 = 4;
+const TAG_DIR_FIXED: u8 = 5;
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -254,6 +258,10 @@ fn detect_input_kind(path: &Path) -> Result<InspectInputKind> {
 
 fn inspect_meta_file(path: &Path) -> Result<Vec<InspectRecord>> {
     let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let data_offset = read_header(&mut file, &META_MAGIC)?
+        .map(|h| h.data_offset as u64)
+        .unwrap_or(0);
+    file.seek(SeekFrom::Start(data_offset))?;
     let mut records = Vec::new();
 
     loop {
@@ -277,6 +285,22 @@ fn inspect_meta_file(path: &Path) -> Result<Vec<InspectRecord>> {
                 let file_meta: FileMeta = bincode::deserialize(&payload)?;
                 records.push(record_from_file_meta(file_meta));
             }
+            TAG_FILE_FIXED => {
+                let meta = FixedFileMeta::decode(&payload)?;
+                records.push(record_from_file_meta(meta.into_full()));
+            }
+            TAG_DIR_FIXED => {
+                let meta = FixedDirMeta::decode(&payload)?;
+                records.push(record_from_dir_meta(meta.into_full()));
+            }
+            TAG_XMETA => {
+                let xmeta: XMeta = bincode::deserialize(&payload)?;
+                records.push(
+                    InspectRecord::new("meta", "xmeta")
+                        .with_string("name", xmeta.name)
+                        .with_string("path", xmeta.path),
+                );
+            }
             other => bail!("unknown meta tag {other} in {}", path.display()),
         }
     }
@@ -286,6 +310,10 @@ fn inspect_meta_file(path: &Path) -> Result<Vec<InspectRecord>> {
 
 fn inspect_dcache_file(path: &Path) -> Result<Vec<InspectRecord>> {
     let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let data_offset = read_header(&mut file, &CACHE_MAGIC)?
+        .map(|h| h.data_offset as u64)
+        .unwrap_or(0);
+    file.seek(SeekFrom::Start(data_offset))?;
     let mut records = Vec::new();
     let mut buffer = vec![0u8; DirCacheEntry::SIZE];
 
@@ -324,6 +352,10 @@ fn inspect_dcache_file(path: &Path) -> Result<Vec<InspectRecord>> {
 
 fn inspect_fcache_file(path: &Path) -> Result<Vec<InspectRecord>> {
     let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let data_offset = read_header(&mut file, &CACHE_MAGIC)?
+        .map(|h| h.data_offset as u64)
+        .unwrap_or(0);
+    file.seek(SeekFrom::Start(data_offset))?;
     let mut records = Vec::new();
     let mut buffer = vec![0u8; FileCacheEntry::SIZE];
 

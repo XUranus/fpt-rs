@@ -24,7 +24,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use super::filemeta::{DirMeta, FileMeta};
+use super::filemeta::{DirMeta, FileMeta, FixedDirMeta, FixedFileMeta, XMeta};
+use super::format::{ensure_header, read_header, META_MAGIC};
 
 /// Maximum size (in bytes) of a single metadata file before rollover (2GB).
 const MAX_FILE_SIZE: u32 = 2 * 1024 * 1024 * 1024;
@@ -34,6 +35,15 @@ const TAG_DIR: u8 = 1;
 
 /// Tag value indicating a `FileMeta` record.
 const TAG_FILE: u8 = 2;
+
+/// Tag value indicating an `XMeta` record.
+const TAG_XMETA: u8 = 3;
+
+/// Tag for the new fixed-size FileMeta record.
+const TAG_FILE_FIXED: u8 = 4;
+
+/// Tag for the new fixed-size DirMeta record.
+const TAG_DIR_FIXED: u8 = 5;
 
 /// A locator that uniquely identifies a metadata entry in the repository.
 ///
@@ -87,11 +97,23 @@ impl MetaFileWriter {
     ///
     /// If the file exists, writing continues at the end.
     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
+        ensure_header(&mut file, &META_MAGIC)?;
+        let offset = file.metadata()?.len();
+        if offset > u32::MAX as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "metadata file exceeds u32 offset range",
+            ));
+        }
         Ok(Self {
             path: path.as_ref().to_path_buf(),
             fwriter: BufWriter::new(file),
-            offset: 0,
+            offset: offset as u32,
         })
     }
 
@@ -123,6 +145,33 @@ impl MetaFileWriter {
         })?;
         let offset = self.offset;
         self.write_entry(TAG_FILE, &payload)?;
+        Ok(offset)
+    }
+
+    /// Writes an `XMeta` record and returns its starting offset.
+    pub fn write_xmeta(&mut self, xmeta: &XMeta) -> io::Result<u32> {
+        let payload = serialize(xmeta).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Serialization failed: {}", e),
+            )
+        })?;
+        let offset = self.offset;
+        self.write_entry(TAG_XMETA, &payload)?;
+        Ok(offset)
+    }
+
+    /// Writes a fixed-size `FileMeta` record.
+    pub fn write_fixed_filemeta(&mut self, meta: &FixedFileMeta) -> io::Result<u32> {
+        let offset = self.offset;
+        self.write_entry(TAG_FILE_FIXED, &meta.encode())?;
+        Ok(offset)
+    }
+
+    /// Writes a fixed-size `DirMeta` record.
+    pub fn write_fixed_dirmeta(&mut self, meta: &FixedDirMeta) -> io::Result<u32> {
+        let offset = self.offset;
+        self.write_entry(TAG_DIR_FIXED, &meta.encode())?;
         Ok(offset)
     }
 
@@ -221,18 +270,33 @@ impl MetaRepoWriter {
 
     /// Writes a `DirMeta` and returns its locator in the repository.
     pub fn write_dirmeta(&mut self, dirmeta: &DirMeta) -> io::Result<MetaEntryLocator> {
-        // Estimate max possible serialized size (conservative)
-        let needed = 1 + 4 + bincode::serialized_size(dirmeta).unwrap_or(4096) as u32;
+        let (mut fixed, xmeta) = dirmeta.split_xmeta();
+        let needed = 1
+            + 4
+            + bincode::serialized_size(&xmeta).unwrap_or(4096) as u32
+            + 1
+            + 4
+            + bincode::serialized_size(&fixed).unwrap_or(4096) as u32;
         self.check_room(needed)?;
-        let offset = self.current_writer.write_dirmeta(dirmeta)?;
+        let xmeta_offset = self.current_writer.write_xmeta(&xmeta)?;
+        fixed.xmeta = Some((self.current_file_id(), xmeta_offset));
+        let offset = self.current_writer.write_fixed_dirmeta(&fixed.to_fixed())?;
         Ok((self.current_file_id(), offset))
     }
 
     /// Writes a `FileMeta` and returns its locator in the repository.
     pub fn write_filemeta(&mut self, filemeta: &FileMeta) -> io::Result<MetaEntryLocator> {
-        let needed = 1 + 4 + bincode::serialized_size(filemeta).unwrap_or(4096) as u32;
+        let (mut fixed, xmeta) = filemeta.split_xmeta();
+        let needed = 1
+            + 4
+            + bincode::serialized_size(&xmeta).unwrap_or(4096) as u32
+            + 1
+            + 4
+            + bincode::serialized_size(&fixed).unwrap_or(4096) as u32;
         self.check_room(needed)?;
-        let offset = self.current_writer.write_filemeta(filemeta)?;
+        let xmeta_offset = self.current_writer.write_xmeta(&xmeta)?;
+        fixed.xmeta = Some((self.current_file_id(), xmeta_offset));
+        let offset = self.current_writer.write_fixed_filemeta(&fixed.to_fixed())?;
         Ok((self.current_file_id(), offset))
     }
 }
@@ -246,6 +310,12 @@ pub enum MetaVariant {
     Dir(DirMeta),
     /// A file metadata entry.
     File(FileMeta),
+    /// A fixed-size file metadata record.
+    FixedFile(FixedFileMeta),
+    /// A fixed-size directory metadata record.
+    FixedDir(FixedDirMeta),
+    /// Variable-length metadata.
+    XMeta(XMeta),
 }
 
 /// Reader for a single metadata file supporting random access by offset.
@@ -261,7 +331,10 @@ impl MetaFileReader {
     /// Opens a metadata file for reading.
     pub fn new<P: AsRef<Path>>(path: P) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let file = File::open(&path)?;
+        let mut file = File::open(&path)?;
+        // Validate version when a header is present. Offsets stored in
+        // locators are absolute file offsets, so no adjustment is needed.
+        let _ = read_header(&mut file, &META_MAGIC)?;
         Ok(Self { path, file })
     }
 
@@ -289,6 +362,19 @@ impl MetaFileReader {
                 let file_meta: FileMeta = deserialize(&payload)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 Ok(MetaVariant::File(file_meta))
+            }
+            TAG_FILE_FIXED => {
+                let meta = FixedFileMeta::decode(&payload)?;
+                Ok(MetaVariant::FixedFile(meta))
+            }
+            TAG_DIR_FIXED => {
+                let meta = FixedDirMeta::decode(&payload)?;
+                Ok(MetaVariant::FixedDir(meta))
+            }
+            TAG_XMETA => {
+                let xmeta: XMeta = deserialize(&payload)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                Ok(MetaVariant::XMeta(xmeta))
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -338,7 +424,23 @@ impl MetaRepoReader {
     /// Panics if the locator does not point to a `FileMeta`.
     pub fn get_fmeta(&self, meta_loc: MetaEntryLocator) -> io::Result<FileMeta> {
         match self.get_meta(meta_loc)? {
-            MetaVariant::File(f) => Ok(f),
+            MetaVariant::File(mut f) => {
+                if let Some((fid, offset)) = f.xmeta {
+                    if let MetaVariant::XMeta(xmeta) = self.get_meta((fid, offset))? {
+                        f.apply_xmeta(&xmeta);
+                    }
+                }
+                Ok(f)
+            }
+            MetaVariant::FixedFile(f) => {
+                let mut full = f.into_full();
+                if let Some((fid, offset)) = full.xmeta {
+                    if let MetaVariant::XMeta(xmeta) = self.get_meta((fid, offset))? {
+                        full.apply_xmeta(&xmeta);
+                    }
+                }
+                Ok(full)
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Locator does not point to a FileMeta",
@@ -352,7 +454,23 @@ impl MetaRepoReader {
     /// Panics if the locator does not point to a `DirMeta`.
     pub fn get_dmeta(&self, meta_loc: MetaEntryLocator) -> io::Result<DirMeta> {
         match self.get_meta(meta_loc)? {
-            MetaVariant::Dir(d) => Ok(d),
+            MetaVariant::Dir(mut d) => {
+                if let Some((fid, offset)) = d.xmeta {
+                    if let MetaVariant::XMeta(xmeta) = self.get_meta((fid, offset))? {
+                        d.apply_xmeta(&xmeta);
+                    }
+                }
+                Ok(d)
+            }
+            MetaVariant::FixedDir(f) => {
+                let mut full = f.into_full();
+                if let Some((fid, offset)) = full.xmeta {
+                    if let MetaVariant::XMeta(xmeta) = self.get_meta((fid, offset))? {
+                        full.apply_xmeta(&xmeta);
+                    }
+                }
+                Ok(full)
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Locator does not point to a DirMeta",

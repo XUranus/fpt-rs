@@ -1,0 +1,15 @@
+[package]
+name = "repoclone"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "repoclone"
+path = "src/lib.rs"
+
+[[bin]]
+name = "repoclone"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"

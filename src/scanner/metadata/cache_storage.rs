@@ -17,6 +17,7 @@
 //! - **Iterator**: Streams all entries in order.
 //! - **Repository reader**: Manages multiple files and routes requests by file ID.
 
+use super::format::{ensure_header, read_header, CACHE_MAGIC};
 use super::{DirCacheEntry, FileCacheEntry, FixedSize};
 use bincode::{deserialize, serialize};
 use serde::de::DeserializeOwned;
@@ -72,19 +73,31 @@ impl<T: Serialize + FixedSize> BinObjectSeqWriter<T> {
     /// are derived from the existing file size.
     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
+        let data_offset = ensure_header(&mut file, &CACHE_MAGIC)? as usize;
         let metadata = file.metadata()?;
         let file_size = metadata.len() as usize;
+        if file_size < data_offset {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cache file is smaller than its header",
+            ));
+        }
+        let data_size = file_size - data_offset;
 
-        // Validate that file size is a multiple of object size
-        if file_size % T::SIZE != 0 {
+        // Validate that data size is a multiple of object size
+        if data_size % T::SIZE != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "File size is not a multiple of object size",
             ));
         }
 
-        let index = (file_size / T::SIZE) as u32;
+        let index = (data_size / T::SIZE) as u32;
         let offset = file_size as u32;
 
         Ok(Self {
@@ -158,7 +171,9 @@ pub struct BinObjectRandomReader<T: DeserializeOwned + FixedSize> {
     path: PathBuf,
     /// Underlying file handle.
     file: File,
-    /// file size
+    /// Data start offset (0 for legacy files, 16 for versioned files).
+    data_offset: u64,
+    /// Data size in bytes (excluding the header).
     size: u64,
     /// phantom data
     _phantom: std::marker::PhantomData<T>,
@@ -168,11 +183,28 @@ impl<T: DeserializeOwned + FixedSize> BinObjectRandomReader<T> {
     /// Opens a file for random-access reading.
     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let size = fs::metadata(path.clone())?.len();
-        let file = File::open(&path)?;
+        let file_size = fs::metadata(path.clone())?.len();
+        let mut file = File::open(&path)?;
+        let data_offset = read_header(&mut file, &CACHE_MAGIC)?
+            .map(|info| info.data_offset as u64)
+            .unwrap_or(0);
+        if file_size < data_offset {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cache file is smaller than its header",
+            ));
+        }
+        let size = file_size - data_offset;
+        if size % T::SIZE as u64 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "File size is not a multiple of object size",
+            ));
+        }
         Ok(Self {
             path,
             file,
+            data_offset,
             size,
             _phantom: std::marker::PhantomData,
         })
@@ -180,8 +212,8 @@ impl<T: DeserializeOwned + FixedSize> BinObjectRandomReader<T> {
 
     /// Reads the object at the given 0-based index.
     pub fn read_object(&mut self, index: u32) -> io::Result<T> {
-        let offset = (index as usize) * T::SIZE;
-        if offset >= self.size as usize {
+        let offset = self.data_offset as usize + (index as usize) * T::SIZE;
+        if (offset as u64) - self.data_offset >= self.size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("invalid offset: {}, size: {}", offset, self.size),

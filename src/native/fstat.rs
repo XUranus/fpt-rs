@@ -30,6 +30,8 @@ fn stat_common(path: &Path, is_dir: bool) -> std::io::Result<MetaCommon> {
     let mut common = MetaCommon {
         id: metadata.st_ino,
         mode: metadata.st_mode,
+        uid: metadata.st_uid,
+        gid: metadata.st_gid,
         attr: 0,
         atime: metadata.st_atime as u32,
         ctime: metadata.st_ctime as u32,
@@ -233,14 +235,17 @@ fn i64_windows_timestamp_to_u32(ft: i64) -> u32 {
 }
 
 #[cfg(windows)]
-fn get_security_descriptor_sddl(hfile: windows::Win32::Foundation::HANDLE) -> std::io::Result<String> {
+fn get_security_descriptor_sddl(
+    hfile: windows::Win32::Foundation::HANDLE,
+) -> std::io::Result<String> {
     use windows::Win32::Foundation::*;
-    use windows::Win32::Security::*;
     use windows::Win32::Security::Authorization::*;
+    use windows::Win32::Security::*;
 
     unsafe {
         let mut size = 0u32;
-        let se_info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let se_info =
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         let _ = GetKernelObjectSecurity(
             hfile,
             se_info.0,
@@ -287,6 +292,7 @@ pub fn stat_dir(path: &PathBuf) -> std::io::Result<DirMeta> {
     Ok(DirMeta {
         common,
         path: crate::path_util::to_logical_string(path),
+        xmeta: None,
     })
 }
 
@@ -387,11 +393,25 @@ pub fn stat_file(path: &PathBuf) -> std::io::Result<FileMeta> {
     // Detect sparse file ranges
     let sparse_range = detect_sparse_ranges(path);
 
+    let rdev = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            path.metadata().map(|m| m.rdev()).unwrap_or(0)
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    };
+
     Ok(FileMeta {
         common,
         size,
+        rdev,
         links,
         sparse_range,
+        xmeta: None,
     })
 }
 

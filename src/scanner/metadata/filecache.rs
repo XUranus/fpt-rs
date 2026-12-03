@@ -90,7 +90,11 @@ impl From<FileMeta> for FileCacheEntry {
     /// The `meta_loc` field is initialized to `(0, 0)` and must be set later
     /// once the metadata is written to the repository.
     fn from(fmeta: FileMeta) -> Self {
-        let bytes = bincode::serialize(&fmeta)
+        // atime changes merely by reading a file (including during backup), so
+        // excluding it avoids spurious "modified" results in incremental diffs.
+        let mut normalized = fmeta.clone();
+        normalized.common.atime = 0;
+        let bytes = bincode::serialize(&normalized)
             .expect("Failed to serialize FileMeta (should be serializable)");
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
@@ -112,7 +116,10 @@ impl From<DirMeta> for DirCacheEntry {
     /// The `meta_loc`, `fcache_fid`, and `fcache_offset` fields are initialized
     /// to zero and must be updated during index finalization.
     fn from(dmeta: DirMeta) -> Self {
-        let bytes = bincode::serialize(&dmeta)
+        // Directory atime changes on readdir; exclude it from the diff hash.
+        let mut normalized = dmeta.clone();
+        normalized.common.atime = 0;
+        let bytes = bincode::serialize(&normalized)
             .expect("Failed to serialize DirMeta (should be serializable)");
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
@@ -127,5 +134,32 @@ impl From<DirMeta> for DirCacheEntry {
             fcache_fid: 0,
             fcache_offset: 0,
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_hash_ignores_atime() {
+        let mut a = FileMeta::default();
+        a.common.name = "x".to_string();
+        a.common.mtime = 123;
+        a.common.atime = 1;
+        let mut b = a.clone();
+        b.common.atime = 999;
+        assert_eq!(FileCacheEntry::from(a).hash, FileCacheEntry::from(b).hash);
+    }
+
+    #[test]
+    fn dir_hash_ignores_atime() {
+        let mut a = DirMeta::default();
+        a.path = "/x".to_string();
+        a.common.atime = 1;
+        let mut b = a.clone();
+        b.common.atime = 999;
+        assert_eq!(DirCacheEntry::from(a).hash, DirCacheEntry::from(b).hash);
     }
 }

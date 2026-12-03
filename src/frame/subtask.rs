@@ -40,6 +40,9 @@ pub enum SubtaskDirection {
     Restore {
         restore_target: DataLocation,
         source_base: PathBuf,
+        policy: crate::backup::RestorePolicy,
+        restore_hardlinks: bool,
+        restore_mtime: bool,
     },
 }
 
@@ -61,6 +64,13 @@ pub struct SubtaskConfig {
     pub enable_mtime: bool,
     /// Maximum per-file copy buffer size in bytes.
     pub copy_buffer_size: usize,
+    /// Number of worker threads per subtask.
+    pub worker_count: usize,
+    /// Fsync copied files before reporting success.
+    pub sync_writes: bool,
+    /// Relative target prefix used by remote phase runners (`COPY_*/D_REPO`).
+    #[allow(dead_code)]
+    pub target_prefix: String,
     /// Optional failure log file for this subtask.
     pub failure_log: Option<FailureLogConfig>,
     /// Retry policy for copy operations in this subtask.
@@ -143,6 +153,8 @@ pub fn run_backup_subtask(
     .enable_delete(config.enable_delete)
     .enable_mtime(config.enable_mtime)
     .copy_buffer_size(config.copy_buffer_size)
+    .worker_count(config.worker_count)
+    .sync_writes(config.sync_writes)
     .failure_log(config.failure_log.clone())
     .retry_policy(config.retry_policy);
 
@@ -209,9 +221,9 @@ pub fn run_backup_subtask(
         }
         #[cfg(all(feature = "smb", not(feature = "nfs")))]
         #[allow(unreachable_patterns)]
-        _ if source.is_smb() || target.is_smb() => Err(
-            SubtaskError::Engine("this SMB backup direction is not implemented yet".to_string()),
-        ),
+        _ if source.is_smb() || target.is_smb() => Err(SubtaskError::Engine(
+            "this SMB backup direction is not implemented yet".to_string(),
+        )),
         #[cfg(any(
             all(not(feature = "nfs"), not(feature = "smb")),
             all(feature = "nfs", not(feature = "smb"))
@@ -224,8 +236,267 @@ pub fn run_backup_subtask(
 }
 
 // ---------------------------------------------------------------------------
-// run_restore_subtask
+// Phase-oriented backup subtasks
 // ---------------------------------------------------------------------------
+
+/// Backup phase represented by a control file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupPhase {
+    Copy,
+    Delete,
+    Hardlink,
+    Mtime,
+}
+
+impl BackupPhase {
+    pub fn tag(self) -> &'static str {
+        match self {
+            BackupPhase::Copy => "copy",
+            BackupPhase::Delete => "delete",
+            BackupPhase::Hardlink => "hardlink",
+            BackupPhase::Mtime => "mtime",
+        }
+    }
+}
+
+/// Execute one phase-specific backup subtask.
+///
+/// Copy uses the regular file-copy engine. Delete/Hardlink/Mtime call the
+/// transport-specific phase runners directly so phases are no longer executed
+/// implicitly inside every copy subtask.
+pub fn run_backup_phase_subtask(
+    config: &SubtaskConfig,
+    repo: &RepoLayout,
+    phase: BackupPhase,
+) -> Result<SubtaskStats, SubtaskError> {
+    if phase == BackupPhase::Copy {
+        return run_backup_subtask(config, repo);
+    }
+
+    let SubtaskDirection::Backup {
+        source: _source,
+        target,
+        source_dir,
+    } = &config.direction
+    else {
+        return Err(SubtaskError::Engine(
+            "run_backup_phase_subtask called with Restore direction".to_string(),
+        ));
+    };
+
+    match target {
+        DataLocation::Local(_) => run_local_phase(config, repo, phase, source_dir),
+        #[cfg(feature = "nfs")]
+        DataLocation::Nfs(nfs_target) => {
+            run_nfs_phase(config, repo, phase, source_dir, nfs_target.clone())
+        }
+        #[cfg(feature = "smb")]
+        DataLocation::Smb(smb_target) => run_smb_phase(config, repo, phase, source_dir, smb_target),
+    }
+}
+
+fn run_local_phase(
+    config: &SubtaskConfig,
+    repo: &RepoLayout,
+    phase: BackupPhase,
+    source_dir: &PathBuf,
+) -> Result<SubtaskStats, SubtaskError> {
+    let ctrl = &config.control_file;
+    let target = &repo.d_repo;
+    match phase {
+        BackupPhase::Delete => {
+            let stats = crate::native::backup::delete::process_deletes(
+                ctrl,
+                source_dir,
+                target,
+                config.retry_policy,
+                None,
+            )
+            .map_err(|e| SubtaskError::Engine(e.to_string()))?;
+            let failed = stats.entries_failed;
+            finish_phase_stats(0, 0, failed, 0, failed)
+        }
+        BackupPhase::Hardlink => {
+            let stats = crate::native::backup::hardlink::process_hardlinks(
+                ctrl,
+                &repo.meta_dir,
+                source_dir,
+                target,
+                config.retry_policy,
+                None,
+            )
+            .map_err(|e| SubtaskError::Engine(e.to_string()))?;
+            finish_phase_stats(0, 0, stats.hardlinks_failed, 0, stats.hardlinks_failed)
+        }
+        BackupPhase::Mtime => {
+            let stats = crate::native::backup::mtime::process_mtime(
+                ctrl,
+                source_dir,
+                target,
+                config.retry_policy,
+                None,
+            )
+            .map_err(|e| SubtaskError::Engine(e.to_string()))?;
+            finish_phase_stats(0, 0, 0, stats.dirs_failed, stats.dirs_failed)
+        }
+        BackupPhase::Copy => unreachable!(),
+    }
+}
+
+#[cfg(feature = "nfs")]
+fn run_nfs_phase(
+    config: &SubtaskConfig,
+    repo: &RepoLayout,
+    phase: BackupPhase,
+    source_dir: &PathBuf,
+    location: crate::nfs::NfsLocation,
+) -> Result<SubtaskStats, SubtaskError> {
+    let ctrl_dir = make_single_control_dir(&config.subtask_uuid, &config.control_file)?;
+    let ctrl_dir_for_task = ctrl_dir.clone();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| SubtaskError::Engine(e.to_string()))?;
+    let result = rt.block_on(async move {
+        let ctrl_dir = ctrl_dir_for_task;
+        let pool = crate::nfs::NfsConnectionPool::new(&location)
+            .await
+            .map_err(|e| SubtaskError::Engine(e.to_string()))?;
+        match phase {
+            BackupPhase::Delete => {
+                let stats = crate::nfs::backup::delete::run_nfs_delete_phase(
+                    &ctrl_dir,
+                    source_dir,
+                    &config.target_prefix,
+                    pool,
+                    crate::nfs::backup::reader::new_file_handle_cache(),
+                )
+                .await;
+                Ok::<_, SubtaskError>((0, 0, stats.entries_failed, 0, stats.entries_failed))
+            }
+            BackupPhase::Hardlink => {
+                let stats = crate::nfs::backup::hardlink::run_nfs_hardlink_phase(
+                    &ctrl_dir,
+                    source_dir,
+                    &config.target_prefix,
+                    pool,
+                    crate::nfs::backup::reader::new_file_handle_cache(),
+                    crate::nfs::backup::writer::new_dir_handle_cache(),
+                )
+                .await;
+                Ok((0, 0, stats.hardlinks_failed, 0, stats.hardlinks_failed))
+            }
+            BackupPhase::Mtime => {
+                let stats = crate::nfs::backup::mtime::run_nfs_mtime_phase(
+                    &ctrl_dir,
+                    source_dir,
+                    &config.target_prefix,
+                    pool,
+                    crate::nfs::backup::reader::new_file_handle_cache(),
+                )
+                .await;
+                Ok((0, 0, 0, stats.dirs_failed, stats.dirs_failed))
+            }
+            BackupPhase::Copy => unreachable!(),
+        }
+    });
+    let _ = std::fs::remove_dir_all(&ctrl_dir);
+    let (files, bytes, files_failed, dirs_failed, failed) = result?;
+    let _ = repo;
+    finish_phase_stats(files, bytes, files_failed, dirs_failed, failed)
+}
+
+#[cfg(feature = "smb")]
+fn run_smb_phase(
+    config: &SubtaskConfig,
+    repo: &RepoLayout,
+    phase: BackupPhase,
+    source_dir: &PathBuf,
+    location: &crate::smb::SmbLocation,
+) -> Result<SubtaskStats, SubtaskError> {
+    let ctrl_dir = make_single_control_dir(&config.subtask_uuid, &config.control_file)?;
+    let ctrl_dir_for_task = ctrl_dir.clone();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| SubtaskError::Engine(e.to_string()))?;
+    let result = rt.block_on(async {
+        let ctrl_dir = ctrl_dir_for_task;
+        match phase {
+            BackupPhase::Delete => {
+                let stats = crate::smb::backup::delete::run_smb_delete_phase(
+                    &ctrl_dir,
+                    source_dir,
+                    &config.target_prefix,
+                    location,
+                )
+                .await;
+                Ok::<_, SubtaskError>((0, 0, stats.entries_failed, 0, stats.entries_failed))
+            }
+            BackupPhase::Hardlink => {
+                let stats = crate::smb::backup::hardlink::run_smb_hardlink_phase(
+                    &ctrl_dir,
+                    source_dir,
+                    &config.target_prefix,
+                    location,
+                )
+                .await;
+                Ok((0, 0, stats.hardlinks_failed, 0, stats.hardlinks_failed))
+            }
+            BackupPhase::Mtime => {
+                let stats = crate::smb::backup::mtime::run_smb_mtime_phase(
+                    &ctrl_dir,
+                    source_dir,
+                    &config.target_prefix,
+                    location,
+                )
+                .await;
+                Ok((0, 0, 0, stats.dirs_failed, stats.dirs_failed))
+            }
+            BackupPhase::Copy => unreachable!(),
+        }
+    });
+    let _ = std::fs::remove_dir_all(&ctrl_dir);
+    let (files, bytes, files_failed, dirs_failed, failed) = result?;
+    let _ = repo;
+    finish_phase_stats(files, bytes, files_failed, dirs_failed, failed)
+}
+
+fn finish_phase_stats(
+    files: u64,
+    bytes: u64,
+    files_failed: u64,
+    dirs_failed: u64,
+    failed: u64,
+) -> Result<SubtaskStats, SubtaskError> {
+    if failed > 0 {
+        return Err(SubtaskError::PartialFailure {
+            files_failed: failed,
+        });
+    }
+    Ok(TransferStats {
+        files_transferred: files,
+        bytes_transferred: bytes,
+        dirs_created: 0,
+        files_failed,
+        dirs_failed,
+    })
+}
+
+#[allow(dead_code)]
+fn make_single_control_dir(
+    subtask_uuid: &str,
+    control_file: &PathBuf,
+) -> Result<PathBuf, SubtaskError> {
+    let dir = std::env::temp_dir().join(format!("fpt_phase_{subtask_uuid}"));
+    std::fs::create_dir_all(&dir).map_err(|e| SubtaskError::Engine(e.to_string()))?;
+    let file_name = control_file
+        .file_name()
+        .ok_or_else(|| SubtaskError::Engine("control file has no file name".to_string()))?;
+    let dest = dir.join(file_name);
+    std::fs::copy(control_file, &dest).map_err(|e| SubtaskError::Engine(e.to_string()))?;
+    Ok(dir)
+}
 
 /// Execute a single restore subtask using the appropriate [`FileRestore`] impl.
 pub fn run_restore_subtask(
@@ -237,6 +508,9 @@ pub fn run_restore_subtask(
     let SubtaskDirection::Restore {
         restore_target,
         source_base,
+        policy,
+        restore_hardlinks,
+        restore_mtime,
     } = &config.direction
     else {
         return Err(SubtaskError::Engine(
@@ -252,6 +526,11 @@ pub fn run_restore_subtask(
         restore_ctrl_dir.clone(),
         config.control_file.clone(),
     )
+    .policy(*policy)
+    .restore_hardlinks(*restore_hardlinks)
+    .restore_mtime(*restore_mtime)
+    .worker_count(config.worker_count)
+    .sync_writes(config.sync_writes)
     .aggregate_config(config.aggregate_config);
 
     match restore_target {
@@ -280,6 +559,7 @@ pub fn run_restore_subtask(
 // ---------------------------------------------------------------------------
 
 /// Collect backup copy control files from `ctrl_dir`.
+#[allow(dead_code)]
 pub fn find_backup_control_files(ctrl_dir: &PathBuf) -> Vec<PathBuf> {
     discover_control_files(ctrl_dir, "copy")
 }

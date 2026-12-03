@@ -1,7 +1,4 @@
-use crate::backup::{
-    aggregate::AggregateConfig,
-    stats::BackupStats,
-};
+use crate::backup::{aggregate::AggregateConfig, stats::BackupStats};
 use crate::failure::{FailureLogConfig, FailureRecorder, RetryPolicy};
 use crate::frame::control_files::classify_control_file_name;
 use log::info;
@@ -28,6 +25,7 @@ pub use stats::BackupStatsSnapshot;
 // Aggregate backup/restore modules
 pub mod aggregate;
 mod restore_pipeline;
+pub(crate) mod verify;
 
 // Async I/O pipeline (used for remote targets / sources such as NFS and SMB).
 #[cfg(any(feature = "nfs", feature = "smb"))]
@@ -51,9 +49,9 @@ pub(crate) mod aio {
     pub mod transport;
 
     pub(crate) mod phases {
-        use std::path::PathBuf;
         use crate::backup::PhaseFlags;
         use crate::failure::{FailureRecorder, RetryPolicy};
+        use std::path::PathBuf;
 
         pub(crate) fn run_local_target_phases(
             _ctrl_dir: &PathBuf,
@@ -81,6 +79,7 @@ pub struct BackupOption {
 
     worker_count: usize,
     copy_buffer_size: usize,
+    sync_writes: bool,
     retry_policy: RetryPolicy,
     failure_log: Option<FailureLogConfig>,
 
@@ -164,6 +163,7 @@ impl BackupOption {
         Self {
             worker_count: 8,
             copy_buffer_size: 1024 * 1024,
+            sync_writes: false,
             retry_policy: RetryPolicy::default(),
             failure_log: None,
             source,
@@ -235,6 +235,18 @@ impl BackupOption {
         self
     }
 
+    /// Set the number of worker threads used by the copy pipeline.
+    pub fn worker_count(mut self, count: usize) -> Self {
+        self.worker_count = count.max(1);
+        self
+    }
+
+    /// Fsync copied files before reporting success.
+    pub fn sync_writes(mut self, enabled: bool) -> Self {
+        self.sync_writes = enabled;
+        self
+    }
+
     /// Set the retry policy for I/O operations (copy, stat, mkdir).
     pub fn retry_policy(mut self, policy: RetryPolicy) -> Self {
         self.retry_policy = policy;
@@ -301,6 +313,7 @@ impl BackupTask {
     pub fn start(self) -> Result<RunningBackup, BackupError> {
         let worker_count = self.option.worker_count;
         let copy_buffer_size = self.option.copy_buffer_size;
+        let sync_writes = self.option.sync_writes;
         let control_file = self.option.control_file.clone();
         let source_dir_base = self.option.source.base_path();
         let target_dir_base = self.option.target.base_path();
@@ -363,6 +376,7 @@ impl BackupTask {
             ctrl_dir,
             worker_count,
             copy_buffer_size,
+            sync_writes,
             retry_policy,
             failure_recorder,
             self.option.aggregate_config,
@@ -535,6 +549,8 @@ pub struct RestoreOption {
     pub aggregate_config: AggregateConfig,
     /// Number of worker threads
     pub worker_count: usize,
+    /// Fsync restored files before reporting success.
+    pub sync_writes: bool,
     /// Whether to restore hardlinks
     pub restore_hardlinks: bool,
     /// Whether to restore mtime attributes
@@ -562,6 +578,7 @@ impl RestoreOption {
             policy: RestorePolicy::default(),
             aggregate_config: AggregateConfig::default(),
             worker_count: 8,
+            sync_writes: false,
             restore_hardlinks: false,
             restore_mtime: true,
         }
@@ -581,6 +598,12 @@ impl RestoreOption {
     /// Sets the number of worker threads.
     pub fn worker_count(mut self, count: usize) -> Self {
         self.worker_count = count;
+        self
+    }
+
+    /// Fsync restored files before reporting success.
+    pub fn sync_writes(mut self, enabled: bool) -> Self {
+        self.sync_writes = enabled;
         self
     }
 
@@ -674,8 +697,11 @@ impl RestoreTask {
             return Err(RestoreError::InvalidControlFile);
         }
 
-        // Ensure target directory exists
-        std::fs::create_dir_all(&self.option.target_dir_base).map_err(RestoreError::IoError)?;
+        // Only local targets need a local directory; remote targets are created
+        // by their transport.
+        if self.option.target.is_local() {
+            std::fs::create_dir_all(&self.option.target_dir_base).map_err(RestoreError::IoError)?;
+        }
 
         let stats = Arc::new(Mutex::new(RestoreStats::default()));
         let terminate_indicator = Arc::new(AtomicBool::new(false));
@@ -774,9 +800,15 @@ fn run_restore_copy_phase(
                     })?;
                 let root_fh = pool.root_fh();
                 let write_chunk = pool.server_wtmax.max(4096);
+                let dir_cache = crate::nfs::backup::writer::new_dir_handle_cache();
+                let restore_ops = crate::nfs::backup::restore_ops::NfsRestoreOps {
+                    pool: std::sync::Arc::clone(&pool),
+                    root_fh: root_fh.clone(),
+                    dir_cache: dir_cache.clone(),
+                };
                 let target = crate::nfs::backup::transport::NfsTarget {
                     pool,
-                    dir_cache: crate::nfs::backup::writer::new_dir_handle_cache(),
+                    dir_cache,
                     root_fh,
                     write_chunk,
                     buffer_size: crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
@@ -787,9 +819,10 @@ fn run_restore_copy_phase(
                     option.original_source_base.clone(),
                     source,
                     target,
-                    crate::native::backup::restore_ops::LocalRestoreOps,
+                    restore_ops,
                     None,
                     option.policy,
+                    option.sync_writes,
                     stats,
                     "restore-copy-nfs",
                     option.worker_count,
@@ -808,6 +841,10 @@ fn run_restore_copy_phase(
                         .map_err(|e| {
                             RestoreError::IoError(std::io::Error::new(std::io::ErrorKind::Other, e))
                         })?;
+                let restore_ops = crate::smb::backup::restore_ops::SmbRestoreOps {
+                    location: smb_target.clone(),
+                    pool: std::sync::Arc::clone(&pool),
+                };
                 let target = crate::smb::backup::transport::SmbTarget {
                     location: smb_target,
                     pool,
@@ -820,9 +857,10 @@ fn run_restore_copy_phase(
                     option.original_source_base.clone(),
                     source,
                     target,
-                    crate::native::backup::restore_ops::LocalRestoreOps,
+                    restore_ops,
                     None,
                     option.policy,
+                    option.sync_writes,
                     stats,
                     "restore-copy-smb",
                     option.worker_count,
@@ -847,6 +885,7 @@ fn run_restore_copy_phase(
             crate::native::backup::restore_ops::LocalRestoreOps,
             Some(option.target_dir_base.clone()),
             option.policy,
+            option.sync_writes,
             stats,
             "restore-copy-local",
             option.worker_count,

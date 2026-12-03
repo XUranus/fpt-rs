@@ -17,3 +17,8 @@ Cargo.lock
 
 # Dev dataset
 /dataset
+
+# Local tooling / test artifacts
+.codegraph/
+__pycache__/
+*.pyc

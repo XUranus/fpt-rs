@@ -306,6 +306,7 @@ impl SmbScanner {
                             ..Default::default()
                         },
                         path: task.path.clone(),
+        xmeta: None,
                     }
                 }
             }
