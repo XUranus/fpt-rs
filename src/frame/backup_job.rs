@@ -409,6 +409,15 @@ impl BackupRestoreJob for FileBackupJob {
             log::info!("Verification passed: {} file(s) checked", stats.checked);
         }
 
+        #[cfg(any(feature = "nfs", feature = "smb"))]
+        if !cfg.target.is_local()
+            && !std::env::var("FPT_KEEP_TEMP")
+                .map(|v| v == "1")
+                .unwrap_or(false)
+        {
+            let _ = std::fs::remove_dir_all(&repo.copy_root);
+        }
+
         log::info!(
             "Backup job finished  subtasks_ok={}  subtasks_failed={}  \
              total_files={}  total_bytes={}",

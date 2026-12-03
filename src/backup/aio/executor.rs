@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use log::{debug, error};
+use log::{debug, error, warn};
 
 use crate::backup::aio::transport::{SourceReader, TargetWriter};
 use crate::backup::copy_block::CopyBlock;
@@ -19,6 +19,7 @@ pub(crate) async fn execute_async_file_plan<S, T>(
     log_prefix: &'static str,
     retry_policy: RetryPolicy,
     failure_recorder: Option<FailureRecorder>,
+    preserve_special: bool,
 ) where
     S: SourceReader,
     T: TargetWriter,
@@ -40,10 +41,28 @@ pub(crate) async fn execute_async_file_plan<S, T>(
         return;
     }
     if !crate::scanner::metadata::is_regular_mode(meta.common.mode) {
-        debug!(
-            "{log_prefix}: skipping special file {:?} (mode=0o{:o})",
-            src_path, meta.common.mode
-        );
+        if preserve_special {
+            warn!(
+                "{log_prefix}: remote targets cannot recreate special file {:?} (mode=0o{:o})",
+                src_path, meta.common.mode
+            );
+            stats.files_failed.fetch_add(1, Ordering::Relaxed);
+            if let Some(recorder) = &failure_recorder {
+                recorder.record(FailureRecord::from_detail(
+                    "backup",
+                    "special_file",
+                    FailureItemType::Special,
+                    src_path.to_string_lossy(),
+                    "special files are not supported on remote targets".to_string(),
+                    1,
+                ));
+            }
+        } else {
+            debug!(
+                "{log_prefix}: skipping special file {:?} (aggregated copy)",
+                src_path
+            );
+        }
         return;
     }
 

@@ -30,6 +30,7 @@ pub async fn run_copy_pipeline<S, T>(
     max_concurrent_tasks: usize,
     retry_policy: RetryPolicy,
     failure_recorder: Option<FailureRecorder>,
+    preserve_special: bool,
 ) where
     S: SourceReader,
     T: TargetWriter,
@@ -118,6 +119,7 @@ pub async fn run_copy_pipeline<S, T>(
                         log_prefix,
                         retry_policy,
                         failure_recorder2,
+                        preserve_special,
                     )
                     .await;
                 });
@@ -128,11 +130,13 @@ pub async fn run_copy_pipeline<S, T>(
 
     if let Err(e) = producer_handle.await {
         error!("{log_prefix}: entry producer panicked: {e}");
+        stats.files_failed.fetch_add(1, Ordering::Relaxed);
     }
 
     for h in task_handles {
         if let Err(e) = h.await {
             error!("{log_prefix}: task panicked: {e}");
+            stats.files_failed.fetch_add(1, Ordering::Relaxed);
         }
     }
 

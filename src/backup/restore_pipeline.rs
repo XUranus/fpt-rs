@@ -627,10 +627,11 @@ pub async fn run_restore_copy_pipeline<T, R>(
                             }
                         }
                     } else {
-                        warn!(
-                            "{log_prefix}: skipping special file {:?} on remote target",
+                        error!(
+                            "{log_prefix}: remote target cannot recreate special file {:?}",
                             dst_path
                         );
+                        stats.lock().unwrap().files_failed += 1;
                     }
                     continue;
                 }

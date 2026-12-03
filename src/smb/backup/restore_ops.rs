@@ -86,16 +86,30 @@ impl RestoreOps for SmbRestoreOps {
 fn reparse_data(target: &str) -> Vec<u8> {
     // IMPORTANT: this is the symlink-specific payload only. The tag and
     // ReparseDataLength fields are supplied by SetReparsePointRequest.
-    let substitute: Vec<u16> = target.encode_utf16().collect();
-    let print: Vec<u16> = target.encode_utf16().collect();
-    let substitute_bytes: Vec<u8> = substitute.iter().flat_map(|u| u.to_le_bytes()).collect();
-    let print_bytes: Vec<u8> = print.iter().flat_map(|u| u.to_le_bytes()).collect();
-
-    let flags = if is_absolute_symlink_target(target) {
-        0
+    let absolute = is_absolute_symlink_target(target);
+    let windows_absolute = is_windows_absolute_target(target);
+    let (substitute_target, print_target) = if windows_absolute {
+        let normalized = target.replace('/', "\\");
+        let substitute = if normalized.starts_with("\\\\") {
+            normalized.clone()
+        } else {
+            format!("\\??\\{normalized}")
+        };
+        (substitute, normalized)
     } else {
-        SYMLINK_FLAG_RELATIVE
+        (target.to_string(), target.to_string())
     };
+
+    let substitute_bytes: Vec<u8> = substitute_target
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let print_bytes: Vec<u8> = print_target
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+
+    let flags = if absolute { 0 } else { SYMLINK_FLAG_RELATIVE };
 
     let mut data = Vec::with_capacity(12 + substitute_bytes.len() + print_bytes.len());
     data.extend_from_slice(&0u16.to_le_bytes()); // SubstituteNameOffset
@@ -112,6 +126,14 @@ fn is_absolute_symlink_target(target: &str) -> bool {
     target.starts_with('/')
         || target.starts_with('\\')
         || target.as_bytes().get(1) == Some(&b':')
+}
+
+fn is_windows_absolute_target(target: &str) -> bool {
+    let bytes = target.as_bytes();
+    (bytes.len() >= 3
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/'))
+        || target.starts_with("\\\\")
 }
 
 #[cfg(test)]
@@ -131,5 +153,30 @@ mod tests {
         assert_eq!(print_off, sub_len);
         assert_eq!(data.len(), 12 + sub_len + print_len);
         assert_eq!(flags, SYMLINK_FLAG_RELATIVE);
+    }
+
+    #[test]
+    fn absolute_windows_target_uses_nt_prefix() {
+        let data = reparse_data("C:\\data\\link");
+        let sub_off = u16::from_le_bytes([data[0], data[1]]) as usize;
+        let sub_len = u16::from_le_bytes([data[2], data[3]]) as usize;
+        let print_off = u16::from_le_bytes([data[4], data[5]]) as usize;
+        let print_len = u16::from_le_bytes([data[6], data[7]]) as usize;
+        let flags = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+        let sub = String::from_utf16_lossy(
+            &data[12 + sub_off..12 + sub_off + sub_len]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect::<Vec<_>>(),
+        );
+        let print = String::from_utf16_lossy(
+            &data[12 + print_off..12 + print_off + print_len]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(flags, 0);
+        assert_eq!(sub, "\\??\\C:\\data\\link");
+        assert_eq!(print, "C:\\data\\link");
     }
 }

@@ -581,3 +581,10 @@ recovering a backup interrupted during the copy/post-copy phases.
 ```bash
 fptcli backup -d /opt/data -t /backup --resume /backup/COPY_COMMON_FULL_<uuid>
 ```
+
+## Remote Target Limitations
+
+- **Special files**: NFSv3/SMB cannot recreate FIFO/socket/device nodes. A common-format backup/restore that encounters one records it in the failure log and fails the subtask instead of silently dropping it. Aggregated copies skip special files by design.
+- **SMB symlinks**: restored through `IO_REPARSE_TAG_SYMLINK`; Windows absolute targets get the `\??\` substitute-name prefix automatically. Windows server behavior should be validated per environment.
+- **ACL/xattr**: filesystems that do not support ACLs/xattrs are treated as a capability downgrade (debug log), not an error.
+- Remote-target backup staging under the local temp directory is removed after a successful post-job; set `FPT_KEEP_TEMP=1` to retain it for debugging.

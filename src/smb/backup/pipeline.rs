@@ -65,6 +65,7 @@ pub async fn run_local_to_smb_copy_pipeline(
         max_concurrent_tasks,
         retry_policy,
         failure_recorder,
+        !aggregate_config.enabled,
     )
     .await;
 }
@@ -275,6 +276,7 @@ async fn run_smb_to_smb_streaming_pipeline(
     let producer_wait_started = Instant::now();
     if let Err(e) = producer_handle.await {
         error!("SMB->SMB: entry producer panicked: {e}");
+        stats.files_failed.fetch_add(1, Ordering::Relaxed);
     }
     let producer_wait_elapsed = producer_wait_started.elapsed();
 
@@ -302,6 +304,7 @@ async fn run_smb_to_smb_streaming_pipeline(
     for h in task_handles {
         if let Err(e) = h.await {
             error!("SMB->SMB: mkdir task panicked: {e}");
+            stats.files_failed.fetch_add(1, Ordering::Relaxed);
         }
     }
     let mkdir_elapsed = mkdir_started.elapsed();
@@ -361,6 +364,7 @@ async fn run_smb_to_smb_streaming_pipeline(
     for h in task_handles {
         if let Err(e) = h.await {
             error!("SMB->SMB: copy task panicked: {e}");
+            stats.files_failed.fetch_add(1, Ordering::Relaxed);
         }
     }
     let copy_elapsed = copy_started.elapsed();
@@ -496,11 +500,13 @@ pub(crate) async fn run_smb_source_copy_pipeline<T>(
 
     if let Err(e) = producer_handle.await {
         error!("{log_prefix}: entry producer panicked: {e}");
+        stats.files_failed.fetch_add(1, Ordering::Relaxed);
     }
 
     for h in task_handles {
         if let Err(e) = h.await {
             error!("{log_prefix}: task panicked: {e}");
+            stats.files_failed.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -688,11 +694,13 @@ async fn run_smb_to_smb_aggregate_pipeline(
 
     if let Err(e) = producer_handle.await {
         error!("{log_prefix}: entry producer panicked: {e}");
+        stats.files_failed.fetch_add(1, Ordering::Relaxed);
     }
 
     for h in task_handles {
         if let Err(e) = h.await {
             error!("{log_prefix}: task panicked: {e}");
+            stats.files_failed.fetch_add(1, Ordering::Relaxed);
         }
     }
 

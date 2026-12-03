@@ -56,6 +56,7 @@ pub async fn run_local_to_nfs(
         NFS_MAX_CONCURRENT_TASKS,
         retry_policy,
         failure_recorder,
+        !aggregate_config.enabled,
     )
     .await;
 }
@@ -98,6 +99,7 @@ pub async fn run_nfs_to_local(
         NFS_MAX_CONCURRENT_TASKS,
         retry_policy,
         failure_recorder,
+        !aggregate_config.enabled,
     )
     .await;
 }
@@ -146,6 +148,7 @@ pub async fn run_nfs_to_nfs(
         NFS_MAX_CONCURRENT_TASKS,
         retry_policy,
         failure_recorder,
+        !aggregate_config.enabled,
     )
     .await;
 }
@@ -206,6 +209,7 @@ pub async fn run_nfs_to_smb(
         max_concurrent_tasks,
         retry_policy,
         failure_recorder,
+        !aggregate_config.enabled,
     )
     .await;
 }

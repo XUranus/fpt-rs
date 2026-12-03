@@ -1090,3 +1090,54 @@
 - remote source 的 backup verify；
 - 聚合/链 on-demand staging 的端到端自动化测试（当前为手工验证）；
 - 文档架构页对 on-demand staging / FORMAT_VERSION=2 的同步。
+
+---
+
+## 33. 第二十三轮执行进度：远端特殊文件、SMB 兼容、错误返回、staging 清理、ACL 降级
+
+### 33.1 远端特殊文件（3）
+- 远端普通副本备份遇到 FIFO/socket/device：
+  - `execute_async_file_plan` 不再静默跳过；
+  - 记录 failure log（`special_file`）并计入 `files_failed`，使备份明确失败。
+- 聚合副本仍跳过特殊文件（按设计不创建）。
+- 远端恢复目标（NFS/SMB）遇到特殊文件：
+  - 无法 mknod 时记录 error 并计入 `files_failed`，subtask 明确失败；
+  - 本地目标仍用 mknod 重建。
+- 实测：NFS 普通备份含 FIFO → 失败并生成 `*_FAILURE.json`；SMB 聚合备份 → 跳过并成功。
+
+### 33.2 SMB symlink/Windows 兼容（4）
+- `reparse_data` 区分绝对/相对目标：
+  - Windows 绝对路径（`C:\...`）SubstituteName 自动加 `\??\` 前缀并统一反斜杠；
+  - PrintName 保持原始路径；
+  - UNC/相对路径保持原有语义。
+- 新增绝对 Windows 路径编码单测。
+- Linux SMB server 已验证 reparse 创建；Windows 服务端仍需实机验证。
+
+### 33.3 AIO pipeline 错误返回（7）
+- 通用 `run_copy_pipeline` 与 SMB 专用 pipeline：
+  - producer panic、mkdir/copy task panic 均计入 `files_failed`；
+  - 不再只记录日志。
+- 结合控制文件/元数据预检，subtask 会明确失败。
+
+### 33.4 备份远端 staging 清理（8）
+- 远端 target 备份成功后自动删除本地 `COPY_*` staging（M/C/D 本地临时目录）；
+- `FPT_KEEP_TEMP=1` 可保留用于调试；
+- 失败时保留 staging 便于排查。
+
+### 33.5 ACL/xattr 错误降级（9）
+- `restore_common_metadata` 对 symlink 跳过 xattr/ACL；
+- xattr/ACL 设置失败按错误类型降级：
+  - “not supported/operation not permitted” → debug；
+  - 其它 → warn。
+- CIFS 挂载恢复时不再刷大量 ERROR 日志。
+
+### 33.6 验证
+- `cargo check` / `cargo +1.89.0 check --all-features`：通过
+- `cargo +1.89.0 build --release --features nfs,smb`：通过
+- `pytest tests/smoke/`（真实 NFS/SMB）：34 passed, 4 skipped
+- 手工验证：
+  - 远端普通备份含 FIFO → 明确失败 + failure log；
+  - 聚合远端备份含 FIFO → 跳过成功；
+  - 远端恢复目标特殊文件 → 明确失败、无挂起；
+  - CIFS 本地恢复 ACL 不支持 → 不再输出 ERROR；
+  - 远端备份成功后本地 staging 已清理。

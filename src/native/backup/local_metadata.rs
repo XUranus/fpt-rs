@@ -5,9 +5,21 @@ use log::error;
 
 use crate::scanner::metadata::{FileMeta, MetaCommon};
 
+fn log_fs_capability_error(kind: &str, name: &str, path: &Path, e: &dyn std::fmt::Display) {
+    let msg = e.to_string();
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("not supported") || lower.contains("operation not permitted") {
+        log::debug!("Skipping {kind} {name} on {:?}: {msg}", path);
+    } else {
+        log::warn!("Failed to set {kind} {name} on {:?}: {msg}", path);
+    }
+}
+
 pub(crate) fn restore_common_metadata(path: &Path, meta: &MetaCommon) {
-    restore_xattrs(path, &meta.xattributes);
-    restore_acl(path, &meta.posix_access_acl, &meta.posix_default_acl);
+    if meta.symlink_target_path.is_none() {
+        restore_xattrs(path, &meta.xattributes);
+        restore_acl(path, &meta.posix_access_acl, &meta.posix_default_acl);
+    }
     #[cfg(unix)]
     restore_unix_metadata(path, meta);
     #[cfg(windows)]
@@ -135,7 +147,7 @@ fn restore_xattrs(path: &Path, xattrs: &Option<String>) {
             if let Some((name, b64_value)) = line.split_once('=') {
                 if let Ok(value) = base64::engine::general_purpose::STANDARD.decode(b64_value) {
                     if let Err(e) = xattr::set(path, name, &value) {
-                        error!("Failed to set xattr {} on {:?}: {}", name, path, e);
+                        log_fs_capability_error("xattr", name, path, &e);
                     }
                 }
             }
@@ -170,7 +182,7 @@ fn restore_acl(path: &Path, access_acl: &Option<String>, default_acl: &Option<St
 
     if !acl_entries.is_empty() {
         if let Err(e) = setfacl(&[path], &acl_entries, None) {
-            error!("Failed to set ACL on {:?}: {}", path, e);
+            log_fs_capability_error("acl", "", path, &e);
         }
     }
 }
