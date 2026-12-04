@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use crate::fsm::backend::{StorageBackend, Usage};
 use crate::fsm::model::{
-    now_unix, FsmError, GcFailure, GcReport, LeaseState, Operation, PrepareRequest, ResourceLease,
-    RestoreReference,
+    now_unix, CapacityPolicy, FsmError, GcFailure, GcReport, LeaseState, Operation, PrepareRequest,
+    ResourceLease, RestoreReference,
 };
 use crate::fsm::store::{JsonLeaseStore, LeaseRecord, LeaseStore, MemoryLeaseStore};
 
@@ -31,6 +31,7 @@ pub struct FsManager<B: StorageBackend> {
     store: Arc<dyn LeaseStore>,
     inner: Arc<Mutex<Inner>>,
     default_ttl_secs: u64,
+    capacity: CapacityPolicy,
 }
 
 impl<B: StorageBackend> Clone for FsManager<B> {
@@ -40,6 +41,7 @@ impl<B: StorageBackend> Clone for FsManager<B> {
             store: Arc::clone(&self.store),
             inner: Arc::clone(&self.inner),
             default_ttl_secs: self.default_ttl_secs,
+            capacity: self.capacity,
         }
     }
 }
@@ -52,6 +54,7 @@ impl<B: StorageBackend> FsManager<B> {
             store: Arc::new(MemoryLeaseStore::default()),
             inner: Arc::new(Mutex::new(Inner::default())),
             default_ttl_secs: DEFAULT_LEASE_TTL_SECS,
+            capacity: CapacityPolicy::default(),
         }
     }
 
@@ -76,6 +79,7 @@ impl<B: StorageBackend> FsManager<B> {
             store,
             inner: Arc::new(Mutex::new(Inner::default())),
             default_ttl_secs: DEFAULT_LEASE_TTL_SECS,
+            capacity: CapacityPolicy::default(),
         };
         manager.reconcile_loaded(records)?;
         manager.reconcile_runtime()?;
@@ -87,20 +91,17 @@ impl<B: StorageBackend> FsManager<B> {
         self
     }
 
+    pub fn with_capacity_policy(mut self, policy: CapacityPolicy) -> Self {
+        self.capacity = policy;
+        self
+    }
+
     /// Prepare a lease for a job. Repeated calls for the same active job return
     /// the existing lease and do not allocate another copy.
     pub fn prepare(&self, request: PrepareRequest) -> Result<ResourceLease, FsmError> {
         validate_id("job_id", &request.job_id)?;
         validate_id("protection_id", &request.protection_id)?;
-        if let Some(requested) = request.capacity_hint {
-            let usage = self.backend.usage(None)?;
-            if requested > usage.available_bytes {
-                return Err(FsmError::InsufficientCapacity {
-                    requested,
-                    available: usage.available_bytes,
-                });
-            }
-        }
+        self.ensure_capacity(&request)?;
 
         let mut inner = self.lock();
         if let Some(lease_id) = inner.jobs.get(&request.job_id) {
@@ -159,6 +160,102 @@ impl<B: StorageBackend> FsManager<B> {
         inner.jobs.insert(request.job_id, lease_id.clone());
         inner.leases.insert(lease_id, record);
         Ok(lease)
+    }
+
+    fn ensure_capacity(&self, request: &PrepareRequest) -> Result<(), FsmError> {
+        let reserved = {
+            let inner = self.lock();
+            inner
+                .leases
+                .values()
+                .filter(|record| {
+                    record.lease.repo_id == request.protection_id
+                        && record.lease.state.is_active()
+                })
+                .map(|record| record.lease.limits.capacity_bytes.unwrap_or(0))
+                .sum::<u64>()
+        };
+        let active = {
+            let inner = self.lock();
+            inner.leases.values().any(|record| {
+                record.lease.repo_id == request.protection_id
+                    && record.lease.state.is_active()
+            })
+        };
+
+        let mut usage = self.backend.repo_usage(&request.protection_id)?;
+        let requested = request.capacity_hint.unwrap_or(0);
+        let max_size = self
+            .capacity
+            .max_repo_bytes
+            .or(self.capacity.quota_bytes);
+        if let Some(usage_value) = usage {
+            if self.capacity.min_free_percent > 0
+                && !active
+                && self.capacity.grow_step_bytes > 0
+            {
+                let mut current = usage_value;
+                for _ in 0..16 {
+                    let used_percent = if current.total_bytes == 0 {
+                        0
+                    } else {
+                        (current.used_bytes.saturating_mul(100) / current.total_bytes) as u8
+                    };
+                    if used_percent < self.capacity.min_free_percent {
+                        break;
+                    }
+                    let mut step = self.capacity.grow_step_bytes;
+                    if let Some(max) = max_size {
+                        if current.total_bytes >= max {
+                            break;
+                        }
+                        step = step.min(max - current.total_bytes);
+                    }
+                    if step == 0 {
+                        break;
+                    }
+                    match self.backend.grow_repo(&request.protection_id, step) {
+                        Ok(()) => {
+                            current = self
+                                .backend
+                                .repo_usage(&request.protection_id)?
+                                .unwrap_or(current);
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "auto-grow for repo {} failed: {err}",
+                                request.protection_id
+                            );
+                            break;
+                        }
+                    }
+                }
+                usage = Some(current);
+            }
+        }
+
+        if let Some(quota) = self.capacity.quota_bytes {
+            let used = usage.map(|u| u.used_bytes).unwrap_or(0);
+            if used.saturating_add(reserved).saturating_add(requested) > quota {
+                return Err(FsmError::InsufficientCapacity {
+                    requested: used
+                        .saturating_add(reserved)
+                        .saturating_add(requested),
+                    available: quota,
+                });
+            }
+        }
+
+        if let Some(requested) = request.capacity_hint {
+            let available = self.backend.usage(None)?.available_bytes;
+            if requested > available {
+                return Err(FsmError::InsufficientCapacity {
+                    requested,
+                    available,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Prepare a read-only lease for an existing retained copy.
@@ -889,6 +986,24 @@ mod tests {
         let mut req = request("job-1");
         req.capacity_hint = Some(u64::MAX);
         let err = fsm.prepare(req).unwrap_err();
+        assert!(matches!(err, FsmError::InsufficientCapacity { .. }));
+    }
+
+    #[test]
+    fn repository_quota_is_enforced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = DirBackend::new(tmp.path().join("repos")).unwrap();
+        let fsm = FsManager::new(backend).with_capacity_policy(CapacityPolicy {
+            quota_bytes: Some(100),
+            ..CapacityPolicy::default()
+        });
+        let mut req = request("job-1");
+        req.capacity_hint = Some(64);
+        fsm.prepare(req.clone()).unwrap();
+        // The first lease is still active and reserves 64 bytes.
+        let mut second = req;
+        second.job_id = "job-2".into();
+        let err = fsm.prepare(second).unwrap_err();
         assert!(matches!(err, FsmError::InsufficientCapacity { .. }));
     }
 

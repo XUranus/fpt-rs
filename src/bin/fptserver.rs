@@ -14,9 +14,9 @@ use fpt::agent::{
     TaskStats, TaskStatusSnapshot,
 };
 use fpt::fsm::{
-    AccessMode, DataAccess, FsHandle, ManagedBackend, NfsExportBackend, NfsExportConfig,
-    Operation, PrepareRequest, Qcow2Access, Qcow2Backend, Qcow2Config, ResourceLease,
-    RestoreReference, SmbShareBackend, SmbShareConfig,
+    AccessMode, CapacityPolicy, DataAccess, FsHandle, ManagedBackend, NfsExportBackend,
+    NfsExportConfig, Operation, PrepareRequest, Qcow2Access, Qcow2Backend, Qcow2Config,
+    ResourceLease, RestoreReference, SmbShareBackend, SmbShareConfig,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -258,9 +258,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .fsm_state_dir
                     .clone()
                     .unwrap_or_else(|| root.join(".fsm"));
-                Some(FsHandle::Local(fpt::fsm::FsManager::persistent(
-                    backend, state_dir,
-                )?))
+                let gib = 1024_u64 * 1024 * 1024;
+                let policy = CapacityPolicy {
+                    quota_bytes: (cli.fsm_quota_gb > 0)
+                        .then(|| cli.fsm_quota_gb.saturating_mul(gib)),
+                    min_free_percent: cli.fsm_auto_grow_threshold_percent,
+                    grow_step_bytes: cli.fsm_auto_grow_step_gb.max(1).saturating_mul(gib),
+                    max_repo_bytes: (cli.fsm_auto_grow_max_gb > 0)
+                        .then(|| cli.fsm_auto_grow_max_gb.saturating_mul(gib)),
+                };
+                Some(FsHandle::Local(
+                    fpt::fsm::FsManager::persistent(backend, state_dir)?
+                        .with_capacity_policy(policy),
+                ))
             }
             None => None,
         }

@@ -34,7 +34,11 @@ CLI flags; underscores and dashes are equivalent.
   "tls_key": "/etc/fpt/fsm.key",
   "tls_client_ca": "/etc/fpt/ca.crt",
   "audit_log": "/var/log/fpt/fsm-audit.jsonl",
-  "gc_interval_secs": 3600
+  "gc_interval_secs": 3600,
+  "quota_gb": 500,
+  "auto_grow_threshold_percent": 85,
+  "auto_grow_step_gb": 50,
+  "auto_grow_max_gb": 1000
 }
 ```
 

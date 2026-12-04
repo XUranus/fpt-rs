@@ -202,6 +202,11 @@ docker run --rm --privileged -v /lib/modules:/lib/modules:ro \
   Active leases are rejected.
 - `prepare` checks `capacity_hint` against backend available bytes and returns
   `InsufficientCapacity` before allocating.
+- Admission quota (`quota_bytes`) reserves active job capacity per repository.
+- Auto-growth (`min_free_percent`, `grow_step_bytes`, `max_repo_bytes`) grows
+  image-backed repositories before a new job when usage reaches the threshold.
+  For qcow2, `quota_bytes` is also used as the hard maximum volume size.
+  Directory/NFS/SMB backends support admission quota but not auto-growth.
 - `grow_repo(repo_id, additional_bytes)` grows an image-backed repo:
   unmount → `qemu-img resize +N` → remount → `xfs_growfs`/`resize2fs`.
   Directory backends return `Unsupported`.

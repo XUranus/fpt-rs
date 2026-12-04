@@ -93,6 +93,15 @@ impl StorageBackend for ManagedBackend {
         }
     }
 
+    fn repo_usage(&self, repo_id: &str) -> Result<Option<Usage>, FsmError> {
+        match self {
+            Self::Dir(backend) => backend.repo_usage(repo_id),
+            Self::Nfs(backend) => backend.repo_usage(repo_id),
+            Self::Smb(backend) => backend.repo_usage(repo_id),
+            Self::Qcow2(backend) => backend.repo_usage(repo_id),
+        }
+    }
+
     fn grow_repo(&self, repo_id: &str, additional_bytes: u64) -> Result<(), FsmError> {
         match self {
             Self::Dir(backend) => backend.grow_repo(repo_id, additional_bytes),

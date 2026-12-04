@@ -77,6 +77,11 @@ pub trait StorageBackend: Send + Sync {
         Ok(())
     }
 
+    /// Report filesystem usage for a repository, when the backend can expose it.
+    fn repo_usage(&self, _repo_id: &str) -> Result<Option<Usage>, FsmError> {
+        Ok(None)
+    }
+
     /// Grow a repository by `additional_bytes`. Only image backends support
     /// this; directory backends return `Unsupported`.
     fn grow_repo(&self, repo_id: &str, additional_bytes: u64) -> Result<(), FsmError> {

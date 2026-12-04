@@ -41,6 +41,22 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) agent_bin: Option<PathBuf>,
 
+    /// Admission quota per repository in GiB (0 = unlimited).
+    #[arg(long, default_value_t = 0)]
+    pub(crate) fsm_quota_gb: u64,
+
+    /// Auto-grow when used percentage reaches this value (0 = disabled).
+    #[arg(long, default_value_t = 0)]
+    pub(crate) fsm_auto_grow_threshold_percent: u8,
+
+    /// Auto-grow step in GiB.
+    #[arg(long, default_value_t = 1)]
+    pub(crate) fsm_auto_grow_step_gb: u64,
+
+    /// Auto-grow maximum in GiB (0 = use quota).
+    #[arg(long, default_value_t = 0)]
+    pub(crate) fsm_auto_grow_max_gb: u64,
+
     /// Use a standalone FSM service (e.g. http://127.0.0.1:3910).
     #[arg(long)]
     pub(crate) fsm_url: Option<String>,

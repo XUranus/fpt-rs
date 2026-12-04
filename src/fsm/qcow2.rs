@@ -374,6 +374,11 @@ impl StorageBackend for Qcow2Backend {
         }
     }
 
+    fn repo_usage(&self, repo_id: &str) -> Result<Option<Usage>, FsmError> {
+        let volume = self.volume_for(repo_id)?;
+        Ok(Some(volume.inner.usage(None)?))
+    }
+
     fn grow_repo(&self, repo_id: &str, additional_bytes: u64) -> Result<(), FsmError> {
         validate_component("repo_id", repo_id)?;
         if additional_bytes == 0 {

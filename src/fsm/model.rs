@@ -145,6 +145,30 @@ impl fmt::Display for LeaseState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct CapacityPolicy {
+    /// Admission quota per repository. For qcow2 this is also the maximum
+    /// virtual volume size used by auto-growth.
+    pub quota_bytes: Option<u64>,
+    /// Grow when filesystem used percentage reaches this value (0 disables).
+    pub min_free_percent: u8,
+    /// Growth step in bytes.
+    pub grow_step_bytes: u64,
+    /// Optional cap for automatic growth.
+    pub max_repo_bytes: Option<u64>,
+}
+
+impl Default for CapacityPolicy {
+    fn default() -> Self {
+        Self {
+            quota_bytes: None,
+            min_free_percent: 0,
+            grow_step_bytes: 1024 * 1024 * 1024,
+            max_repo_bytes: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceLimits {
     pub capacity_bytes: Option<u64>,

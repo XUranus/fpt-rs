@@ -37,6 +37,10 @@ description: fptserver RPC 和 REST API 服务器的完整参考
 | `--tls-client-ca <FILE>` | — | ProtectServer 客户端证书 CA |
 | `--fsm-root <DIR>` | 关闭 | 启用本地 FSM 仓库根目录 |
 | `--fsm-state-dir <DIR>` | `<root>/.fsm` | FSM 租约持久化目录 |
+| `--fsm-quota-gb <N>` | `0` | 每仓库准入配额（0 不限） |
+| `--fsm-auto-grow-threshold-percent <N>` | `0` | 自动扩容阈值（0 关闭） |
+| `--fsm-auto-grow-step-gb <N>` | `1` | 自动扩容步长 |
+| `--fsm-auto-grow-max-gb <N>` | `0` | 自动扩容上限（0 使用配额） |
 | `--gc-interval-secs <N>` | `3600` | 定期过期扫描（`0` 关闭） |
 | `--fsm-backend <KIND>` | `dir` | `dir`、`nfs` 或 `smb` |
 | `--fsm-nfs-host <HOST>` | — | NFS 对外主机名（nfs 后端必填） |

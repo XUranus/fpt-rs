@@ -1,8 +1,8 @@
 use axum::{middleware, routing::get, Json, Router};
 use clap::{Parser, ValueEnum};
 use fpt::fsm::{
-    DirBackend, FsManager, ManagedBackend, NfsExportBackend, NfsExportConfig, Qcow2Access,
-    Qcow2Backend, Qcow2Config, SmbShareBackend, SmbShareConfig,
+    CapacityPolicy, DirBackend, FsManager, ManagedBackend, NfsExportBackend, NfsExportConfig,
+    Qcow2Access, Qcow2Backend, Qcow2Config, SmbShareBackend, SmbShareConfig,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -70,6 +70,18 @@ struct Cli {
     image_no_manage: bool,
     #[arg(long, value_enum, default_value_t = ImageAccessArg::Local)]
     image_access: ImageAccessArg,
+    /// Admission quota per repository in GiB (0 = unlimited).
+    #[arg(long, default_value_t = 0)]
+    quota_gb: u64,
+    /// Auto-grow when used percentage reaches this value (0 = disabled).
+    #[arg(long, default_value_t = 0)]
+    auto_grow_threshold_percent: u8,
+    /// Auto-grow step in GiB.
+    #[arg(long, default_value_t = 1)]
+    auto_grow_step_gb: u64,
+    /// Auto-grow maximum in GiB (0 = use quota).
+    #[arg(long, default_value_t = 0)]
+    auto_grow_max_gb: u64,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -96,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .state_dir
         .clone()
         .unwrap_or_else(|| cli.root.join(".fsm"));
-    let fsm = FsManager::persistent(backend, state_dir)?;
+    let fsm = FsManager::persistent(backend, state_dir)?.with_capacity_policy(capacity_policy(&cli));
 
     if cli.gc_interval_secs > 0 {
         let fsm = fsm.clone();
@@ -180,6 +192,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
+}
+
+fn capacity_policy(cli: &Cli) -> CapacityPolicy {
+    let gib = 1024_u64 * 1024 * 1024;
+    CapacityPolicy {
+        quota_bytes: (cli.quota_gb > 0).then(|| cli.quota_gb.saturating_mul(gib)),
+        min_free_percent: cli.auto_grow_threshold_percent,
+        grow_step_bytes: cli.auto_grow_step_gb.max(1).saturating_mul(gib),
+        max_repo_bytes: (cli.auto_grow_max_gb > 0)
+            .then(|| cli.auto_grow_max_gb.saturating_mul(gib)),
+    }
 }
 
 fn build_backend(cli: &Cli) -> Result<ManagedBackend, Box<dyn std::error::Error>> {

@@ -29,6 +29,6 @@ pub use qcow2::{Qcow2Access, Qcow2Backend, Qcow2Config};
 pub use smb::{SmbShareBackend, SmbShareConfig, SmbShareSet};
 pub use store::{JsonLeaseStore, LeaseRecord, LeaseStore, MemoryLeaseStore};
 pub use model::{
-    AccessMode, DataAccess, FsmError, GcFailure, GcReport, LeaseState, Operation, PrepareRequest,
+    AccessMode, CapacityPolicy, DataAccess, FsmError, GcFailure, GcReport, LeaseState, Operation, PrepareRequest,
     ResourceLease, ResourceLimits, RestoreReference,
 };

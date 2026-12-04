@@ -95,6 +95,10 @@ pub(crate) struct Cli {
 When TLS is enabled, `SIGHUP` reloads the certificate, key, and client CA.
 | `--fsm-root <DIR>`         | disabled         | Enable embedded FSM repositories under this root |
 | `--fsm-state-dir <DIR>`    | `<root>/.fsm`    | Durable lease state directory |
+| `--fsm-quota-gb <N>`       | `0`              | Admission quota per repository (0 unlimited) |
+| `--fsm-auto-grow-threshold-percent <N>` | `0` | Auto-grow threshold (0 disabled) |
+| `--fsm-auto-grow-step-gb <N>` | `1`          | Auto-grow step |
+| `--fsm-auto-grow-max-gb <N>` | `0`            | Auto-grow cap (0 = quota) |
 | `--gc-interval-secs <N>`   | `3600`           | Periodic expiration scan (`0` disables) |
 | `--fsm-backend <KIND>`     | `dir`            | `dir`, `nfs`, or `smb` |
 | `--fsm-nfs-host <HOST>`    | —                | Advertised NFS host (required for `nfs`) |
