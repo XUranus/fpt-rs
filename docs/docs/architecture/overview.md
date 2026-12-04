@@ -21,7 +21,7 @@ graph TD
         FPTSERVER["fptserver (1359 lines)<br/>Server daemon"]
     end
 
-    subgraph Frame["Layer 4 -- Frame (src/job/)"]
+    subgraph Frame["Layer 4 -- Frame (crates/fpt-transfer/src/job/)"]
         BACKUPJOB["FileBackupJob<br/>4-phase orchestrator"]
         RESTOREJOB["FileRestoreJob<br/>Restore orchestrator"]
         SCANJOB["ScanJob<br/>Transport dispatch"]
@@ -33,7 +33,7 @@ graph TD
         TRAITS["BackupRestoreJob trait<br/>Uniform lifecycle"]
     end
 
-    subgraph Backup["Layer 3 -- Backup Engine (src/backup/)"]
+    subgraph Backup["Layer 3 -- Backup Engine (crates/fpt-transfer/src/backup/)"]
         ORCHESTRATOR["spawn_backup()<br/>Generic orchestrator"]
         PIPELINE["run_restore_copy_pipeline()<br/>Generic restore"]
         COPYPLAN["produce_copy_plan()<br/>Entry iterator"]
@@ -45,7 +45,7 @@ graph TD
         STATS["BackupStats / RestoreStats<br/>Metrics"]
     end
 
-    subgraph Scanner["Layer 2 -- Scanner Engine (src/scanner/)"]
+    subgraph Scanner["Layer 2 -- Scanner Engine (crates/fpt-scanner/src/scanner/)"]
         SC_ENGINE["scanner::engine<br/>Shared scaffolding"]
         SC_AIO["AsyncDirScanner trait<br/>AIO for NFS/SMB"]
         SC_BIO["engine::bio<br/>Local blocking scan"]
@@ -85,7 +85,7 @@ Each transport module is self-contained and symmetric in structure, providing a 
 
 ### Layer 2 -- Scanner Engine
 
-The scanner engine (`src/scanner/`) traverses a source filesystem and produces:
+The scanner engine (`crates/fpt-scanner/src/scanner/`) traverses a source filesystem and produces:
 
 - **Metadata files** (`M_REPO/meta/`): Binary-encoded `FileMeta` and `DirMeta` records describing every file and directory.
 - **Control files** (`C_REPO/ctrl/`): Binary-encoded instruction files listing what needs to be copied, hardlinked, deleted, or time-corrected.
@@ -97,7 +97,7 @@ The scanner has two execution modes:
 
 Both modes produce the same `DirBatchScanResult` data structure, which flows through a `BlockingQueue` to metadata writer threads.
 
-The core scan output unit is defined in `src/scanner/models.rs:30`:
+The core scan output unit is defined in `crates/fpt-scanner/src/scanner/models.rs:30`:
 
 ```rust
 #[derive(Deserialize, Serialize, Debug, Clone, Default)]
@@ -109,7 +109,7 @@ pub struct DirBatchScanResult {
 }
 ```
 
-The `ScanStatistics` struct (defined at `src/scanner/models.rs:66`) tracks real-time metrics with atomic counters for safe concurrent updates from multiple worker threads:
+The `ScanStatistics` struct (defined at `crates/fpt-scanner/src/scanner/models.rs:66`) tracks real-time metrics with atomic counters for safe concurrent updates from multiple worker threads:
 
 ```rust
 pub struct ScanStatistics {
@@ -123,7 +123,7 @@ pub struct ScanStatistics {
 
 ### Layer 3 -- Backup Engine
 
-The backup engine (`src/backup/`) reads control files and metadata, then orchestrates the actual data copy:
+The backup engine (`crates/fpt-transfer/src/backup/`) reads control files and metadata, then orchestrates the actual data copy:
 
 - **Copy Plan**: Reads a control file and produces `CopyPlanEntry` items (directories or files).
 - **AIO Pipeline**: For remote targets, uses `SourceReader` + `TargetWriter` traits to transfer data as `CopyBlock` units.
@@ -131,7 +131,7 @@ The backup engine (`src/backup/`) reads control files and metadata, then orchest
 - **Post-Copy Phases**: After copying file data, runs hardlink, delete, and mtime phases.
 - **Restore Pipeline**: Reads data from a backup copy and writes it to a restore target.
 
-The `FileControlBlock` (FCB) is the central state machine for each file operation, defined at `src/backup/fcb.rs:53`:
+The `FileControlBlock` (FCB) is the central state machine for each file operation, defined at `crates/fpt-transfer/src/backup/fcb.rs:53`:
 
 ```rust
 pub struct FileControlBlock {
@@ -147,14 +147,14 @@ pub struct FileControlBlock {
 }
 ```
 
-The FCB tracks two state machines (`src/backup/fcb.rs:28-44`):
+The FCB tracks two state machines (`crates/fpt-transfer/src/backup/fcb.rs:28-44`):
 
 ```rust
 pub enum SourceHandleState { Inited, Read, PartialRead }
 pub enum TargetHandleState { Inited, PartialWritten, Written }
 ```
 
-Data flows through the pipeline as `CopyBlock` units (`src/backup/copy_block.rs:14`):
+Data flows through the pipeline as `CopyBlock` units (`crates/fpt-transfer/src/backup/copy_block.rs:14`):
 
 ```rust
 pub struct CopyBlock {
@@ -171,7 +171,7 @@ pub struct CopyBlock {
 
 ### Layer 4 -- Frame (Orchestration)
 
-The frame layer (`src/job/`) is the top-level orchestrator. It manages the **full lifecycle** of backup and restore jobs through the `BackupRestoreJob` trait (`src/job/traits.rs:196`):
+The frame layer (`crates/fpt-transfer/src/job/`) is the top-level orchestrator. It manages the **full lifecycle** of backup and restore jobs through the `BackupRestoreJob` trait (`crates/fpt-transfer/src/job/traits.rs:196`):
 
 ```rust
 pub trait BackupRestoreJob {
@@ -180,7 +180,7 @@ pub trait BackupRestoreJob {
 }
 ```
 
-The `JobResult` returned by any completed job (`src/job/traits.rs:105`):
+The `JobResult` returned by any completed job (`crates/fpt-transfer/src/job/traits.rs:105`):
 
 ```rust
 pub struct JobResult {
@@ -196,12 +196,12 @@ pub struct JobResult {
 
 The four phases are:
 
-1. **Prerequisites** (`src/job/prereq.rs`): Validates source/target accessibility.
-2. **Scan** (`src/job/scan.rs`): Delegates to the appropriate scanner for the source `DataLocation`.
-3. **Subtasks** (`src/job/subtask.rs`): Splits control files into parallel subtasks, each handled by a transport-specific backup executor.
-4. **Post-Job** (`src/job/postjob.rs`): Writes `manifest.json`, uploads metadata and control repos to remote targets.
+1. **Prerequisites** (`crates/fpt-transfer/src/job/prereq.rs`): Validates source/target accessibility.
+2. **Scan** (`crates/fpt-transfer/src/job/scan.rs`): Delegates to the appropriate scanner for the source `DataLocation`.
+3. **Subtasks** (`crates/fpt-transfer/src/job/subtask.rs`): Splits control files into parallel subtasks, each handled by a transport-specific backup executor.
+4. **Post-Job** (`crates/fpt-transfer/src/job/postjob.rs`): Writes `manifest.json`, uploads metadata and control repos to remote targets.
 
-The frame layer uses `DataLocation` (`src/job/location.rs:17`) to dispatch to the correct transport without hardcoding protocol logic:
+The frame layer uses `DataLocation` (`crates/fpt-transfer/src/core/location.rs:17`) to dispatch to the correct transport without hardcoding protocol logic:
 
 ```rust
 #[derive(Debug, Clone)]
@@ -259,7 +259,7 @@ graph LR
 
 ## The Backup Pipeline in Code
 
-The entry point for all backup operations is `BackupTask::start()` (`src/backup.rs:301`). It inspects the source and target `DataLocation` to decide which pipeline to use:
+The entry point for all backup operations is `BackupTask::start()` (`crates/fpt-transfer/src/backup.rs:301`). It inspects the source and target `DataLocation` to decide which pipeline to use:
 
 ```rust
 pub fn start(self) -> Result<RunningBackup, BackupError> {
@@ -281,7 +281,7 @@ pub fn start(self) -> Result<RunningBackup, BackupError> {
 }
 ```
 
-The AIO orchestrator (`src/backup/aio/orchestrator.rs:50`) is a generic entry point that composes source and target transports:
+The AIO orchestrator (`crates/fpt-transfer/src/backup/aio/orchestrator.rs:50`) is a generic entry point that composes source and target transports:
 
 ```rust
 pub fn spawn_backup(
@@ -298,7 +298,7 @@ Internally it follows four steps:
 3. `run_copy_for_source_target()` -- dispatch the correct copy pipeline based on source+target combination
 4. `target.run_post_copy_phases()` -- run hardlink, delete, and mtime phases
 
-The `BackupSource` and `BackupTarget` enums (`src/backup/aio/source.rs:13`, `src/backup/aio/target.rs:17`) encapsulate the connected transport state:
+The `BackupSource` and `BackupTarget` enums (`crates/fpt-transfer/src/backup/aio/source.rs:13`, `crates/fpt-transfer/src/backup/aio/target.rs:17`) encapsulate the connected transport state:
 
 ```rust
 pub enum BackupSource {
@@ -336,7 +336,7 @@ When the target is remote (NFS or SMB), D_REPO data files are written directly t
 
 The system avoids shared mutable state wherever possible. `FileControlBlock` and `CopyBlock` are designed to be **moved by value** between threads. Communication between scanner workers, metadata writers, and backup executors uses channels (`BlockingQueue`, `mpsc::channel`).
 
-The `SharedState` struct (`src/backup.rs:276`) tracks pipeline coordination through atomics:
+The `SharedState` struct (`crates/fpt-transfer/src/backup.rs:276`) tracks pipeline coordination through atomics:
 
 ```rust
 pub(crate) struct SharedState {

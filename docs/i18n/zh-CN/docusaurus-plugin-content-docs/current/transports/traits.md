@@ -44,7 +44,7 @@ classDiagram
 
 ### `SourceReader`
 
-**文件：** `src/backup/aio/transport.rs`
+**文件：** `crates/fpt-transfer/src/backup/aio/transport.rs`
 
 从源位置读取数据块。每次 `read_block()` 调用返回一个包含数据字节和更新偏移量的 `CopyBlock`。`is_last` 标志表示整个文件已被读取。
 
@@ -66,7 +66,7 @@ pub trait SourceReader: Clone + Send + Sync + 'static {
 
 ### `TargetWriter`
 
-**文件：** `src/backup/aio/transport.rs`
+**文件：** `crates/fpt-transfer/src/backup/aio/transport.rs`
 
 向目标位置写入数据块。
 
@@ -90,12 +90,12 @@ pub trait TargetWriter: Clone + Send + Sync + 'static {
 
 ### `PostCopyPhases`
 
-**文件：** `src/backup/aio/phases_trait.rs`
+**文件：** `crates/fpt-transfer/src/backup/aio/phases_trait.rs`
 
 在目标文件系统上运行复制后阶段（硬链接、删除、修改时间）。默认实现为空操作。
 
 ### `RestoreOps`
 
-**文件：** `src/backup/aio/restore_ops.rs`
+**文件：** `crates/fpt-transfer/src/backup/aio/restore_ops.rs`
 
 恢复期间需要的传输特定操作。只有本地目标覆盖这些方法。

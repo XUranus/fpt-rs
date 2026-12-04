@@ -3,69 +3,49 @@ name = "fpt"
 version = "0.1.0"
 edition = "2021"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [features]
 default = ["sqlite"]
-sqlite = ["rusqlite", "fpt-transfer/sqlite"]
-nfs = ["nfs3_client", "async-channel", "fpt-scanner/nfs", "fpt-transfer/nfs"]
-smb = ["dep:smb_client", "dep:sspi", "fpt-scanner/smb", "fpt-transfer/smb"]
+sqlite = ["fpt-transfer/sqlite", "fpt-service/sqlite"]
+nfs = ["fpt-scanner/nfs", "fpt-transfer/nfs", "fpt-service/nfs"]
+smb = ["dep:smb_client", "dep:sspi", "fpt-scanner/smb", "fpt-transfer/smb", "fpt-service/smb"]
 
 [dependencies]
-libc = "0.2"
-bincode = "1.3"
 fpt-core = { path = "crates/fpt-core" }
 fpt-scanner = { path = "crates/fpt-scanner" }
 fpt-transfer = { path = "crates/fpt-transfer" }
-repoclone = { path = "crates/repoclone" }
+fpt-service = { path = "crates/fpt-service" }
+
+anyhow = "1.0"
+axum = "0.7"
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+base64 = "0.22"
+bincode = "1.3"
+chrono = { version = "0.4", features = ["clock"] }
+clap = { version = "4.5", features = ["derive"] }
+crossbeam = "0.8"
+csv = "1.3"
+libc = "0.2"
+log = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustls = "0.23"
+rustls-pemfile = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-log = "0.4"
-chrono = { version = "0.4", features = ["clock"] }
-fern = "0.6"
-env_logger = "0.11"
-tempfile = "3.0"  # For tests
-clap = { version = "4.5", features = ["derive"] }
-csv = "1.3"
-walkdir = "2.5"
-anyhow = "1.0"
-axum = "0.7"
-tokio = { version = "1.0", features = ["full"] }
-futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-axum-server = { version = "0.7", features = ["tls-rustls"] }
-rustls = "0.23"
-rustls-pemfile = "2"
-signal-hook = "0.3"
-crossbeam = "0.8"
-uuid = { version = "1.0", features = ["v4"] }
-rusqlite = { version = "0.29", features = ["bundled"], optional = true }
-nfs3_client = { version = "0.8.0", features = ["tokio"], optional = true }
-async-channel = { version = "2.3", optional = true }
 smb_client = { package = "smb", version = "0.11.2", default-features = false, features = ["async", "sign", "encrypt", "compress"], optional = true }
 sspi = { version = "0.19.2", optional = true }
+tokio = { version = "1.0", features = ["full"] }
+uuid = { version = "1.0", features = ["v4"] }
+walkdir = "2.5"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["fs", "resource"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 xattr = "1.0"
-base64 = "0.22"
-exacl = "0.6"
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = [
-  "Win32_Storage_FileSystem",
-  "Win32_Security",
-  "Win32_Security_Authorization",
-  "Win32_Foundation",
-  "Wdk_Storage_FileSystem",
-] }
 
 [dev-dependencies]
 tempfile = "3.0"
-
 
 [[bin]]
 name = "smbprobe"
@@ -78,5 +58,5 @@ debug = true
 smb = { git = "https://github.com/XUranus/smb-rs", rev = "fe8eb82d30d0e93dca432b64c2c57adb748b19ac" }
 
 [workspace]
-members = ["crates/repoclone", "crates/fpt-core", "crates/fpt-scanner", "crates/fpt-transfer"]
+members = ["crates/repoclone", "crates/fpt-core", "crates/fpt-scanner", "crates/fpt-transfer", "crates/fpt-service"]
 resolver = "2"

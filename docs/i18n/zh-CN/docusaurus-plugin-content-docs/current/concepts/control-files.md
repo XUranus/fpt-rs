@@ -34,7 +34,7 @@ block-beta
 
 ## 记录格式
 
-每个记录都是长度前缀的（`src/scanner/metadata/control_codec.rs`）：
+每个记录都是长度前缀的（`crates/fpt-scanner/src/scanner/metadata/control_codec.rs`）：
 
 ```
 +--------+------------------+

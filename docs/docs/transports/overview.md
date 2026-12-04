@@ -14,7 +14,7 @@ regardless of where the source or target data lives.
 ## The `DataLocation` Enum
 
 All source and target paths in fpt-rs are represented by the `DataLocation` enum,
-defined in `src/job/location.rs`:
+defined in `crates/fpt-transfer/src/core/location.rs`:
 
 ```rust
 /// Where the user's data lives — local path, NFS export, or SMB share.
@@ -257,7 +257,7 @@ based on the `DataLocation` variants for source and target. For example:
 
 ## The CopyBlock Transfer Unit
 
-All data movement goes through `CopyBlock` (`src/backup/copy_block.rs`), the
+All data movement goes through `CopyBlock` (`crates/fpt-transfer/src/backup/copy_block.rs`), the
 common transfer unit shared by all transports:
 
 ```rust
@@ -311,7 +311,7 @@ logic, so the output format is transport-independent.
 
 ### The `AsyncDirScanner` Trait
 
-The AIO scanner engine (`src/scanner/engine/aio.rs`) defines the trait that
+The AIO scanner engine (`crates/fpt-scanner/src/scanner/engine/aio.rs`) defines the trait that
 NFS and SMB scanners implement:
 
 ```rust

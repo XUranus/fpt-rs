@@ -186,19 +186,18 @@ crates/
 ├── fpt-core/      # Shared types, retry/failure handling, utilities, logging
 ├── fpt-scanner/   # Scanner engine and metadata/control-file codecs
 ├── fpt-transfer/  # Local/NFS/SMB pipelines, backup/restore jobs
+├── fpt-service/   # Agent, storage/FSM, ProtectManager, ProtectServer, auth/TLS
 └── repoclone/     # Reflink-aware tree copy helper
 
 src/
 ├── bin/           # CLI binaries (fptcli.rs, fsscan.rs, fsbackup.rs, fsdiff.rs, etc.)
 │   └── fptcli.rs  # Main integrated CLI tool
 ├── core/          # Domain re-exports (location lives in fpt-transfer)
-├── agent/         # RPC agent for remote control
-├── storage/       # FSM storage lifecycle (binary: fpt-fsm)
-├── protect_manager/ # ProtectManager persistence (binary: fpt-manager)
-├── server/        # ProtectServer implementation
-├── job/           # Backup/restore job orchestration
-├── local/         # Local filesystem scanner bridge
+├── scanner.rs     # Re-export of fpt-scanner
 └── cli/           # Shared CLI helpers
+# The following are re-exported from crates/fpt-service:
+#   agent/, storage/, protect_manager/, server/, auth.rs, audit.rs,
+#   config_file.rs, tls.rs
 ```
 
 ### Key Data Flow

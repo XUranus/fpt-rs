@@ -11,7 +11,7 @@ description: fpt-rs 如何在备份和恢复操作中检测、记录和保留硬
 
 扫描器通过检查每个文件的链接计数（Unix 上的 `nlink`，Windows 上的 `GetFileInformationByHandle`）来检测硬链接。`nlink > 1` 的文件是潜在的硬链接候选。
 
-在扫描期间，扫描器维护一个内存中的 `HardlinkIndex`（`src/scanner/metadata/hardlink.rs`），按 `(device, inode)` 对文件进行分组：
+在扫描期间，扫描器维护一个内存中的 `HardlinkIndex`（`crates/fpt-scanner/src/scanner/metadata/hardlink.rs`），按 `(device, inode)` 对文件进行分组：
 
 ```rust
 #[derive(Debug, Default)]

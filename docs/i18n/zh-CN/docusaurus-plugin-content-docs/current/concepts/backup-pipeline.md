@@ -59,7 +59,7 @@ pub(crate) enum FileCopyPlan {
 
 ### FileControlBlock（FCB）
 
-`FileControlBlock`（`src/backup/fcb.rs`）是单个文件备份或恢复的核心状态机。它在线程之间**按值移动**：
+`FileControlBlock`（`crates/fpt-transfer/src/backup/fcb.rs`）是单个文件备份或恢复的核心状态机。它在线程之间**按值移动**：
 
 ```rust
 pub struct FileControlBlock {
@@ -92,7 +92,7 @@ pub struct FileControlBlock {
 
 ## 配置 -- BackupOption
 
-备份流水线通过 `BackupOption`（`src/backup.rs`）配置，使用构建器模式：
+备份流水线通过 `BackupOption`（`crates/fpt-transfer/src/backup.rs`）配置，使用构建器模式：
 
 ```rust
 pub struct BackupOption {

@@ -33,7 +33,7 @@ flowchart TD
 
 ### DirBatchScanResult
 
-每个工作线程一次扫描一个目录并产生 `DirBatchScanResult`（`src/scanner/models.rs`）：
+每个工作线程一次扫描一个目录并产生 `DirBatchScanResult`（`crates/fpt-scanner/src/scanner/models.rs`）：
 
 ```rust
 #[derive(Deserialize, Serialize, Debug, Clone, Default)]
@@ -47,7 +47,7 @@ pub struct DirBatchScanResult {
 
 ### 扫描统计
 
-所有计数器使用 `AtomicU64` 进行无锁并发更新（`src/scanner/models.rs`）：
+所有计数器使用 `AtomicU64` 进行无锁并发更新（`crates/fpt-scanner/src/scanner/models.rs`）：
 
 ```rust
 pub struct ScanStatistics {
@@ -79,7 +79,7 @@ flowchart LR
 
 ## 配置
 
-扫描器通过 `ScanOption`（`src/scanner/options.rs`）进行配置：
+扫描器通过 `ScanOption`（`crates/fpt-scanner/src/scanner/options.rs`）进行配置：
 
 | 选项 | 默认值 | 描述 |
 |---|---|---|

@@ -16,10 +16,10 @@ The metadata repository (M_REPO) stores full filesystem metadata for every scann
 
 ### MetaCommon
 
-Shared metadata for both files and directories (`src/scanner/metadata/filemeta.rs`):
+Shared metadata for both files and directories (`crates/fpt-scanner/src/scanner/metadata/filemeta.rs`):
 
 ```rust
-// src/scanner/metadata/filemeta.rs
+// crates/fpt-scanner/src/scanner/metadata/filemeta.rs
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
 pub struct MetaCommon {
     pub id: u64,                              // inode (Unix) or file index (Windows)
@@ -60,10 +60,10 @@ pub struct MetaCommon {
 
 ### FileMeta
 
-Extends `MetaCommon` with file-specific fields (`src/scanner/metadata/filemeta.rs`):
+Extends `MetaCommon` with file-specific fields (`crates/fpt-scanner/src/scanner/metadata/filemeta.rs`):
 
 ```rust
-// src/scanner/metadata/filemeta.rs
+// crates/fpt-scanner/src/scanner/metadata/filemeta.rs
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
 pub struct FileMeta {
     pub common: MetaCommon,
@@ -86,10 +86,10 @@ pub struct FileMeta {
 
 ### DirMeta
 
-Extends `MetaCommon` with directory-specific fields (`src/scanner/metadata/filemeta.rs`):
+Extends `MetaCommon` with directory-specific fields (`crates/fpt-scanner/src/scanner/metadata/filemeta.rs`):
 
 ```rust
-// src/scanner/metadata/filemeta.rs
+// crates/fpt-scanner/src/scanner/metadata/filemeta.rs
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
 pub struct DirMeta {
     pub common: MetaCommon,
@@ -106,10 +106,10 @@ pub struct DirMeta {
 
 ## TLV Metadata Files
 
-Metadata is stored in `.dat` files using a Tag-Length-Value encoding (`src/scanner/metadata/meta_storage.rs`):
+Metadata is stored in `.dat` files using a Tag-Length-Value encoding (`crates/fpt-scanner/src/scanner/metadata/meta_storage.rs`):
 
 ```rust
-// src/scanner/metadata/meta_storage.rs
+// crates/fpt-scanner/src/scanner/metadata/meta_storage.rs
 const TAG_DIR: u8 = 1;        // legacy full DirMeta
 const TAG_FILE: u8 = 2;       // legacy full FileMeta
 const TAG_XMETA: u8 = 3;      // XMeta
@@ -139,10 +139,10 @@ block-beta
 
 ### MetaFileWriter
 
-The `MetaFileWriter` (`src/scanner/metadata/meta_storage.rs`) tracks the current byte `offset` after each write. This offset is returned to the caller and stored in cache entries as `meta_offset`, enabling O(1) random access via `MetaRepoReader`.
+The `MetaFileWriter` (`crates/fpt-scanner/src/scanner/metadata/meta_storage.rs`) tracks the current byte `offset` after each write. This offset is returned to the caller and stored in cache entries as `meta_offset`, enabling O(1) random access via `MetaRepoReader`.
 
 ```rust
-// src/scanner/metadata/meta_storage.rs
+// crates/fpt-scanner/src/scanner/metadata/meta_storage.rs
 pub struct MetaFileWriter {
     path: PathBuf,
     fwriter: BufWriter<File>,
@@ -176,10 +176,10 @@ impl MetaFileWriter {
 
 ### MetaRepoWriter
 
-The `MetaRepoWriter` manages multiple metadata files with automatic rollover (`src/scanner/metadata/meta_storage.rs`):
+The `MetaRepoWriter` manages multiple metadata files with automatic rollover (`crates/fpt-scanner/src/scanner/metadata/meta_storage.rs`):
 
 ```rust
-// src/scanner/metadata/meta_storage.rs
+// crates/fpt-scanner/src/scanner/metadata/meta_storage.rs
 pub struct MetaRepoWriter {
     base_dir: PathBuf,
     writer_shard: u16,
@@ -211,10 +211,10 @@ impl MetaRepoWriter {
 
 ## MetaFid -- Metadata File Identification
 
-Each metadata file is identified by a 32-bit `meta_fid` (metadata file ID). The fid encodes two pieces of information (`src/scanner/metadata/meta_storage.rs`):
+Each metadata file is identified by a 32-bit `meta_fid` (metadata file ID). The fid encodes two pieces of information (`crates/fpt-scanner/src/scanner/metadata/meta_storage.rs`):
 
 ```rust
-// src/scanner/metadata/meta_storage.rs
+// crates/fpt-scanner/src/scanner/metadata/meta_storage.rs
 const META_SHARD_BITS: u32 = 16;
 const META_SEGMENT_MASK: u32 = (1 << META_SHARD_BITS) - 1;
 
@@ -254,16 +254,16 @@ This design allows multiple writer threads to write to separate files without co
 A `MetaEntryLocator` is a `(u32, u32)` tuple of `(meta_fid, offset)` that uniquely identifies a metadata record on disk. Cache entries store locators so the diff engine and backup pipeline can load full metadata on demand.
 
 ```rust
-// src/scanner/metadata/meta_storage.rs
+// crates/fpt-scanner/src/scanner/metadata/meta_storage.rs
 pub type MetaEntryLocator = (u32, u32);  // (file_id, byte_offset)
 ```
 
 ## MetaRepoReader
 
-The `MetaRepoReader` (`src/scanner/metadata/meta_storage.rs`) provides random access to metadata records by `MetaEntryLocator`. It caches open file handles to avoid repeated `open()` syscalls:
+The `MetaRepoReader` (`crates/fpt-scanner/src/scanner/metadata/meta_storage.rs`) provides random access to metadata records by `MetaEntryLocator`. It caches open file handles to avoid repeated `open()` syscalls:
 
 ```rust
-// src/scanner/metadata/meta_storage.rs
+// crates/fpt-scanner/src/scanner/metadata/meta_storage.rs
 pub struct MetaRepoReader {
     base_dir: PathBuf,
     file_handle_map: RefCell<HashMap<u32, MetaFileReader>>,
@@ -299,7 +299,7 @@ impl MetaRepoReader {
 The `MetaFileReader` reads TLV records at arbitrary offsets:
 
 ```rust
-// src/scanner/metadata/meta_storage.rs
+// crates/fpt-scanner/src/scanner/metadata/meta_storage.rs
 impl MetaFileReader {
     pub fn get_meta(&mut self, offset: u32) -> io::Result<MetaVariant> {
         self.file.seek(SeekFrom::Start(offset as u64))?;
@@ -329,7 +329,7 @@ For incremental diff performance, the scanner also writes compact **cache index*
 Contains `FileCacheEntry` records, sorted by `id` (inode):
 
 ```rust
-// src/scanner/metadata/filecache.rs
+// crates/fpt-scanner/src/scanner/metadata/filecache.rs
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileCacheEntry {
     pub id: u64,                       // inode / file index
@@ -352,7 +352,7 @@ Total: **20 bytes** per entry (`FixedSize::SIZE = 20`). Entries are stored seque
 Contains `DirCacheEntry` records, sorted by `id`:
 
 ```rust
-// src/scanner/metadata/filecache.rs
+// crates/fpt-scanner/src/scanner/metadata/filecache.rs
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DirCacheEntry {
     pub id: u64,            // inode / file index

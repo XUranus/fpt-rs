@@ -66,13 +66,13 @@ classDiagram
 
 ## AIO Pipeline Traits
 
-These traits are defined in `src/backup/aio/` and power the async copy pipeline
+These traits are defined in `crates/fpt-transfer/src/backup/aio/` and power the async copy pipeline
 used by all transports (local uses blocking threads wrapped in async; NFS and
 SMB use native async I/O).
 
 ### `SourceReader`
 
-**File:** `src/backup/aio/transport.rs`
+**File:** `crates/fpt-transfer/src/backup/aio/transport.rs`
 
 Reads data blocks from a source location. Each `read_block()` call returns a
 `CopyBlock` containing the data bytes and updated offset. The `is_last` flag
@@ -103,7 +103,7 @@ pub trait SourceReader: Clone + Send + Sync + 'static {
 
 | Struct       | Transport | Read Mechanism                              | File                        |
 |--------------|-----------|---------------------------------------------|-----------------------------|
-| `LocalSource`| Local     | `task::spawn_blocking(read_local_file_chunk)` | `src/backup/aio/transport.rs` |
+| `LocalSource`| Local     | `task::spawn_blocking(read_local_file_chunk)` | `crates/fpt-transfer/src/backup/aio/transport.rs` |
 | `NfsSource`  | NFS       | NFS READ RPCs via `nfs_read_task()`         | `src/nfs/backup/transport.rs` |
 
 **LocalSource** reads file data via blocking I/O on a spawned thread:
@@ -130,7 +130,7 @@ pub struct NfsSource {
 
 ### `TargetWriter`
 
-**File:** `src/backup/aio/transport.rs`
+**File:** `crates/fpt-transfer/src/backup/aio/transport.rs`
 
 Writes data blocks to a target location. `create_dir()` ensures a directory
 exists. `write_block()` writes one chunk of data. `write_file()` is a convenience
@@ -176,7 +176,7 @@ pub trait TargetWriter: Clone + Send + Sync + 'static {
 
 | Struct       | Transport | Write Mechanism                              | File                        |
 |--------------|-----------|----------------------------------------------|-----------------------------|
-| `LocalTarget`| Local     | `task::spawn_blocking(write_local_file_chunk)` | `src/backup/aio/transport.rs` |
+| `LocalTarget`| Local     | `task::spawn_blocking(write_local_file_chunk)` | `crates/fpt-transfer/src/backup/aio/transport.rs` |
 | `NfsTarget`  | NFS       | NFS WRITE RPCs via `nfs_write_task()`        | `src/nfs/backup/transport.rs` |
 | `SmbTarget`  | SMB       | SMB WRITE ops via `write_relative_file_chunk()` | `src/smb/backup/transport.rs` |
 
@@ -216,7 +216,7 @@ pub struct SmbTarget {
 
 ### `AsyncDirScanner`
 
-**File:** `src/scanner/engine/aio.rs`
+**File:** `crates/fpt-scanner/src/scanner/engine/aio.rs`
 
 Abstracts over protocol-specific async directory scanners. Both NFS and SMB
 scanners implement this trait (via adapter structs) so the shared
@@ -260,7 +260,7 @@ Steps:
 
 ### `PostCopyPhases`
 
-**File:** `src/backup/aio/phases_trait.rs`
+**File:** `crates/fpt-transfer/src/backup/aio/phases_trait.rs`
 
 Runs post-copy phases (delete, hardlink, mtime) on the target filesystem.
 Default implementations are no-ops, so transports only override what they
@@ -304,13 +304,13 @@ pub trait PostCopyPhases: Send + Sync {
 
 | Struct               | Transport | Module                           |
 |----------------------|-----------|----------------------------------|
-| `LocalPostCopyPhases`| Local     | `crates/fpt-transfer/src/backup/local/phases_impl.rs` |
+| `LocalPostCopyPhases`| Local     | `crates/fpt-transfer/crates/fpt-transfer/src/backup/local/phases_impl.rs` |
 | `NfsPostCopyPhases`  | NFS       | `src/nfs/backup/phases_impl.rs`  |
 | `SmbPostCopyPhases`  | SMB       | `src/smb/backup/phases_impl.rs`  |
 
 ### `RestoreOps`
 
-**File:** `src/backup/aio/restore_ops.rs`
+**File:** `crates/fpt-transfer/src/backup/aio/restore_ops.rs`
 
 Transport-specific operations needed during restore. Default implementations are
 no-ops. Only local targets override these -- remote targets handle metadata
@@ -332,11 +332,11 @@ pub trait RestoreOps: Send + Sync {
 
 | Struct            | Transport | Module                            |
 |-------------------|-----------|-----------------------------------|
-| `LocalRestoreOps` | Local     | `crates/fpt-transfer/src/backup/local/restore_ops.rs` |
+| `LocalRestoreOps` | Local     | `crates/fpt-transfer/crates/fpt-transfer/src/backup/local/restore_ops.rs` |
 
 ## Frame-Level Traits
 
-These traits are defined in `src/job/traits.rs` and provide the high-level
+These traits are defined in `crates/fpt-transfer/src/job/traits.rs` and provide the high-level
 job orchestration interface. They are not directly transport-specific -- the
 frame layer selects the correct implementation based on `DataLocation` variants.
 
@@ -356,8 +356,8 @@ in a single blocking call.
 
 | Struct            | Direction | Module                        |
 |-------------------|-----------|-------------------------------|
-| `FileBackupJob`   | Backup    | `src/job/backup_job.rs`     |
-| `FileRestoreJob`  | Restore   | `src/job/restore_job.rs`    |
+| `FileBackupJob`   | Backup    | `crates/fpt-transfer/src/job/backup_job.rs`     |
+| `FileRestoreJob`  | Restore   | `crates/fpt-transfer/src/job/restore_job.rs`    |
 
 ## Data Flow: Backup Pipeline
 
@@ -413,7 +413,7 @@ sequenceDiagram
 
 ## CopyBlock: The Transfer Unit
 
-All data movement goes through `CopyBlock` (`src/backup/copy_block.rs`):
+All data movement goes through `CopyBlock` (`crates/fpt-transfer/src/backup/copy_block.rs`):
 
 ```rust
 #[derive(Debug, Clone)]

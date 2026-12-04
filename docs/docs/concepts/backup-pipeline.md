@@ -50,7 +50,7 @@ The copy phase is the heaviest. It reads `copy.txt`, loads the corresponding `Fi
 
 ### CopyPlan Entries
 
-The `produce_copy_plan()` function (`src/backup/copy_plan.rs`) reads the control file and metadata, building a stream of `CopyPlanEntry` items:
+The `produce_copy_plan()` function (`crates/fpt-transfer/src/backup/copy_plan.rs`) reads the control file and metadata, building a stream of `CopyPlanEntry` items:
 
 ```mermaid
 flowchart TD
@@ -63,7 +63,7 @@ flowchart TD
 ```
 
 ```rust
-// src/backup/copy_plan.rs
+// crates/fpt-transfer/src/backup/copy_plan.rs
 pub(crate) enum CopyPlanEntry {
     Directory { meta: DirMeta, dst_path: PathBuf },
     File(FileCopyPlan),
@@ -85,7 +85,7 @@ pub(crate) enum FileCopyPlan {
 The `FileCopyPlan::from_fcb()` method decides whether a file should be aggregated or copied directly:
 
 ```rust
-// src/backup/copy_plan.rs
+// crates/fpt-transfer/src/backup/copy_plan.rs
 impl FileCopyPlan {
     pub fn from_fcb(
         fcb: FileControlBlock,
@@ -103,10 +103,10 @@ impl FileCopyPlan {
 
 ### File Control Block (FCB)
 
-The `FileControlBlock` (`src/backup/fcb.rs`) is the central state machine for a single file's backup or restore. It is **moved by value** between threads:
+The `FileControlBlock` (`crates/fpt-transfer/src/backup/fcb.rs`) is the central state machine for a single file's backup or restore. It is **moved by value** between threads:
 
 ```rust
-// src/backup/fcb.rs
+// crates/fpt-transfer/src/backup/fcb.rs
 pub(crate) const MAX_FILE_BUFFER_SIZE: usize = 4 * 1024 * 1024; // 4 MiB
 
 pub enum SourceHandleState { Inited, Read, PartialRead }
@@ -129,10 +129,10 @@ Buffer memory is allocated lazily when a read operation starts. This avoids rese
 
 ### CopyBlock -- The Transfer Unit
 
-Large files are transferred in `CopyBlock` units (`src/backup/copy_block.rs`):
+Large files are transferred in `CopyBlock` units (`crates/fpt-transfer/src/backup/copy_block.rs`):
 
 ```rust
-// src/backup/copy_block.rs
+// crates/fpt-transfer/src/backup/copy_block.rs
 #[derive(Debug, Clone)]
 pub struct CopyBlock {
     pub meta: Arc<FileMeta>,
@@ -158,7 +158,7 @@ pub struct CopyBlock {
 `CopyBlock` can be converted to and from `FileControlBlock`:
 
 ```rust
-// src/backup/copy_block.rs
+// crates/fpt-transfer/src/backup/copy_block.rs
 impl CopyBlock {
     pub fn from_fcb(fcb: FileControlBlock) -> Self { ... }
     pub fn into_fcb(self) -> FileControlBlock { ... }
@@ -205,10 +205,10 @@ Each `MtimeDirEntry` contains:
 
 ## Configuration -- BackupOption
 
-The backup pipeline is configured via `BackupOption` (`src/backup.rs`), which uses a builder pattern:
+The backup pipeline is configured via `BackupOption` (`crates/fpt-transfer/src/backup.rs`), which uses a builder pattern:
 
 ```rust
-// src/backup.rs
+// crates/fpt-transfer/src/backup.rs
 pub struct BackupOption {
     source: DataLocation,
     target: DataLocation,
@@ -228,7 +228,7 @@ pub struct BackupOption {
 `PhaseFlags` controls which post-copy phases run:
 
 ```rust
-// src/backup.rs
+// crates/fpt-transfer/src/backup.rs
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PhaseFlags {
     pub hardlink: bool,
@@ -251,10 +251,10 @@ let option = BackupOption::new(source, target, meta_dir, ctrl_dir, control_file)
 
 ## Backup Execution
 
-`BackupTask::start()` (`src/backup.rs`) dispatches to either the async orchestrator (for remote sources/targets) or the native local pipeline:
+`BackupTask::start()` (`crates/fpt-transfer/src/backup.rs`) dispatches to either the async orchestrator (for remote sources/targets) or the native local pipeline:
 
 ```rust
-// src/backup.rs
+// crates/fpt-transfer/src/backup.rs
 impl BackupTask {
     pub fn start(self) -> Result<RunningBackup, BackupError> {
         if !self.option.source.is_local() || !self.option.target.is_local() {
@@ -271,7 +271,7 @@ impl BackupTask {
 The `RunningBackup` handle provides real-time statistics:
 
 ```rust
-// src/backup.rs
+// crates/fpt-transfer/src/backup.rs
 impl RunningBackup {
     pub fn stats(&self) -> BackupStatsSnapshot { ... }
     pub fn hardlink_stats(&self) -> Option<&HardlinkStatsSnapshot> { ... }
@@ -284,10 +284,10 @@ impl RunningBackup {
 
 ### BackupStats
 
-All counters use `AtomicU64` for concurrent updates (`src/backup/stats.rs`):
+All counters use `AtomicU64` for concurrent updates (`crates/fpt-transfer/src/backup/stats.rs`):
 
 ```rust
-// src/backup/stats.rs
+// crates/fpt-transfer/src/backup/stats.rs
 pub struct BackupStats {
     pub bytes_copied: AtomicU64,
     pub src_opened: AtomicU64,

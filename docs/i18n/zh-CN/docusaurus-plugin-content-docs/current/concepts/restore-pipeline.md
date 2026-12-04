@@ -29,7 +29,7 @@ flowchart TD
 
 ## RestorePolicy
 
-当恢复目标是本地目录时，`RestorePolicy`（`src/backup.rs`）控制如何处理现有文件：
+当恢复目标是本地目录时，`RestorePolicy`（`crates/fpt-transfer/src/backup.rs`）控制如何处理现有文件：
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,7 +42,7 @@ pub enum RestorePolicy {
 
 ## 恢复源
 
-`LocalRepoRestoreSource`（`src/backup/restore_pipeline.rs`）实现 `SourceReader` trait 并处理两种情况：
+`LocalRepoRestoreSource`（`crates/fpt-transfer/src/backup/restore_pipeline.rs`）实现 `SourceReader` trait 并处理两种情况：
 
 1. **聚合文件** -- 查询聚合索引，从正确的 blob 中读取文件数据
 2. **常规文件** -- 直接从 D_REPO 路径读取文件

@@ -10,7 +10,7 @@ description: fpt-rs 中的传输抽象 -- DataLocation、SourceReader、TargetWr
 
 ## DataLocation
 
-`DataLocation` 是描述**用户数据所在位置**的枚举。定义在 `src/job/location.rs:17`：
+`DataLocation` 是描述**用户数据所在位置**的枚举。定义在 `crates/fpt-transfer/src/core/location.rs:17`：
 
 ```rust
 #[derive(Debug, Clone)]
@@ -39,7 +39,7 @@ pub fn run(&self) -> Result<ScanStats, ScanError> {
 
 ### AsyncDirScanner
 
-定义在 `src/scanner/engine/aio.rs:27`，此 trait 抽象了协议特定的异步目录扫描器。
+定义在 `crates/fpt-scanner/src/scanner/engine/aio.rs:27`，此 trait 抽象了协议特定的异步目录扫描器。
 
 ```rust
 pub trait AsyncDirScanner: Send + 'static {
@@ -54,7 +54,7 @@ pub trait AsyncDirScanner: Send + 'static {
 
 ### SourceReader
 
-定义在 `src/backup/aio/transport.rs:22`，此 trait 从源文件系统读取数据。
+定义在 `crates/fpt-transfer/src/backup/aio/transport.rs:22`，此 trait 从源文件系统读取数据。
 
 ```rust
 pub trait SourceReader: Clone + Send + Sync + 'static {
@@ -70,7 +70,7 @@ pub trait SourceReader: Clone + Send + Sync + 'static {
 
 ### TargetWriter
 
-定义在 `src/backup/aio/transport.rs:33`，此 trait 向目标文件系统写入数据。
+定义在 `crates/fpt-transfer/src/backup/aio/transport.rs:33`，此 trait 向目标文件系统写入数据。
 
 ```rust
 pub trait TargetWriter: Clone + Send + Sync + 'static {
@@ -86,7 +86,7 @@ pub trait TargetWriter: Clone + Send + Sync + 'static {
 
 ### PostCopyPhases
 
-定义在 `src/backup/aio/phases_trait.rs:17`，此 trait 在目标上运行复制后阶段（硬链接、删除、修改时间）。所有方法都有默认的空操作实现。
+定义在 `crates/fpt-transfer/src/backup/aio/phases_trait.rs:17`，此 trait 在目标上运行复制后阶段（硬链接、删除、修改时间）。所有方法都有默认的空操作实现。
 
 ```rust
 pub trait PostCopyPhases: Send + Sync {
@@ -103,7 +103,7 @@ pub trait PostCopyPhases: Send + Sync {
 
 ### RestoreOps
 
-定义在 `src/backup/aio/restore_ops.rs:16`，此 trait 提供恢复特定的操作。
+定义在 `crates/fpt-transfer/src/backup/aio/restore_ops.rs:16`，此 trait 提供恢复特定的操作。
 
 ```rust
 pub trait RestoreOps: Send + Sync {
@@ -158,7 +158,7 @@ classDiagram
 
 ## CopyBlock：传输单元
 
-`CopyBlock`（`src/backup/copy_block.rs:14`）是在 `SourceReader` 和 `TargetWriter` 之间流动的通用数据单元：
+`CopyBlock`（`crates/fpt-transfer/src/backup/copy_block.rs:14`）是在 `SourceReader` 和 `TargetWriter` 之间流动的通用数据单元：
 
 ```rust
 pub struct CopyBlock {

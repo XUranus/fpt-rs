@@ -20,7 +20,7 @@ title: 性能调优
 | `--threshold` | 1024 KB | 聚合的文件大小阈值 |
 
 :::info 默认值来源
-这些默认值直接来自源代码。扫描级默认值定义在 `src/scanner/options.rs`，备份级默认值在 `src/backup.rs`。
+这些默认值直接来自源代码。扫描级默认值定义在 `crates/fpt-scanner/src/scanner/options.rs`，备份级默认值在 `crates/fpt-transfer/src/backup.rs`。
 :::
 
 ## 工作线程（`-w`）

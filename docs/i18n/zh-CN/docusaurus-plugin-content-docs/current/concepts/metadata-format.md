@@ -11,7 +11,7 @@ description: "fpt-rs 中的二进制元数据格式：FileMeta、DirMeta、TLV �
 
 ### MetaCommon
 
-文件和目录共享的元数据（`src/scanner/metadata/filemeta.rs`）：
+文件和目录共享的元数据（`crates/fpt-scanner/src/scanner/metadata/filemeta.rs`）：
 
 ```rust
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
@@ -60,7 +60,7 @@ pub struct DirMeta {
 
 ## TLV 元数据文件
 
-元数据存储在 `.dat` 文件中，使用 Tag-Length-Value 编码（`src/scanner/metadata/meta_storage.rs`）：
+元数据存储在 `.dat` 文件中，使用 Tag-Length-Value 编码（`crates/fpt-scanner/src/scanner/metadata/meta_storage.rs`）：
 
 ```rust
 const TAG_DIR: u8 = 1;   // DirMeta 记录

@@ -24,7 +24,7 @@ flowchart TD
 
 ## 差异类型
 
-差异引擎（`src/scanner/metadata/diff.rs`）将每个条目分类为五个类别之一：
+差异引擎（`crates/fpt-scanner/src/scanner/metadata/diff.rs`）将每个条目分类为五个类别之一：
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -43,7 +43,7 @@ graph LR
 
 ### LocalSource 和 LocalTarget
 
-AIO 流水线 traits `SourceReader` 和 `TargetWriter` 在 `src/backup/aio/transport.rs` 中为本地文件系统 I/O 实现。
+AIO 流水线 traits `SourceReader` 和 `TargetWriter` 在 `crates/fpt-transfer/src/backup/aio/transport.rs` 中为本地文件系统 I/O 实现。
 
 **LocalSource** 通过在生成的线程上进行阻塞 I/O 读取文件数据。
 

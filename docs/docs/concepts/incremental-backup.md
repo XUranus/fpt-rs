@@ -29,10 +29,10 @@ flowchart TD
 
 ## Diff Types
 
-The diff engine (`src/scanner/metadata/diff.rs`) classifies every entry into one of five categories:
+The diff engine (`crates/fpt-scanner/src/scanner/metadata/diff.rs`) classifies every entry into one of five categories:
 
 ```rust
-// src/scanner/metadata/diff.rs
+// crates/fpt-scanner/src/scanner/metadata/diff.rs
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DiffType {
     New,            // Entry exists in current but not in previous
@@ -53,10 +53,10 @@ pub enum DiffType {
 
 ## Cache Entries -- The Diff Index
 
-The diff engine does not load full `FileMeta` / `DirMeta` for every entry. Instead, it works with compact, fixed-size **cache entries** stored in sorted binary files (`src/scanner/metadata/filecache.rs`):
+The diff engine does not load full `FileMeta` / `DirMeta` for every entry. Instead, it works with compact, fixed-size **cache entries** stored in sorted binary files (`crates/fpt-scanner/src/scanner/metadata/filecache.rs`):
 
 ```rust
-// src/scanner/metadata/filecache.rs
+// crates/fpt-scanner/src/scanner/metadata/filecache.rs
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileCacheEntry {
     pub id: u64,                // inode / file index
@@ -83,7 +83,7 @@ pub struct DirCacheEntry {
 Both implement the `FixedSize` trait for direct positional access:
 
 ```rust
-// src/scanner/metadata/filecache.rs
+// crates/fpt-scanner/src/scanner/metadata/filecache.rs
 pub trait FixedSize {
     const SIZE: usize;
 }
@@ -100,7 +100,7 @@ bytes. Excluding `atime` avoids spurious “modified” results caused by reads
 during backup/scan.
 
 ```rust
-// src/scanner/metadata/filecache.rs
+// crates/fpt-scanner/src/scanner/metadata/filecache.rs
 impl From<FileMeta> for FileCacheEntry {
     fn from(fmeta: FileMeta) -> Self {
         let bytes = bincode::serialize(&fmeta).expect("Failed to serialize FileMeta");
@@ -122,10 +122,10 @@ A hash mismatch is a strong signal that the entry changed. Two entries with the 
 
 ## The IncrementalDiff Algorithm
 
-The `IncrementalDiff` struct (`src/scanner/metadata/diff.rs`) performs the diff in two passes:
+The `IncrementalDiff` struct (`crates/fpt-scanner/src/scanner/metadata/diff.rs`) performs the diff in two passes:
 
 ```rust
-// src/scanner/metadata/diff.rs
+// crates/fpt-scanner/src/scanner/metadata/diff.rs
 pub struct IncrementalDiff {
     prev_dcache: BTreeMap<u64, DirCacheEntry>,  // inode -> entry
     curr_dcache: BTreeMap<u64, DirCacheEntry>,
@@ -139,7 +139,7 @@ pub struct IncrementalDiff {
 Both the previous and current `dcache` files are loaded into `BTreeMap`s (sorted by inode `id`) and compared using a heap-based merge:
 
 ```rust
-// src/scanner/metadata/diff.rs
+// crates/fpt-scanner/src/scanner/metadata/diff.rs
 fn heap_diff<T, K: Ord + Copy>(
     left: &[T],
     right: &[T],
@@ -192,7 +192,7 @@ flowchart LR
 For each modified directory, the file lists are loaded from `fcache` using `DirCacheEntry.fcache_fid` and `fcache_offset` pointers, keyed by file name:
 
 ```rust
-// src/scanner/metadata/diff.rs -- abbreviated
+// crates/fpt-scanner/src/scanner/metadata/diff.rs -- abbreviated
 fn diff_directory_files(&self, prev_dir, curr_dir, dir_path, ...) -> io::Result<DirectoryFileDiff> {
     let prev_files: BTreeMap<String, FileCacheEntry> = self.load_directory_files(prev_dir, true);
     let curr_files: BTreeMap<String, FileCacheEntry> = self.load_directory_files(curr_dir, false);
@@ -238,7 +238,7 @@ File names are resolved by loading the full `FileMeta` from the metadata reposit
 The `generate_control_files()` method produces two delta control files:
 
 ```rust
-// src/scanner/metadata/diff.rs
+// crates/fpt-scanner/src/scanner/metadata/diff.rs
 pub fn generate_control_files(
     &self,
     copy_file_path: &Path,
@@ -285,7 +285,7 @@ These are the same binary format as full backup control files, so the backup pip
 ## DiffStats
 
 ```rust
-// src/scanner/metadata/diff.rs
+// crates/fpt-scanner/src/scanner/metadata/diff.rs
 pub struct DiffStats {
     pub new_dirs: u64,
     pub modified_dirs: u64,
@@ -301,7 +301,7 @@ pub struct DiffStats {
 The main entry point for incremental backup is `generate_incremental_control_files()`:
 
 ```rust
-// src/scanner/metadata/diff.rs
+// crates/fpt-scanner/src/scanner/metadata/diff.rs
 pub fn generate_incremental_control_files(
     prev_meta_dir: Option<&Path>,
     curr_meta_dir: &Path,

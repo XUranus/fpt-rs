@@ -156,7 +156,7 @@ if scan_option.meta_option.skip_entries.contains(&entry_name) {
 ### LocalSource and LocalTarget
 
 The AIO pipeline traits `SourceReader` and `TargetWriter` are implemented for
-local filesystem I/O in `src/backup/aio/transport.rs`:
+local filesystem I/O in `crates/fpt-transfer/src/backup/aio/transport.rs`:
 
 **LocalSource** reads file data via blocking I/O on a spawned thread:
 
@@ -294,8 +294,8 @@ directory mtimes.
 
 ### Phase Implementation
 
-All three phases are implemented in `crates/fpt-transfer/src/backup/local/phases_impl.rs` via the
-`PostCopyPhases` trait (`src/backup/aio/phases_trait.rs`):
+All three phases are implemented in `crates/fpt-transfer/crates/fpt-transfer/src/backup/local/phases_impl.rs` via the
+`PostCopyPhases` trait (`crates/fpt-transfer/src/backup/aio/phases_trait.rs`):
 
 ```rust
 pub trait PostCopyPhases: Send + Sync {
@@ -333,8 +333,8 @@ D_REPO (staging) --> read_local_file_chunk() --> write_local_file_chunk() --> ta
 
 ### RestoreOps Implementation
 
-The `LocalRestoreOps` struct (`crates/fpt-transfer/src/backup/local/restore_ops.rs`) implements
-the `RestoreOps` trait (`src/backup/aio/restore_ops.rs`):
+The `LocalRestoreOps` struct (`crates/fpt-transfer/crates/fpt-transfer/src/backup/local/restore_ops.rs`) implements
+the `RestoreOps` trait (`crates/fpt-transfer/src/backup/aio/restore_ops.rs`):
 
 ```rust
 /// Transport-specific operations needed during restore.
@@ -360,15 +360,15 @@ metadata through their own transport-specific mechanisms during write operations
 | File                               | Purpose                                    |
 |------------------------------------|--------------------------------------------|
 | `src/local/scanner.rs`            | BIO directory traversal with worker pool   |
-| `src/backup/aio/transport.rs`      | `SourceReader`/`TargetWriter` traits + `LocalSource`/`LocalTarget` |
-| `src/backup/aio/local_fs.rs`       | `read_local_file_chunk()`, `write_local_file_chunk()` |
-| `src/backup/aio/phases_trait.rs`   | `PostCopyPhases` trait definition          |
-| `src/backup/aio/restore_ops.rs`    | `RestoreOps` trait definition              |
-| `src/backup/copy_block.rs`         | `CopyBlock` transfer unit                  |
-| `crates/fpt-transfer/src/backup/local/hardlink.rs`    | Hardlink creation phase                    |
-| `crates/fpt-transfer/src/backup/local/delete.rs`      | Delete phase                               |
-| `crates/fpt-transfer/src/backup/local/mtime.rs`       | Mtime restoration phase                    |
-| `crates/fpt-transfer/src/backup/local/phases_impl.rs` | `PostCopyPhases` trait implementation      |
-| `crates/fpt-transfer/src/backup/local/restore_ops.rs` | `RestoreOps` trait implementation          |
+| `crates/fpt-transfer/src/backup/aio/transport.rs`      | `SourceReader`/`TargetWriter` traits + `LocalSource`/`LocalTarget` |
+| `crates/fpt-transfer/src/backup/aio/local_fs.rs`       | `read_local_file_chunk()`, `write_local_file_chunk()` |
+| `crates/fpt-transfer/src/backup/aio/phases_trait.rs`   | `PostCopyPhases` trait definition          |
+| `crates/fpt-transfer/src/backup/aio/restore_ops.rs`    | `RestoreOps` trait definition              |
+| `crates/fpt-transfer/src/backup/copy_block.rs`         | `CopyBlock` transfer unit                  |
+| `crates/fpt-transfer/crates/fpt-transfer/src/backup/local/hardlink.rs`    | Hardlink creation phase                    |
+| `crates/fpt-transfer/crates/fpt-transfer/src/backup/local/delete.rs`      | Delete phase                               |
+| `crates/fpt-transfer/crates/fpt-transfer/src/backup/local/mtime.rs`       | Mtime restoration phase                    |
+| `crates/fpt-transfer/crates/fpt-transfer/src/backup/local/phases_impl.rs` | `PostCopyPhases` trait implementation      |
+| `crates/fpt-transfer/crates/fpt-transfer/src/backup/local/restore_ops.rs` | `RestoreOps` trait implementation          |
 | `src/local/fstat.rs`              | File stat helpers                          |
 | `src/local/fwrite_meta.rs`        | Metadata write helpers                     |

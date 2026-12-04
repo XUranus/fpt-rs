@@ -21,7 +21,7 @@ graph TD
         FPTSERVER["fptserver (1359 行)<br/>服务器守护进程"]
     end
 
-    subgraph Frame["第 4 层 -- 框架层 (src/job/)"]
+    subgraph Frame["第 4 层 -- 框架层 (crates/fpt-transfer/src/job/)"]
         BACKUPJOB["FileBackupJob<br/>四阶段编排器"]
         RESTOREJOB["FileRestoreJob<br/>恢复编排器"]
         SCANJOB["ScanJob<br/>传输调度"]
@@ -33,7 +33,7 @@ graph TD
         TRAITS["BackupRestoreJob trait<br/>统一生命周期"]
     end
 
-    subgraph Backup["第 3 层 -- 备份引擎 (src/backup/)"]
+    subgraph Backup["第 3 层 -- 备份引擎 (crates/fpt-transfer/src/backup/)"]
         ORCHESTRATOR["spawn_backup()<br/>通用编排器"]
         PIPELINE["run_restore_copy_pipeline()<br/>通用恢复"]
         COPYPLAN["produce_copy_plan()<br/>条目迭代器"]
@@ -45,7 +45,7 @@ graph TD
         STATS["BackupStats / RestoreStats<br/>指标"]
     end
 
-    subgraph Scanner["第 2 层 -- 扫描引擎 (src/scanner/)"]
+    subgraph Scanner["第 2 层 -- 扫描引擎 (crates/fpt-scanner/src/scanner/)"]
         SC_ENGINE["scanner::engine<br/>共享脚手架"]
         SC_AIO["AsyncDirScanner trait<br/>NFS/SMB 的 AIO"]
         SC_BIO["engine::bio<br/>本地阻塞扫描"]
@@ -85,7 +85,7 @@ graph TD
 
 ### 第 2 层 -- 扫描引擎
 
-扫描引擎（`src/scanner/`）遍历源文件系统并产生：
+扫描引擎（`crates/fpt-scanner/src/scanner/`）遍历源文件系统并产生：
 
 - **元数据文件**（`M_REPO/meta/`）：二进制编码的 `FileMeta` 和 `DirMeta` 记录，描述每个文件和目录。
 - **控制文件**（`C_REPO/ctrl/`）：二进制编码的指令文件，列出需要复制、硬链接、删除或时间修正的内容。
@@ -97,7 +97,7 @@ graph TD
 
 两种模式产生相同的 `DirBatchScanResult` 数据结构，该结构通过 `BlockingQueue` 流转到元数据写入线程。
 
-核心扫描输出单元定义在 `src/scanner/models.rs:30`：
+核心扫描输出单元定义在 `crates/fpt-scanner/src/scanner/models.rs:30`：
 
 ```rust
 #[derive(Deserialize, Serialize, Debug, Clone, Default)]
@@ -111,7 +111,7 @@ pub struct DirBatchScanResult {
 
 ### 第 3 层 -- 备份引擎
 
-备份引擎（`src/backup/`）读取控制文件和元数据，然后编排实际的数据复制：
+备份引擎（`crates/fpt-transfer/src/backup/`）读取控制文件和元数据，然后编排实际的数据复制：
 
 - **复制计划**：读取控制文件并产生 `CopyPlanEntry` 项（目录或文件）。
 - **AIO 流水线**：对于远程目标，使用 `SourceReader` + `TargetWriter` traits 以 `CopyBlock` 单元传输数据。
@@ -121,14 +121,14 @@ pub struct DirBatchScanResult {
 
 ### 第 4 层 -- 框架层（编排）
 
-框架层（`src/job/`）是顶层编排器。它通过 `BackupRestoreJob` trait 管理备份和恢复作业的**完整生命周期**。
+框架层（`crates/fpt-transfer/src/job/`）是顶层编排器。它通过 `BackupRestoreJob` trait 管理备份和恢复作业的**完整生命周期**。
 
 四个阶段是：
 
-1. **前置条件**（`src/job/prereq.rs`）：验证源/目标可访问性。
-2. **扫描**（`src/job/scan.rs`）：根据源 `DataLocation` 委派给适当的扫描器。
-3. **子任务**（`src/job/subtask.rs`）：将控制文件拆分为并行子任务，每个由传输特定的备份执行器处理。
-4. **后置作业**（`src/job/postjob.rs`）：写入 `manifest.json`，将元数据和控制仓库上传到远程目标。
+1. **前置条件**（`crates/fpt-transfer/src/job/prereq.rs`）：验证源/目标可访问性。
+2. **扫描**（`crates/fpt-transfer/src/job/scan.rs`）：根据源 `DataLocation` 委派给适当的扫描器。
+3. **子任务**（`crates/fpt-transfer/src/job/subtask.rs`）：将控制文件拆分为并行子任务，每个由传输特定的备份执行器处理。
+4. **后置作业**（`crates/fpt-transfer/src/job/postjob.rs`）：写入 `manifest.json`，将元数据和控制仓库上传到远程目标。
 
 ## 关键设计原则
 

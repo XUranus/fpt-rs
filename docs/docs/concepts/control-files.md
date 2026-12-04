@@ -37,10 +37,10 @@ block-beta
 
 ## ControlFileHeader
 
-The header is defined in `src/scanner/metadata/control_codec.rs`:
+The header is defined in `crates/fpt-scanner/src/scanner/metadata/control_codec.rs`:
 
 ```rust
-// src/scanner/metadata/control_codec.rs
+// crates/fpt-scanner/src/scanner/metadata/control_codec.rs
 pub const CONTROL_HEADER_SIZE: usize = 4096;
 pub const CONTROL_VERSION_V3: u32 = 3;
 
@@ -60,10 +60,10 @@ pub struct ControlFileHeader {
 
 ### Header Writing
 
-The header is written as ASCII key-value pairs (`src/scanner/metadata/control_codec.rs`):
+The header is written as ASCII key-value pairs (`crates/fpt-scanner/src/scanner/metadata/control_codec.rs`):
 
 ```rust
-// src/scanner/metadata/control_codec.rs
+// crates/fpt-scanner/src/scanner/metadata/control_codec.rs
 fn write_header_block(file: &mut File, magic: &str, header: &ControlFileHeader) -> io::Result<()> {
     let mut text = String::new();
     text.push_str(magic);
@@ -93,7 +93,7 @@ The header is written at file creation (with zero counts) and **rewritten** at f
 ### Header Reading
 
 ```rust
-// src/scanner/metadata/control_codec.rs
+// crates/fpt-scanner/src/scanner/metadata/control_codec.rs
 pub(crate) fn open_record_reader<P: AsRef<Path>>(
     path: P,
     expected_magic: &str,
@@ -107,10 +107,10 @@ pub(crate) fn open_record_reader<P: AsRef<Path>>(
 
 ## Record Format
 
-Each record is length-prefixed (`src/scanner/metadata/control_codec.rs`):
+Each record is length-prefixed (`crates/fpt-scanner/src/scanner/metadata/control_codec.rs`):
 
 ```rust
-// src/scanner/metadata/control_codec.rs
+// crates/fpt-scanner/src/scanner/metadata/control_codec.rs
 pub(crate) fn write_record(writer: &mut BufWriter<File>, payload: &[u8]) -> io::Result<()> {
     let len = u32::try_from(payload.len())?;
     writer.write_all(&len.to_le_bytes())?;  // 4-byte LE length
@@ -137,10 +137,10 @@ The 4-byte little-endian length prefix includes only the payload size, not the p
 
 ## Binary Field Helpers
 
-The codec provides little-endian field serialization helpers (`src/scanner/metadata/control_codec.rs`):
+The codec provides little-endian field serialization helpers (`crates/fpt-scanner/src/scanner/metadata/control_codec.rs`):
 
 ```rust
-// src/scanner/metadata/control_codec.rs
+// crates/fpt-scanner/src/scanner/metadata/control_codec.rs
 pub(crate) fn put_u8(buf: &mut Vec<u8>, value: u8) { buf.push(value); }
 pub(crate) fn put_u16(buf: &mut Vec<u8>, value: u16) { buf.extend_from_slice(&value.to_le_bytes()); }
 pub(crate) fn put_u32(buf: &mut Vec<u8>, value: u32) { buf.extend_from_slice(&value.to_le_bytes()); }
@@ -230,7 +230,7 @@ When the scanner uses multiple writer threads, control files can be **sharded** 
 
 ## Implementation
 
-The control file codec is implemented in `src/scanner/metadata/control_codec.rs` with shared helpers:
+The control file codec is implemented in `crates/fpt-scanner/src/scanner/metadata/control_codec.rs` with shared helpers:
 
 | Function | Description |
 |---|---|

@@ -22,17 +22,17 @@ This guide explains how to tune fpt-rs for maximum throughput by adjusting worke
 
 :::info Source of defaults
 These defaults come directly from the source code. The scan-level defaults are
-defined in `src/scanner/options.rs` and the backup-level defaults in
-`src/backup.rs`. See the sections below for exact values.
+defined in `crates/fpt-scanner/src/scanner/options.rs` and the backup-level defaults in
+`crates/fpt-transfer/src/backup.rs`. See the sections below for exact values.
 :::
 
-### Scan-Level Defaults (from `src/scanner/options.rs`)
+### Scan-Level Defaults (from `crates/fpt-scanner/src/scanner/options.rs`)
 
-The `ScanOption::default()` implementation at `src/scanner/options.rs:236`
+The `ScanOption::default()` implementation at `crates/fpt-scanner/src/scanner/options.rs:236`
 sets these values:
 
 ```rust
-// src/scanner/options.rs
+// crates/fpt-scanner/src/scanner/options.rs
 impl Default for ScanOption {
     fn default() -> Self {
         Self {
@@ -57,11 +57,11 @@ impl Default for ScanOption {
 }
 ```
 
-The `MetaScanOption::default()` at `src/scanner/options.rs:218` disables
+The `MetaScanOption::default()` at `crates/fpt-scanner/src/scanner/options.rs:218` disables
 expensive metadata collection by default:
 
 ```rust
-// src/scanner/options.rs
+// crates/fpt-scanner/src/scanner/options.rs
 impl Default for MetaScanOption {
     fn default() -> Self {
         Self {
@@ -81,10 +81,10 @@ impl Default for MetaScanOption {
 }
 ```
 
-The `ShardOption::default()` at `src/scanner/options.rs:206`:
+The `ShardOption::default()` at `crates/fpt-scanner/src/scanner/options.rs:206`:
 
 ```rust
-// src/scanner/options.rs
+// crates/fpt-scanner/src/scanner/options.rs
 impl Default for ShardOption {
     fn default() -> Self {
         Self {
@@ -98,25 +98,25 @@ impl Default for ShardOption {
 }
 ```
 
-### Aggregate Defaults (from `src/scanner/options.rs`)
+### Aggregate Defaults (from `crates/fpt-scanner/src/scanner/options.rs`)
 
-The aggregate-related constants are defined at `src/scanner/options.rs:21`:
+The aggregate-related constants are defined at `crates/fpt-scanner/src/scanner/options.rs:21`:
 
 ```rust
-// src/scanner/options.rs
+// crates/fpt-scanner/src/scanner/options.rs
 pub const DEFAULT_MAX_AGGREGATE_BLOB_SIZE: u64 = 64 * 1024 * 1024; // 64 MB
 pub const DEFAULT_AGGREGATE_FILE_THRESHOLD: u64 = 1024 * 1024;     // 1 MB
 pub const DEFAULT_SCAN_QUEUE_CAPACITY: usize = 1000;
 pub const DEFAULT_MPSC_CHANNEL_CAPACITY: usize = 256;
 ```
 
-### Backup-Level Defaults (from `src/backup.rs`)
+### Backup-Level Defaults (from `crates/fpt-transfer/src/backup.rs`)
 
-The `BackupOption` at `src/backup.rs` uses a builder pattern. The copy buffer
+The `BackupOption` at `crates/fpt-transfer/src/backup.rs` uses a builder pattern. The copy buffer
 size is clamped between 256 KB and 4 MB:
 
 ```rust
-// src/backup/aio/transport.rs
+// crates/fpt-transfer/src/backup/aio/transport.rs
 pub const DEFAULT_COPY_BUFFER_SIZE: usize = 1024 * 1024; // 1 MB
 
 pub fn clamp_copy_buffer_size(size: usize) -> usize {

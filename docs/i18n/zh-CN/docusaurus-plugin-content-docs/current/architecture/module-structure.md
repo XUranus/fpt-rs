@@ -35,6 +35,7 @@ pub mod smb;
 crates/fpt-core       共享类型、重试/失败处理、工具与日志
 crates/fpt-scanner    文件系统遍历、元数据与控制文件编码
 crates/fpt-transfer   本地/NFS/SMB 传输管线、备份/恢复作业
+crates/fpt-service    Agent、storage/FSM、ProtectManager、ProtectServer、auth/TLS
 crates/repoclone      支持 reflink 的目录复制工具
 fpt (src/)            Agent/FSM/ProtectManager/Server 服务、CLI、二进制
 ```
@@ -49,20 +50,20 @@ graph TD
         LIB["lib.rs (14 行)"]
     end
 
-    subgraph SCANNER["scanner/ (src/scanner.rs, 220 行)"]
-        SC_ENGINE["engine/ (src/scanner/engine.rs, 405 行)"]
+    subgraph SCANNER["scanner/ (crates/fpt-scanner/src/scanner.rs, 220 行)"]
+        SC_ENGINE["engine/ (crates/fpt-scanner/src/scanner/engine.rs, 405 行)"]
         SC_OPTIONS["options.rs (460 行)<br/>ScanOption"]
         SC_MODELS["models.rs (153 行)<br/>DirBatchScanResult"]
     end
 
-    subgraph BACKUP["backup/ (src/backup.rs, 1075 行)"]
+    subgraph BACKUP["backup/ (crates/fpt-transfer/src/backup.rs, 1075 行)"]
         BK_TRANSPORT["transport.rs (137 行)<br/>SourceReader, TargetWriter"]
         BK_FCB["fcb.rs (131 行)<br/>FileControlBlock"]
         BK_COPY_BLOCK["copy_block.rs (77 行)<br/>CopyBlock"]
         BK_RESTORE["restore_pipeline.rs (382 行)<br/>run_restore_copy_pipeline()"]
     end
 
-    subgraph FRAME["frame/ (src/job.rs, 120 行)"]
+    subgraph FRAME["frame/ (crates/fpt-transfer/src/job.rs, 120 行)"]
         FR_BACKUP_JOB["backup_job.rs (437 行)<br/>FileBackupJob"]
         FR_RESTORE_JOB["restore_job.rs (330 行)<br/>RestoreJob"]
         FR_LOCATION["location.rs (212 行)<br/>DataLocation 枚举"]

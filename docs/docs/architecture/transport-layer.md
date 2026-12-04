@@ -10,7 +10,7 @@ The transport layer is the foundation of fpt-rs's pluggable architecture. It def
 
 ## DataLocation
 
-`DataLocation` is the enum that describes **where user data lives**. Defined at `src/job/location.rs:17`:
+`DataLocation` is the enum that describes **where user data lives**. Defined at `crates/fpt-transfer/src/core/location.rs:17`:
 
 ```rust
 /// Where the user's data lives -- local path, NFS export, or SMB share.
@@ -72,7 +72,7 @@ classDiagram
     DataLocation --> SmbLocation
 ```
 
-`DataLocation` serves as the **dispatch key** throughout the frame layer. The `ScanJob::run()` method at `src/job/scan.rs` matches on it to select the correct transport:
+`DataLocation` serves as the **dispatch key** throughout the frame layer. The `ScanJob::run()` method at `crates/fpt-transfer/src/job/scan.rs` matches on it to select the correct transport:
 
 ```rust
 pub fn run(&self) -> Result<ScanStats, ScanError> {
@@ -84,7 +84,7 @@ pub fn run(&self) -> Result<ScanStats, ScanError> {
 }
 ```
 
-Key helper methods on `DataLocation` (from `src/job/location.rs`):
+Key helper methods on `DataLocation` (from `crates/fpt-transfer/src/core/location.rs`):
 
 - `base_path()` (line 158): Returns the effective root path for path-stripping -- `PathBuf` for local, `{export}/{sub_path}` for NFS, `synthetic_root()` for SMB.
 - `display_string()` (line 133): Human-readable display string used in logs and manifests.
@@ -95,7 +95,7 @@ Key helper methods on `DataLocation` (from `src/job/location.rs`):
 
 ### AsyncDirScanner
 
-Defined at `src/scanner/engine/aio.rs:27`, this trait abstracts over protocol-specific async directory scanners. Both NFS and SMB scanners implement it via adapter structs.
+Defined at `crates/fpt-scanner/src/scanner/engine/aio.rs:27`, this trait abstracts over protocol-specific async directory scanners. Both NFS and SMB scanners implement it via adapter structs.
 
 ```rust
 /// A trait abstracting over protocol-specific async directory scanners.
@@ -150,7 +150,7 @@ classDiagram
     SmbScanAdapter --> SmbScanner
 ```
 
-The `run_aio_scan()` function (`src/scanner/engine/aio.rs:60`) provides the shared scaffolding for all async scanners:
+The `run_aio_scan()` function (`crates/fpt-scanner/src/scanner/engine/aio.rs:60`) provides the shared scaffolding for all async scanners:
 
 ```rust
 pub async fn run_aio_scan<S>(scanner: S, scan_option: ScanOption) -> Result<AioScanResult, String>
@@ -182,7 +182,7 @@ where
 
 ### SourceReader
 
-Defined at `src/backup/aio/transport.rs:22`, this trait reads data from a source filesystem.
+Defined at `crates/fpt-transfer/src/backup/aio/transport.rs:22`, this trait reads data from a source filesystem.
 
 ```rust
 pub trait SourceReader: Clone + Send + Sync + 'static {
@@ -199,7 +199,7 @@ pub trait SourceReader: Clone + Send + Sync + 'static {
 
 The `read_block()` method takes a `CopyBlock` and returns it with the `data` field populated and `src_offset` advanced. The `is_last` flag indicates when the entire file has been read.
 
-**Concrete implementation -- `LocalSource`** (`src/backup/aio/transport.rs:61`):
+**Concrete implementation -- `LocalSource`** (`crates/fpt-transfer/src/backup/aio/transport.rs:61`):
 
 ```rust
 #[derive(Clone)]
@@ -261,7 +261,7 @@ impl SourceReader for NfsSource {
 
 ### TargetWriter
 
-Also defined at `src/backup/aio/transport.rs:33`, this trait writes data to a target filesystem.
+Also defined at `crates/fpt-transfer/src/backup/aio/transport.rs:33`, this trait writes data to a target filesystem.
 
 ```rust
 pub trait TargetWriter: Clone + Send + Sync + 'static {
@@ -292,7 +292,7 @@ pub trait TargetWriter: Clone + Send + Sync + 'static {
 }
 ```
 
-**Concrete implementation -- `LocalTarget`** (`src/backup/aio/transport.rs:94`):
+**Concrete implementation -- `LocalTarget`** (`crates/fpt-transfer/src/backup/aio/transport.rs:94`):
 
 ```rust
 #[derive(Clone)]
@@ -379,7 +379,7 @@ impl TargetWriter for SmbTarget {
 
 ### PostCopyPhases
 
-Defined at `src/backup/aio/phases_trait.rs:17`, this trait runs post-copy phases (delete, hardlink, mtime) on the target. All methods have default no-op implementations.
+Defined at `crates/fpt-transfer/src/backup/aio/phases_trait.rs:17`, this trait runs post-copy phases (delete, hardlink, mtime) on the target. All methods have default no-op implementations.
 
 ```rust
 /// Post-copy phases that a backup target must support.
@@ -437,7 +437,7 @@ impl PostCopyPhases for NfsPostCopyPhases {
 }
 ```
 
-**Concrete implementation -- `LocalPostCopyPhases`** (`crates/fpt-transfer/src/backup/local/phases_impl.rs:12`):
+**Concrete implementation -- `LocalPostCopyPhases`** (`crates/fpt-transfer/crates/fpt-transfer/src/backup/local/phases_impl.rs:12`):
 
 ```rust
 pub struct LocalPostCopyPhases;
@@ -461,7 +461,7 @@ impl PostCopyPhases for LocalPostCopyPhases {
 
 ### RestoreOps
 
-Defined at `src/backup/aio/restore_ops.rs:16`, this trait provides restore-specific operations.
+Defined at `crates/fpt-transfer/src/backup/aio/restore_ops.rs:16`, this trait provides restore-specific operations.
 
 ```rust
 /// Transport-specific operations needed during restore.
@@ -571,10 +571,10 @@ classDiagram
 The native transport uses direct POSIX/Win32 syscalls. It does not need a connection pool.
 
 - **Scanner**: `LocalFileScanner` (511 lines, `src/local/scanner.rs`) uses the BIO engine (blocking OS threads). Does not implement `AsyncDirScanner` -- it has its own `scan()` method that returns `ScanStats` directly.
-- **SourceReader**: `LocalSource` reads file chunks via `task::spawn_blocking()` wrapping `read_local_file_chunk()` (`src/backup/aio/local_fs.rs`).
+- **SourceReader**: `LocalSource` reads file chunks via `task::spawn_blocking()` wrapping `read_local_file_chunk()` (`crates/fpt-transfer/src/backup/aio/local_fs.rs`).
 - **TargetWriter**: `LocalTarget` writes file chunks via `task::spawn_blocking()` wrapping `write_local_file_chunk()`.
 - **PostCopyPhases**: `LocalPostCopyPhases` reads hardlink/delete/mtime control files and applies them directly via `std::fs`.
-- **RestoreOps**: `LocalRestoreOps` (`crates/fpt-transfer/src/backup/local/restore_ops.rs`) creates symlinks via `std::os::unix::fs::symlink()` and restores permissions/xattrs/ACLs.
+- **RestoreOps**: `LocalRestoreOps` (`crates/fpt-transfer/crates/fpt-transfer/src/backup/local/restore_ops.rs`) creates symlinks via `std::os::unix::fs::symlink()` and restores permissions/xattrs/ACLs.
 
 ### NFS (NFSv3)
 
@@ -598,7 +598,7 @@ The SMB transport uses an async SMB client for Windows shares and Samba servers.
 
 ## How Transports Are Selected
 
-The frame layer selects the transport at multiple points. The `BackupTarget` enum (`src/backup/aio/target.rs:17`) dispatches post-copy phases:
+The frame layer selects the transport at multiple points. The `BackupTarget` enum (`crates/fpt-transfer/src/backup/aio/target.rs:17`) dispatches post-copy phases:
 
 ```rust
 pub async fn run_post_copy_phases(&self, ctrl_dir, source_dir_base, target_prefix,
@@ -665,7 +665,7 @@ graph TD
 
 ## CopyBlock: The Transfer Unit
 
-`CopyBlock` (`src/backup/copy_block.rs:14`) is the common data unit that flows between `SourceReader` and `TargetWriter`:
+`CopyBlock` (`crates/fpt-transfer/src/backup/copy_block.rs:14`) is the common data unit that flows between `SourceReader` and `TargetWriter`:
 
 ```rust
 pub struct CopyBlock {

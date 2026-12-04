@@ -11,10 +11,10 @@ A hardlink is a directory entry that shares the same inode (and therefore the sa
 
 The scanner detects hardlinks by examining each file's link count (`nlink` on Unix, `GetFileInformationByHandle` on Windows). Files with `nlink > 1` are potential hardlink candidates.
 
-During scanning, the scanner maintains an in-memory `HardlinkIndex` (`src/scanner/metadata/hardlink.rs`) that groups files by `(device, inode)`:
+During scanning, the scanner maintains an in-memory `HardlinkIndex` (`crates/fpt-scanner/src/scanner/metadata/hardlink.rs`) that groups files by `(device, inode)`:
 
 ```rust
-// src/scanner/metadata/hardlink.rs
+// crates/fpt-scanner/src/scanner/metadata/hardlink.rs
 #[derive(Debug, Default)]
 pub struct HardlinkIndex {
     inode_map: HashMap<(u64, u64), usize>,  // (device, inode) -> group index
@@ -33,7 +33,7 @@ pub struct HardlinkGroup {
 The `add_file()` method groups files by inode:
 
 ```rust
-// src/scanner/metadata/hardlink.rs
+// crates/fpt-scanner/src/scanner/metadata/hardlink.rs
 impl HardlinkIndex {
     pub fn add_file(
         &mut self,
@@ -78,7 +78,7 @@ flowchart TD
 The `HardlinkIndex` can be serialized to a control file:
 
 ```rust
-// src/scanner/metadata/hardlink.rs
+// crates/fpt-scanner/src/scanner/metadata/hardlink.rs
 impl HardlinkIndex {
     pub fn write_to_file<P: AsRef<Path>>(&self, path: P) -> io::Result<()> {
         let mut writer = HardlinkControlFileWriter::new(path)?;
@@ -103,12 +103,12 @@ impl HardlinkIndex {
 
 ## Control File Format
 
-The `hardlink.txt` binary file uses the standard control file codec (`src/scanner/metadata/hardlink.rs`). The magic identifier is `#FPT_HARDLINK_CTRL_FILE`.
+The `hardlink.txt` binary file uses the standard control file codec (`crates/fpt-scanner/src/scanner/metadata/hardlink.rs`). The magic identifier is `#FPT_HARDLINK_CTRL_FILE`.
 
 ### Data Structures
 
 ```rust
-// src/scanner/metadata/hardlink.rs
+// crates/fpt-scanner/src/scanner/metadata/hardlink.rs
 const HARDLINK_MAGIC: &str = "#FPT_HARDLINK_CTRL_FILE";
 const RECORD_TYPE_INODE: u8 = 1;
 const RECORD_TYPE_FILE: u8 = 2;
@@ -162,7 +162,7 @@ Each record is length-prefixed (4-byte little-endian length, then payload). The 
 Written by `write_inode()`:
 
 ```rust
-// src/scanner/metadata/hardlink.rs
+// crates/fpt-scanner/src/scanner/metadata/hardlink.rs
 pub fn write_inode(&mut self, entry: &HardlinkInodeEntry) -> io::Result<()> {
     let mut payload = Vec::with_capacity(1 + 8 + 8 + 4);
     put_u8(&mut payload, RECORD_TYPE_INODE);   // 1 byte
@@ -186,7 +186,7 @@ pub fn write_inode(&mut self, entry: &HardlinkInodeEntry) -> io::Result<()> {
 Written by `write_file()`:
 
 ```rust
-// src/scanner/metadata/hardlink.rs
+// crates/fpt-scanner/src/scanner/metadata/hardlink.rs
 pub fn write_file(&mut self, entry: &HardlinkFileEntry) -> io::Result<()> {
     let path = entry.path.as_bytes();
     let mut payload = Vec::with_capacity(1 + 4 + 4 + 4 + path.len());
@@ -213,7 +213,7 @@ pub fn write_file(&mut self, entry: &HardlinkFileEntry) -> io::Result<()> {
 The `HardlinkControlFileReader` implements `Iterator` for streaming reads:
 
 ```rust
-// src/scanner/metadata/hardlink.rs
+// crates/fpt-scanner/src/scanner/metadata/hardlink.rs
 impl Iterator for HardlinkControlFileReader {
     type Item = io::Result<HardlinkEntry>;
 

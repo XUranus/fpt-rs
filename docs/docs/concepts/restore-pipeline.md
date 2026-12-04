@@ -41,10 +41,10 @@ flowchart TD
 
 ## RestoreOption
 
-The restore pipeline is configured via `RestoreOption` (`src/backup.rs`):
+The restore pipeline is configured via `RestoreOption` (`crates/fpt-transfer/src/backup.rs`):
 
 ```rust
-// src/backup.rs
+// crates/fpt-transfer/src/backup.rs
 pub struct RestoreOption {
     pub source_dir_base: PathBuf,       // backup repository location
     pub original_source_base: PathBuf,  // original source path from manifest
@@ -74,10 +74,10 @@ let option = RestoreOption::new(source_dir, original_source, target, meta_dir, c
 
 ## RestorePolicy
 
-When the restore target is a local directory, `RestorePolicy` (`src/backup.rs`) controls how existing files are handled:
+When the restore target is a local directory, `RestorePolicy` (`crates/fpt-transfer/src/backup.rs`) controls how existing files are handled:
 
 ```rust
-// src/backup.rs
+// crates/fpt-transfer/src/backup.rs
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RestorePolicy {
     Replace,    // Always overwrite (default)
@@ -109,17 +109,17 @@ impl RestorePolicy {
 }
 ```
 
-The policy is enforced by `should_skip_restore()` (`src/backup/restore_pipeline.rs`), which compares the source mtime (from `FileMeta`) with the target file's modification time via `std::fs::metadata`. For non-local targets, `Replace` semantics are always used and a warning is logged if a different policy was requested.
+The policy is enforced by `should_skip_restore()` (`crates/fpt-transfer/src/backup/restore_pipeline.rs`), which compares the source mtime (from `FileMeta`) with the target file's modification time via `std::fs::metadata`. For non-local targets, `Replace` semantics are always used and a warning is logged if a different policy was requested.
 
 ## RestoreSource
 
-The `LocalRepoRestoreSource` (`src/backup/restore_pipeline.rs`) implements the `SourceReader` trait and handles two cases:
+The `LocalRepoRestoreSource` (`crates/fpt-transfer/src/backup/restore_pipeline.rs`) implements the `SourceReader` trait and handles two cases:
 
 1. **Aggregated files** -- Queries the aggregate index (binary or SQLite depending on layout), reads the file's data from the correct blob at the recorded offset and size
 2. **Regular files** -- Reads the file directly from the D_REPO path
 
 ```rust
-// src/backup/restore_pipeline.rs
+// crates/fpt-transfer/src/backup/restore_pipeline.rs
 pub struct LocalRepoRestoreSource {
     pub d_repo_base: PathBuf,
     layout: AggregateLayout,
@@ -140,7 +140,7 @@ An internal `index_cache` avoids re-opening index files for every file lookup.
 The `read_block()` implementation dispatches based on layout:
 
 ```rust
-// src/backup/restore_pipeline.rs -- abbreviated
+// crates/fpt-transfer/src/backup/restore_pipeline.rs -- abbreviated
 impl SourceReader for LocalRepoRestoreSource {
     fn read_block(&self, mut block: CopyBlock) -> BoxFuture<'static, Result<CopyBlock, ...>> {
         Box::pin(async move {
@@ -176,10 +176,10 @@ impl SourceReader for LocalRepoRestoreSource {
 
 ## Concurrency Model
 
-The restore pipeline uses a semaphore-bounded concurrent task model (`src/backup/restore_pipeline.rs`):
+The restore pipeline uses a semaphore-bounded concurrent task model (`crates/fpt-transfer/src/backup/restore_pipeline.rs`):
 
 ```rust
-// src/backup/restore_pipeline.rs -- abbreviated
+// crates/fpt-transfer/src/backup/restore_pipeline.rs -- abbreviated
 pub async fn run_restore_copy_pipeline<T: TargetWriter, R: RestoreOps>(
     control_file: PathBuf,
     meta_dir: PathBuf,
@@ -243,7 +243,7 @@ During restore, symlinks are detected via `meta.common.symlink_target_path`. Whe
 ## RestoreStats
 
 ```rust
-// src/backup.rs
+// crates/fpt-transfer/src/backup.rs
 #[derive(Debug, Default, Clone)]
 pub struct RestoreStats {
     pub files_restored: u64,
@@ -259,10 +259,10 @@ pub struct RestoreStats {
 
 Failed files increment `files_failed` in the `RestoreStats`. The pipeline continues processing remaining entries even when individual files fail. Errors are logged with the logical path and error detail.
 
-The restore task is dispatched by `run_restore_task()` (`src/backup.rs`) which classifies the control file name and routes to the appropriate phase:
+The restore task is dispatched by `run_restore_task()` (`crates/fpt-transfer/src/backup.rs`) which classifies the control file name and routes to the appropriate phase:
 
 ```rust
-// src/backup.rs -- abbreviated
+// crates/fpt-transfer/src/backup.rs -- abbreviated
 fn run_restore_task(option: RestoreOption, stats: Arc<Mutex<RestoreStats>>) -> Result<(), RestoreError> {
     let control_name = option.control_file.file_name()...;
     match classify_control_file_name(&control_name) {

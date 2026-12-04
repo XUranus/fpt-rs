@@ -35,6 +35,7 @@ The project is a Cargo workspace with the following crates:
 crates/fpt-core       shared types, retry/failure handling, utilities, logging
 crates/fpt-scanner    filesystem traversal, metadata, control-file encoding
 crates/fpt-transfer   local/NFS/SMB transfer pipelines, backup/restore jobs
+crates/fpt-service    Agent, storage/FSM, ProtectManager, ProtectServer, auth/TLS
 crates/repoclone      reflink-aware tree copy helper
 fpt (src/)            services (agent/FSM/ProtectManager/server), CLIs, binaries
 ```
@@ -49,8 +50,8 @@ graph TD
         LIB["lib.rs (14 lines)"]
     end
 
-    subgraph SCANNER["scanner/ (src/scanner.rs, 220 lines)"]
-        SC_ENGINE["engine/ (src/scanner/engine.rs, 405 lines)"]
+    subgraph SCANNER["scanner/ (crates/fpt-scanner/src/scanner.rs, 220 lines)"]
+        SC_ENGINE["engine/ (crates/fpt-scanner/src/scanner/engine.rs, 405 lines)"]
         SC_BIO["engine/bio.rs -- Local blocking scan"]
         SC_AIO["engine/aio.rs (153 lines) -- AsyncDirScanner trait"]
         SC_COMMON["engine/common.rs (57 lines) -- Shared helpers"]
@@ -68,7 +69,7 @@ graph TD
         SC_OPTIONS["options.rs (460 lines)<br/>ScanOption"]
     end
 
-    subgraph BACKUP["backup/ (src/backup.rs, 1075 lines)"]
+    subgraph BACKUP["backup/ (crates/fpt-transfer/src/backup.rs, 1075 lines)"]
         BK_AIO["aio/"]
         BK_TRANSPORT["transport.rs (137 lines)<br/>SourceReader, TargetWriter"]
         BK_PIPELINE["pipeline.rs (161 lines)"]
@@ -87,7 +88,7 @@ graph TD
         BK_STATS["stats.rs (160 lines)<br/>BackupStats"]
     end
 
-    subgraph FRAME["frame/ (src/job.rs, 120 lines)"]
+    subgraph FRAME["frame/ (crates/fpt-transfer/src/job.rs, 120 lines)"]
         FR_BACKUP_JOB["backup_job.rs (437 lines)<br/>FileBackupJob"]
         FR_RESTORE_JOB["restore_job.rs (330 lines)<br/>RestoreJob"]
         FR_SCAN["scan.rs (256 lines)<br/>ScanJob"]
@@ -181,7 +182,7 @@ graph TD
 
 The scanner module is responsible for **traversing a filesystem** and producing metadata and control files. It is transport-agnostic at the core: it defines the data structures and processing pipeline, while the actual directory listing is delegated to transport-specific implementations.
 
-The scanner module declaration at `src/scanner.rs:29`:
+The scanner module declaration at `crates/fpt-scanner/src/scanner.rs:29`:
 
 ```rust
 pub(crate) mod engine;
@@ -210,7 +211,7 @@ pub mod options;
 
 ### `backup/` -- Backup Engine
 
-The backup engine reads control files and metadata, then orchestrates data transfer through the transport traits. The module root `src/backup.rs` (1075 lines) contains the `BackupOption`, `BackupTask`, `RestoreOption`, `RestoreTask`, and all restore phase dispatch logic.
+The backup engine reads control files and metadata, then orchestrates data transfer through the transport traits. The module root `crates/fpt-transfer/src/backup.rs` (1075 lines) contains the `BackupOption`, `BackupTask`, `RestoreOption`, `RestoreTask`, and all restore phase dispatch logic.
 
 The AIO submodules are conditionally compiled:
 
@@ -239,7 +240,7 @@ pub(crate) mod aio;
 
 ### `frame/` -- Orchestration Layer
 
-The frame layer manages the **full job lifecycle** and dispatches to the correct transport. The module root is `src/job.rs` (120 lines).
+The frame layer manages the **full job lifecycle** and dispatches to the correct transport. The module root is `crates/fpt-transfer/src/job.rs` (120 lines).
 
 | Submodule | Lines | Responsibility |
 |-----------|-------|---------------|
@@ -419,15 +420,15 @@ This design makes it straightforward to add new transports: implement the traits
 
 | Path | Responsibility |
 |---|---|
-| `src/backup/verify.rs` | SHA-256 backup/restore verification, including chain lookup |
-| `src/scanner/metadata/format.rs` | Meta/Cache 16-byte header, version 2 |
+| `crates/fpt-transfer/src/backup/verify.rs` | SHA-256 backup/restore verification, including chain lookup |
+| `crates/fpt-scanner/src/scanner/metadata/format.rs` | Meta/Cache 16-byte header, version 2 |
 | `src/nfs/download.rs` | NFS copy staging (`Full` / `MetadataOnly` / `MetadataAndIndexes`) |
 | `src/smb/download.rs` | SMB copy staging with the same scopes |
 | `src/nfs/backup/restore_ops.rs` | NFS symlink creation (`SYMLINK3`) during restore |
 | `src/smb/backup/restore_ops.rs` | SMB symlink creation via reparse points |
 | `crates/repoclone` | Linux clone helper for permanent incremental snapshots |
-| `src/scanner/metadata/diff.rs` | Sorted dcache k-way merge + streaming incremental diff |
-| `src/scanner/engine.rs` | dcache external sort per writer shard |
+| `crates/fpt-scanner/src/scanner/metadata/diff.rs` | Sorted dcache k-way merge + streaming incremental diff |
+| `crates/fpt-scanner/src/scanner/engine.rs` | dcache external sort per writer shard |
 
 ### Backup/restore scheduling
 

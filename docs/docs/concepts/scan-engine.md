@@ -100,10 +100,10 @@ pub fn pop(&self) -> Result<Option<T>, SpillQueueError> {
 }
 ```
 
-Configuration is set via `QueueOption` (`src/scanner/options.rs`):
+Configuration is set via `QueueOption` (`crates/fpt-scanner/src/scanner/options.rs`):
 
 ```rust
-// src/scanner/options.rs
+// crates/fpt-scanner/src/scanner/options.rs
 pub struct QueueOption {
     pub temp_dir: PathBuf,
     pub memory_upper_bound: usize,    // default: 100,000
@@ -114,10 +114,10 @@ pub struct QueueOption {
 
 ### DirBatchScanResult
 
-Each worker thread scans one directory at a time and produces a `DirBatchScanResult` (`src/scanner/models.rs`):
+Each worker thread scans one directory at a time and produces a `DirBatchScanResult` (`crates/fpt-scanner/src/scanner/models.rs`):
 
 ```rust
-// src/scanner/models.rs
+// crates/fpt-scanner/src/scanner/models.rs
 #[derive(Deserialize, Serialize, Debug, Clone, Default)]
 pub struct DirBatchScanResult {
     pub dir: DirMeta,           // metadata of the scanned directory
@@ -130,7 +130,7 @@ pub struct DirBatchScanResult {
 The `DirScanEntry` struct tracks pending directories in the work queue:
 
 ```rust
-// src/scanner/models.rs
+// crates/fpt-scanner/src/scanner/models.rs
 #[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct DirScanEntry {
     pub path: PathBuf,  // absolute path of the directory to scan
@@ -140,10 +140,10 @@ pub struct DirScanEntry {
 
 ### ScanStatistics
 
-All counters use `AtomicU64` for lock-free concurrent updates from multiple worker and writer threads (`src/scanner/models.rs`):
+All counters use `AtomicU64` for lock-free concurrent updates from multiple worker and writer threads (`crates/fpt-scanner/src/scanner/models.rs`):
 
 ```rust
-// src/scanner/models.rs
+// crates/fpt-scanner/src/scanner/models.rs
 pub struct ScanStatistics {
     tot_size: AtomicU64,      // total logical size of all scanned files
     tot_files: AtomicU64,     // total files scanned
@@ -155,10 +155,10 @@ pub struct ScanStatistics {
 
 ### Writer Threads
 
-Writer threads are started by `start_meta_writers()` (`src/scanner/engine.rs`). Each writer thread owns its own `MetaRepoWriter`, `DirCacheWriter`, and `FileCacheWriter`, identified by a `writer_shard` ID:
+Writer threads are started by `start_meta_writers()` (`crates/fpt-scanner/src/scanner/engine.rs`). Each writer thread owns its own `MetaRepoWriter`, `DirCacheWriter`, and `FileCacheWriter`, identified by a `writer_shard` ID:
 
 ```rust
-// src/scanner/engine.rs
+// crates/fpt-scanner/src/scanner/engine.rs
 let handle = std::thread::spawn(move || {
     let writer_shard = i as u32;
     let mut meta_writer = MetaRepoWriter::new(meta_dir, writer_shard as u16)
@@ -186,7 +186,7 @@ let handle = std::thread::spawn(move || {
 });
 ```
 
-The `process_scan_result` function (`src/scanner/engine.rs`) writes each batch:
+The `process_scan_result` function (`crates/fpt-scanner/src/scanner/engine.rs`) writes each batch:
 
 1. Writes `DirMeta` to the metadata repository, getting back a `MetaEntryLocator`
 2. For each file: writes `FileMeta`, tracks hardlinks if `links > 1`, builds `FileCacheEntry`
@@ -194,7 +194,7 @@ The `process_scan_result` function (`src/scanner/engine.rs`) writes each batch:
 4. Writes sorted `FileCacheEntry` records and a `DirCacheEntry` with pointers to the fcache range
 
 ```rust
-// src/scanner/engine.rs -- abbreviated
+// crates/fpt-scanner/src/scanner/engine.rs -- abbreviated
 fn process_scan_result(
     dir_scan_result: DirBatchScanResult,
     meta_writer: &mut MetaRepoWriter,
@@ -242,7 +242,7 @@ Multiple writer threads operate in parallel because metadata files are sharded b
 
 ### Control File Generation
 
-After all writer threads finish, `generate_control_files()` (`src/scanner/engine.rs`) reads back the cache files and produces control files:
+After all writer threads finish, `generate_control_files()` (`crates/fpt-scanner/src/scanner/engine.rs`) reads back the cache files and produces control files:
 
 - **Full backup**: Iterates all `dcache` files, writes every directory and file to `copy.txt` with `DirDiff::New` / `FileDiff::New`
 - **Incremental backup**: Calls `generate_incremental_control_files()` which diffs previous and current metadata, producing delta `copy.txt` and `delete.txt`
@@ -251,10 +251,10 @@ A `mtime.txt` control file is always generated with directory timestamps for the
 
 ### Async Scanner (NFS/SMB)
 
-For remote transports, `run_aio_scan()` (`src/scanner/engine/aio.rs`) provides the shared scaffolding:
+For remote transports, `run_aio_scan()` (`crates/fpt-scanner/src/scanner/engine/aio.rs`) provides the shared scaffolding:
 
 ```rust
-// src/scanner/engine/aio.rs -- abbreviated
+// crates/fpt-scanner/src/scanner/engine/aio.rs -- abbreviated
 pub async fn run_aio_scan<S: AsyncDirScanner>(
     scanner: S,
     scan_option: ScanOption,
@@ -294,7 +294,7 @@ Patterns are compiled once at scan start. Exclusion takes precedence over inclus
 
 ## Transport-Specific Scanners
 
-The scanner adapts to different source transports through a common `AsyncDirScanner` trait (`src/scanner/engine/aio.rs`):
+The scanner adapts to different source transports through a common `AsyncDirScanner` trait (`crates/fpt-scanner/src/scanner/engine/aio.rs`):
 
 ```mermaid
 flowchart LR
@@ -309,7 +309,7 @@ flowchart LR
 ```
 
 ```rust
-// src/scanner/engine/aio.rs
+// crates/fpt-scanner/src/scanner/engine/aio.rs
 pub trait AsyncDirScanner: Send + 'static {
     type Error: std::fmt::Display + Send + 'static;
     fn scan(
@@ -324,10 +324,10 @@ All transport scanners emit the same `DirBatchScanResult` batches, so the writer
 
 ## Configuration
 
-The scanner is configured via `ScanOption` (`src/scanner/options.rs`):
+The scanner is configured via `ScanOption` (`crates/fpt-scanner/src/scanner/options.rs`):
 
 ```rust
-// src/scanner/options.rs
+// crates/fpt-scanner/src/scanner/options.rs
 pub struct ScanOption {
     pub max_depth: Option<usize>,       // None = unlimited
     pub worker_count: usize,            // default: 8

@@ -9,10 +9,10 @@ Many filesystems contain millions of small files (configuration files, source co
 
 ## When Aggregation Happens
 
-Aggregation is controlled by `AggregateConfig` (`src/backup/aggregate/mod.rs`):
+Aggregation is controlled by `AggregateConfig` (`crates/fpt-transfer/src/backup/aggregate/mod.rs`):
 
 ```rust
-// src/backup/aggregate/mod.rs
+// crates/fpt-transfer/src/backup/aggregate/mod.rs
 #[derive(Debug, Clone, Copy)]
 pub struct AggregateConfig {
     pub enabled: bool,           // master switch
@@ -45,10 +45,10 @@ let config = AggregateConfig::enabled()
     .shard_count(16);
 ```
 
-A file is aggregated when (`src/backup/aggregate/mod.rs`):
+A file is aggregated when (`crates/fpt-transfer/src/backup/aggregate/mod.rs`):
 
 ```rust
-// src/backup/aggregate/mod.rs
+// crates/fpt-transfer/src/backup/aggregate/mod.rs
 pub fn should_aggregate(file_size: u64, config: &AggregateConfig) -> bool {
     config.enabled && file_size > 0 && file_size < config.file_threshold
 }
@@ -58,10 +58,10 @@ Symlinks are never aggregated.
 
 ## Two Layouts
 
-fpt-rs supports two aggregation layouts (`src/backup/aggregate/mod.rs`):
+fpt-rs supports two aggregation layouts (`crates/fpt-transfer/src/backup/aggregate/mod.rs`):
 
 ```rust
-// src/backup/aggregate/mod.rs
+// crates/fpt-transfer/src/backup/aggregate/mod.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AggregateLayout {
     DirLevel,  // Legacy per-directory layout
@@ -125,10 +125,10 @@ The `desired_shards` value grows dynamically based on `bytes_seen / max_blob_siz
 
 ## Blob File Metadata
 
-Each blob's metadata is captured in `AggregateBlobMeta` (`src/backup/aggregate/mod.rs`):
+Each blob's metadata is captured in `AggregateBlobMeta` (`crates/fpt-transfer/src/backup/aggregate/mod.rs`):
 
 ```rust
-// src/backup/aggregate/mod.rs
+// crates/fpt-transfer/src/backup/aggregate/mod.rs
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AggregateBlobMeta {
     pub blob_path: String,            // e.g. ".AGGR/shard-000/....blob"
@@ -165,10 +165,10 @@ A blob file is a simple concatenation of file contents:
 
 ## In-Memory Buffering
 
-During backup, files are buffered in `PendingAggregateBuffer` (`src/backup/aggregate/mod.rs`) before being flushed as blobs:
+During backup, files are buffered in `PendingAggregateBuffer` (`crates/fpt-transfer/src/backup/aggregate/mod.rs`) before being flushed as blobs:
 
 ```rust
-// src/backup/aggregate/mod.rs
+// crates/fpt-transfer/src/backup/aggregate/mod.rs
 pub struct PendingAggregateBuffer {
     pub key: String,                    // e.g. "shard-000", "a/b"
     pub pending_files: Vec<PendingFile>,
@@ -204,10 +204,10 @@ flowchart TD
 
 ## Blob Filename Generation
 
-Blob filenames use a Snowflake-like ID generator (`src/backup/aggregate/mod.rs`) to ensure uniqueness across processes:
+Blob filenames use a Snowflake-like ID generator (`crates/fpt-transfer/src/backup/aggregate/mod.rs`) to ensure uniqueness across processes:
 
 ```rust
-// src/backup/aggregate/mod.rs
+// crates/fpt-transfer/src/backup/aggregate/mod.rs
 pub struct SnowflakeIdGenerator {
     last_timestamp: u64,
     sequence: u16,       // 12 bits
@@ -232,7 +232,7 @@ impl SnowflakeIdGenerator {
 The `ThreadSafeSnowflake` wrapper provides thread-safe access:
 
 ```rust
-// src/backup/aggregate/mod.rs
+// crates/fpt-transfer/src/backup/aggregate/mod.rs
 pub struct ThreadSafeSnowflake {
     inner: std::sync::Mutex<SnowflakeIdGenerator>,
 }
@@ -258,7 +258,7 @@ The `.AGGR/index.bin` file is a compact binary index (`AggregateIndex`) that map
 ## AggregateStats
 
 ```rust
-// src/backup/aggregate/mod.rs
+// crates/fpt-transfer/src/backup/aggregate/mod.rs
 #[derive(Debug, Default, Clone)]
 pub struct AggregateStats {
     pub blobs_created: u64,

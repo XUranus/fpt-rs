@@ -12,7 +12,7 @@ description: fpt-rs 中备份、恢复和增量操作的端到端数据流，包
 
 ### DirBatchScanResult
 
-定义在 `src/scanner/models.rs:30`，这是基本的扫描输出单元：
+定义在 `crates/fpt-scanner/src/scanner/models.rs:30`，这是基本的扫描输出单元：
 
 ```rust
 #[derive(Deserialize, Serialize, Debug, Clone, Default)]
@@ -26,7 +26,7 @@ pub struct DirBatchScanResult {
 
 ### FileControlBlock
 
-定义在 `src/backup/fcb.rs:53`，FCB 是每个文件操作的核心状态机：
+定义在 `crates/fpt-transfer/src/backup/fcb.rs:53`，FCB 是每个文件操作的核心状态机：
 
 ```rust
 pub struct FileControlBlock {
@@ -44,7 +44,7 @@ pub struct FileControlBlock {
 
 ### CopyBlock
 
-定义在 `src/backup/copy_block.rs:14`，这是在 `SourceReader` 和 `TargetWriter` 之间流动的传输单元：
+定义在 `crates/fpt-transfer/src/backup/copy_block.rs:14`，这是在 `SourceReader` 和 `TargetWriter` 之间流动的传输单元：
 
 ```rust
 #[derive(Debug, Clone)]
@@ -125,7 +125,7 @@ sequenceDiagram
 
 ### 入口点：BackupTask::start()
 
-备份入口在 `src/backup.rs:301`。它检查源和目标来选择流水线：
+备份入口在 `crates/fpt-transfer/src/backup.rs:301`。它检查源和目标来选择流水线：
 
 ```rust
 pub fn start(self) -> Result<RunningBackup, BackupError> {
@@ -146,7 +146,7 @@ pub fn start(self) -> Result<RunningBackup, BackupError> {
 
 ## 恢复流程
 
-恢复流程从备份副本读取数据并写入恢复目标。通用恢复流水线签名在 `src/backup/restore_pipeline.rs:155`：
+恢复流程从备份副本读取数据并写入恢复目标。通用恢复流水线签名在 `crates/fpt-transfer/src/backup/restore_pipeline.rs:155`：
 
 ```rust
 pub async fn run_restore_copy_pipeline<T, R>(
@@ -163,7 +163,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
     R: RestoreOps + Clone + Send + Sync + 'static,
 ```
 
-`RestorePolicy` 枚举（`src/backup.rs:446`）控制如何处理现有文件：
+`RestorePolicy` 枚举（`crates/fpt-transfer/src/backup.rs:446`）控制如何处理现有文件：
 
 ```rust
 pub enum RestorePolicy {

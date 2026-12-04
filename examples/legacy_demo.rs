@@ -6,26 +6,8 @@ use fpt::{
     scanner::options::ScanOption,
 };
 
-fn setup_logger() -> Result<(), fern::InitError> {
-    fern::Dispatch::new()
-        .format(|out, message, record| {
-            out.finish(format_args!(
-                "[{}] [{}] [{}] [{:?}:{:?}] {}",
-                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-                record.level(),
-                record.target(),
-                record.file(),
-                record.line(),
-                message
-            ))
-        })
-        .chain(fern::log_file("output.log")?)
-        .apply()?;
-    Ok(())
-}
-
 fn main() {
-    setup_logger().expect("failed to initialize logger");
+    fpt::logging::init(0);
 
     let mut scanner: Scanner = ScanOption::new(
         PathBuf::from("/tmp/fpt/ctrl"),

@@ -10,7 +10,7 @@ description: 备份副本的磁盘结构 -- COPY 目录、D_REPO、M_REPO、C_RE
 
 ## 副本目录命名
 
-每次备份作业创建一个目录，命名模式由 `RepoLayout::new()` 在 `src/job/repo.rs:61` 生成：
+每次备份作业创建一个目录，命名模式由 `RepoLayout::new()` 在 `crates/fpt-transfer/src/core/repo.rs:61` 生成：
 
 ```rust
 pub fn new(base_dir: &Path, format_tag: &str, type_tag: &str) -> Self {
@@ -102,7 +102,7 @@ C_REPO 持有**控制文件**（复制/删除/硬链接/修改时间）、**日�
 
 ## manifest.json
 
-`manifest.json` 文件在后置作业阶段写入副本根目录。`BackupManifest` 结构体定义在 `src/job/postjob.rs:95`：
+`manifest.json` 文件在后置作业阶段写入副本根目录。`BackupManifest` 结构体定义在 `crates/fpt-transfer/src/job/postjob.rs:95`：
 
 ```rust
 #[derive(Debug, serde::Serialize, serde::Deserialize)]

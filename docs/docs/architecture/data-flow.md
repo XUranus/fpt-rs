@@ -14,19 +14,19 @@ Before examining the flows, here is how the key data structures relate. All defi
 
 ```mermaid
 graph TD
-    DBSR["DirBatchScanResult<br/>(src/scanner/models.rs:30)<br/>{dir: DirMeta,<br/>files: Vec&lt;FileMeta&gt;,<br/>partial: bool,<br/>complete: bool}"]
+    DBSR["DirBatchScanResult<br/>(crates/fpt-scanner/src/scanner/models.rs:30)<br/>{dir: DirMeta,<br/>files: Vec&lt;FileMeta&gt;,<br/>partial: bool,<br/>complete: bool}"]
 
     META_FILE["meta_*.dat<br/>(binary: FileMeta entries)"]
     META_DIR["dcache_*.dat<br/>(binary: DirCacheEntry entries)"]
     CTRL_FILE["copy_*.control.bin<br/>(binary: ControlFileEntry entries)"]
 
-    FCB["FileControlBlock<br/>(src/backup/fcb.rs:53)<br/>{meta: Box&lt;FileMeta&gt;,<br/>buffer: Vec&lt;u8&gt;,<br/>src_state, dst_state,<br/>src_path, dst_path,<br/>src_offset, dst_offset}"]
+    FCB["FileControlBlock<br/>(crates/fpt-transfer/src/backup/fcb.rs:53)<br/>{meta: Box&lt;FileMeta&gt;,<br/>buffer: Vec&lt;u8&gt;,<br/>src_state, dst_state,<br/>src_path, dst_path,<br/>src_offset, dst_offset}"]
 
-    DCB["DirControlBlock<br/>(src/backup/fcb.rs:79)<br/>{meta: Box&lt;DirMeta&gt;,<br/>src_path, dst_path}"]
+    DCB["DirControlBlock<br/>(crates/fpt-transfer/src/backup/fcb.rs:79)<br/>{meta: Box&lt;DirMeta&gt;,<br/>src_path, dst_path}"]
 
-    COPY_PLAN["CopyPlanEntry<br/>(src/backup/copy_plan.rs:7)<br/>Directory {meta, dst_path}<br/>File(FileCopyPlan)"]
+    COPY_PLAN["CopyPlanEntry<br/>(crates/fpt-transfer/src/backup/copy_plan.rs:7)<br/>Directory {meta, dst_path}<br/>File(FileCopyPlan)"]
 
-    COPY_BLOCK["CopyBlock<br/>(src/backup/copy_block.rs:14)<br/>{meta: Arc&lt;FileMeta&gt;,<br/>src_path, dst_path,<br/>src_offset, dst_offset,<br/>file_size, data, is_last}"]
+    COPY_BLOCK["CopyBlock<br/>(crates/fpt-transfer/src/backup/copy_block.rs:14)<br/>{meta: Arc&lt;FileMeta&gt;,<br/>src_path, dst_path,<br/>src_offset, dst_offset,<br/>file_size, data, is_last}"]
 
     DBSR -->|"metadata writers<br/>serialize"| META_FILE
     DBSR -->|"metadata writers<br/>serialize"| META_DIR
@@ -42,7 +42,7 @@ graph TD
 
 ### DirBatchScanResult
 
-Defined at `src/scanner/models.rs:30`, this is the fundamental scan output unit:
+Defined at `crates/fpt-scanner/src/scanner/models.rs:30`, this is the fundamental scan output unit:
 
 ```rust
 #[derive(Deserialize, Serialize, Debug, Clone, Default)]
@@ -56,7 +56,7 @@ pub struct DirBatchScanResult {
 
 ### FileControlBlock
 
-Defined at `src/backup/fcb.rs:53`, the FCB is the central state machine for each file operation. It carries all state needed for a single file's backup or restore:
+Defined at `crates/fpt-transfer/src/backup/fcb.rs:53`, the FCB is the central state machine for each file operation. It carries all state needed for a single file's backup or restore:
 
 ```rust
 pub struct FileControlBlock {
@@ -72,7 +72,7 @@ pub struct FileControlBlock {
 }
 ```
 
-The two state machines (`src/backup/fcb.rs:28-44`):
+The two state machines (`crates/fpt-transfer/src/backup/fcb.rs:28-44`):
 
 ```rust
 pub enum SourceHandleState { Inited, Read, PartialRead }
@@ -81,7 +81,7 @@ pub enum TargetHandleState { Inited, PartialWritten, Written }
 
 ### CopyBlock
 
-Defined at `src/backup/copy_block.rs:14`, this is the transfer unit that flows between `SourceReader` and `TargetWriter`:
+Defined at `crates/fpt-transfer/src/backup/copy_block.rs:14`, this is the transfer unit that flows between `SourceReader` and `TargetWriter`:
 
 ```rust
 #[derive(Debug, Clone)]
@@ -97,7 +97,7 @@ pub struct CopyBlock {
 }
 ```
 
-Conversion between FCB and CopyBlock (`src/backup/copy_block.rs:26`):
+Conversion between FCB and CopyBlock (`crates/fpt-transfer/src/backup/copy_block.rs:26`):
 
 ```rust
 impl CopyBlock {
@@ -119,7 +119,7 @@ impl CopyBlock {
 
 ### CopyPlanEntry
 
-Defined at `src/backup/copy_plan.rs:7`:
+Defined at `crates/fpt-transfer/src/backup/copy_plan.rs:7`:
 
 ```rust
 pub(crate) enum CopyPlanEntry {
@@ -232,7 +232,7 @@ sequenceDiagram
 
 ### Entry Point: BackupTask::start()
 
-The backup entry point is `BackupTask::start()` at `src/backup.rs:301`. It inspects the source and target to select the pipeline:
+The backup entry point is `BackupTask::start()` at `crates/fpt-transfer/src/backup.rs:301`. It inspects the source and target to select the pipeline:
 
 ```rust
 pub fn start(self) -> Result<RunningBackup, BackupError> {
@@ -256,7 +256,7 @@ pub fn start(self) -> Result<RunningBackup, BackupError> {
 
 ### The AIO Orchestrator
 
-`spawn_backup()` at `src/backup/aio/orchestrator.rs:50` is the generic entry point for all remote-involved backups:
+`spawn_backup()` at `crates/fpt-transfer/src/backup/aio/orchestrator.rs:50` is the generic entry point for all remote-involved backups:
 
 ```rust
 pub fn spawn_backup(
@@ -267,7 +267,7 @@ pub fn spawn_backup(
 ) -> thread::JoinHandle<()>
 ```
 
-The internal `run_backup()` function (`src/backup/aio/orchestrator.rs:81`) follows four steps:
+The internal `run_backup()` function (`crates/fpt-transfer/src/backup/aio/orchestrator.rs:81`) follows four steps:
 
 ```rust
 async fn run_backup(source_location, target_location, params) -> Result<(), String> {
@@ -287,7 +287,7 @@ async fn run_backup(source_location, target_location, params) -> Result<(), Stri
 
 ### DirBatchScanResult Flow
 
-The `DirBatchScanResult` flows through a multi-stage pipeline. The AIO scan scaffolding is at `src/scanner/engine/aio.rs:60`:
+The `DirBatchScanResult` flows through a multi-stage pipeline. The AIO scan scaffolding is at `crates/fpt-scanner/src/scanner/engine/aio.rs:60`:
 
 ```rust
 pub async fn run_aio_scan<S>(scanner: S, scan_option: ScanOption) -> Result<AioScanResult, String>
@@ -342,7 +342,7 @@ sequenceDiagram
 
 ## Restore Flow
 
-The restore flow reads from a backup copy and writes to a restore target. The generic restore pipeline signature (`src/backup/restore_pipeline.rs:155`):
+The restore flow reads from a backup copy and writes to a restore target. The generic restore pipeline signature (`crates/fpt-transfer/src/backup/restore_pipeline.rs:155`):
 
 ```rust
 pub async fn run_restore_copy_pipeline<T, R>(
@@ -432,7 +432,7 @@ sequenceDiagram
 
 ### Restore Pipeline Detail
 
-The `run_restore_copy_pipeline()` function uses a producer-consumer pattern with tokio channels. The key loop from `src/backup/restore_pipeline.rs:282`:
+The `run_restore_copy_pipeline()` function uses a producer-consumer pattern with tokio channels. The key loop from `crates/fpt-transfer/src/backup/restore_pipeline.rs:282`:
 
 ```rust
 loop {
@@ -461,7 +461,7 @@ loop {
 }
 ```
 
-The `RestorePolicy` enum (`src/backup.rs:446`) controls how existing files are handled:
+The `RestorePolicy` enum (`crates/fpt-transfer/src/backup.rs:446`) controls how existing files are handled:
 
 ```rust
 pub enum RestorePolicy {
@@ -553,7 +553,7 @@ sequenceDiagram
 
 ## AIO Pipeline Data Flow (Remote Targets)
 
-When the target is remote (NFS or SMB), the backup uses the AIO async pipeline. The orchestrator dispatches to the correct pipeline based on source+target combination (`src/backup/aio/orchestrator.rs:134`):
+When the target is remote (NFS or SMB), the backup uses the AIO async pipeline. The orchestrator dispatches to the correct pipeline based on source+target combination (`crates/fpt-transfer/src/backup/aio/orchestrator.rs:134`):
 
 ```rust
 async fn run_copy_for_source_target(source: &BackupSource, target: &BackupTarget, params: &BackupPipelineParams) {

@@ -9,7 +9,7 @@ description: fpt-rs 如何使用 DIR_LEVEL 和 SHARD 布局将小文件打包到
 
 ## 聚合时机
 
-聚合由 `AggregateConfig`（`src/backup/aggregate/mod.rs`）控制：
+聚合由 `AggregateConfig`（`crates/fpt-transfer/src/backup/aggregate/mod.rs`）控制：
 
 ```rust
 #[derive(Debug, Clone, Copy)]
