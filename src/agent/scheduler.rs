@@ -192,6 +192,8 @@ impl Scheduler {
                 let result = snapshot.clone();
                 drop(state);
                 self.persist(&result);
+                let marker = self.task_dir(uuid).join("CANCEL");
+                let _ = fs::write(&marker, b"1\n");
                 if let Ok(mut children) = self.children.lock() {
                     if let Some(child) = children.get_mut(uuid) {
                         #[cfg(unix)]
@@ -200,7 +202,10 @@ impl Scheduler {
                         }
                         #[cfg(not(unix))]
                         {
-                            let _ = child.kill();
+                            // Cooperative cancellation is driven by the marker
+                            // file watcher in the worker; the grace thread below
+                            // force-kills a stuck worker.
+                            let _ = child;
                         }
                     }
                 }
@@ -715,6 +720,7 @@ mod tests {
         let final_state = wait_terminal(&scheduler, "task-long");
         assert_eq!(final_state.state, TaskState::Stopped);
         assert!(tmp.path().join("task-long").join("agent.log").exists());
+        assert!(tmp.path().join("task-long").join("CANCEL").exists());
     }
 
     #[test]

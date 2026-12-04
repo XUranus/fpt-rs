@@ -45,6 +45,9 @@ pub fn run_worker(args: WorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
         let _ = signal_hook::flag::register(SIGTERM, cancel.flag());
         let _ = signal_hook::flag::register(SIGINT, cancel.flag());
     }
+    if let Some(task_dir) = args.status_file.parent() {
+        spawn_cancel_file_watcher(task_dir.to_path_buf(), cancel.clone());
+    }
 
     snapshot.state = TaskState::Running;
     snapshot.message = Some("task running".to_string());
@@ -82,5 +85,48 @@ pub fn run_worker(args: WorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
             write_status_file(&args.status_file, &snapshot)?;
             Err(err)
         }
+    }
+}
+
+
+/// Cross-platform fallback cancellation: the scheduler writes a `CANCEL`
+/// marker in the task directory. This works on Windows where POSIX signals are
+/// not available and complements SIGTERM on Unix.
+pub(crate) fn spawn_cancel_file_watcher(
+    task_dir: std::path::PathBuf,
+    cancel: CancelToken,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("fpt-agent-cancel-watch".to_string())
+        .spawn(move || {
+            let marker = task_dir.join("CANCEL");
+            while !cancel.is_cancelled() {
+                if marker.exists() {
+                    cancel.cancel();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        })
+        .expect("failed to spawn cancel watcher")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_marker_sets_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let token = CancelToken::new();
+        let _watch = spawn_cancel_file_watcher(tmp.path().to_path_buf(), token.clone());
+        std::fs::write(tmp.path().join("CANCEL"), b"1").unwrap();
+        for _ in 0..50 {
+            if token.is_cancelled() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(token.is_cancelled());
     }
 }

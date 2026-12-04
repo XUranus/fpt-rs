@@ -130,6 +130,12 @@ FSM still requires host capabilities and `/dev/nbd*`; the compose file supplies
 them explicitly. For kernel NFS export, running FSM directly on the host with
 systemd is recommended over containers.
 
+## Windows Agent
+
+See [windows/README.md](windows/README.md) for ProtectAgent installation with
+NSSM/Task Scheduler, Windows cancellation via the `CANCEL` marker, logs, and
+restart recovery.
+
 ## 7. Packaging and upgrades
 
 Build release artifacts:
