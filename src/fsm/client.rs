@@ -12,11 +12,26 @@ use crate::fsm::model::{
 #[derive(Clone)]
 pub struct FsClient {
     base_url: String,
+    token: Option<String>,
     http: Client,
 }
 
 impl FsClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, FsmError> {
+        Self::build(base_url, None)
+    }
+
+    pub fn with_token(
+        base_url: impl Into<String>,
+        token: impl Into<String>,
+    ) -> Result<Self, FsmError> {
+        Self::build(base_url, Some(token.into()))
+    }
+
+    fn build(
+        base_url: impl Into<String>,
+        token: Option<String>,
+    ) -> Result<Self, FsmError> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         if base_url.is_empty() {
             return Err(FsmError::InvalidArgument("FSM URL is empty".into()));
@@ -25,7 +40,11 @@ impl FsClient {
             .timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|err| FsmError::Backend(format!("build HTTP client: {err}")))?;
-        Ok(Self { base_url, http })
+        Ok(Self {
+            base_url,
+            token,
+            http,
+        })
     }
 
     pub fn base_url(&self) -> &str {
@@ -138,6 +157,9 @@ impl FsClient {
         );
         if let Some(body) = body {
             request = request.json(body);
+        }
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
         }
         let response = request
             .send()

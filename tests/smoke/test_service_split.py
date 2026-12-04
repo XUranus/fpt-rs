@@ -6,6 +6,7 @@ import json
 import socket
 import subprocess
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -36,12 +37,13 @@ def _request(port: int, method: str, path: str, body: dict | None = None, token:
         return json.load(resp)
 
 
-def _rpc(port: int, method: str, params: dict) -> dict:
+def _rpc(port: int, method: str, params: dict, token: str | None = None) -> dict:
     return _request(
         port,
         "POST",
         "/rpc",
         {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        token=token,
     )
 
 
@@ -57,6 +59,8 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
     fpt = tmp_workspace
     (fpt.source_dir / "a.txt").write_text("hello")
     token = "split-token"
+    fsm_token = "split-fsm-token"
+    rpc_token = "split-rpc-token"
     fsm_port, server_port, manager_port = _free_port(), _free_port(), _free_port()
     fsm_root = fpt.work_dir / "split_fsm"
     fsm_proc = subprocess.Popen(
@@ -66,6 +70,7 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
             "--port", str(fsm_port),
             "--root", str(fsm_root),
             "--state-dir", str(fpt.work_dir / "split_fsm_state"),
+            "--token", fsm_token,
             "--gc-interval-secs", "0",
         ],
         stdout=subprocess.PIPE,
@@ -79,6 +84,8 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
             "--port", str(server_port),
             "--runtime-dir", str(fpt.work_dir / "split_server_runtime"),
             "--fsm-url", f"http://127.0.0.1:{fsm_port}",
+            "--fsm-token", fsm_token,
+            "--rpc-token", rpc_token,
             "--gc-interval-secs", "0",
         ],
         stdout=subprocess.PIPE,
@@ -93,6 +100,7 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
             "--pm-db", str(fpt.work_dir / "split_pm.sqlite"),
             "--token", token,
             "--protect-server-url", f"http://127.0.0.1:{server_port}",
+            "--protect-server-token", rpc_token,
             "--sla-tick-secs", "0",
         ],
         stdout=subprocess.PIPE,
@@ -116,6 +124,17 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
                     time.sleep(0.05)
             else:
                 raise AssertionError(f"{name} did not start")
+
+        try:
+            _request(fsm_port, "GET", "/fsm/leases")
+            raise AssertionError("FSM endpoint was accessible without a token")
+        except urllib.error.HTTPError as err:
+            assert err.code == 401, err
+        try:
+            _rpc(server_port, "task.list", {})
+            raise AssertionError("ProtectServer RPC was accessible without a token")
+        except urllib.error.HTTPError as err:
+            assert err.code == 401, err
 
         host = _request(
             manager_port,
@@ -148,7 +167,7 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
         task_id = created["uuid"]
 
         for _ in range(1200):
-            snapshot = _rpc(server_port, "task.get", {"uuid": task_id})
+            snapshot = _rpc(server_port, "task.get", {"uuid": task_id}, token=rpc_token)
             assert "result" in snapshot, snapshot
             state = snapshot["result"]["state"]
             if state in ("completed", "failed", "killed", "stopped"):

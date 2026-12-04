@@ -18,6 +18,17 @@ impl FsHandle {
         Ok(Self::Remote(FsClient::new(url)?))
     }
 
+    pub fn remote_with_token(
+        url: impl Into<String>,
+        token: Option<String>,
+    ) -> Result<Self, FsmError> {
+        let client = match token {
+            Some(token) => FsClient::with_token(url, token)?,
+            None => FsClient::new(url)?,
+        };
+        Ok(Self::Remote(client))
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local(_))
     }

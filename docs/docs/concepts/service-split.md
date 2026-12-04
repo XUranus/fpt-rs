@@ -32,6 +32,7 @@ graph LR
 
 ```bash
 fpt-fsm --host 0.0.0.0 --port 3910 \
+  --token "$FPT_FSM_TOKEN" \
   --root /srv/fpt \
   --state-dir /srv/fpt/.fsm \
   --backend qcow2 --image-access smb \
@@ -65,6 +66,8 @@ Backends: `dir`, `nfs`, `smb`, `qcow2`. qcow2 can expose volumes as
 fptserver --host 0.0.0.0 --port 3000 \
   --runtime-dir /var/lib/fpt/server \
   --fsm-url http://127.0.0.1:3910 \
+  --fsm-token "$FPT_FSM_TOKEN" \
+  --rpc-token "$FPT_RPC_TOKEN" \
   --agent-url http://127.0.0.1:3900
 ```
 
@@ -79,6 +82,7 @@ fpt-manager --host 0.0.0.0 --port 3920 \
   --pm-db /var/lib/fpt/pm.sqlite \
   --token "$FPT_PM_TOKEN" \
   --protect-server-url http://127.0.0.1:3000 \
+  --protect-server-token "$FPT_RPC_TOKEN" \
   --sla-tick-secs 5
 ```
 
@@ -88,8 +92,11 @@ when tasks finish.
 
 ## Security Boundary
 
-- FSM should be reachable only by ProtectServer (private network).
-- ProtectServer should be reachable by Manager and Agents.
+- FSM should be reachable only by ProtectServer (private network) and should
+  require `fpt-fsm --token`.
+- ProtectServer `/rpc` should require `--rpc-token`; Manager sends it via
+  `--protect-server-token`.
+- ProtectServer uses `--fsm-token` when calling the standalone FSM.
 - Manager REST endpoints should use `--token` and/or a trusted reverse proxy.
 - Agent control plane should use mTLS (`fpt-agent serve --tls-*` and
   `fptserver --agent-ca/--agent-cert/--agent-key`).

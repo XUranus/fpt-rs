@@ -45,6 +45,14 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) fsm_url: Option<String>,
 
+    /// Bearer token for the standalone FSM service.
+    #[arg(long)]
+    pub(crate) fsm_token: Option<String>,
+
+    /// Bearer token required for the /rpc task API.
+    #[arg(long)]
+    pub(crate) rpc_token: Option<String>,
+
     /// Enable embedded FSM-managed local repositories rooted at this directory.
     #[arg(long)]
     pub(crate) fsm_root: Option<PathBuf>,

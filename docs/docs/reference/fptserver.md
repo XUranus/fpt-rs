@@ -77,6 +77,8 @@ pub(crate) struct Cli {
 | `--agent-key <FILE>`       | —                | Client private key for agent mTLS |
 | `--agent-bin <PATH>`       | sibling `fpt-agent` | Local worker executable or `FPT_AGENT_BIN` |
 | `--fsm-url <URL>`          | disabled         | Use a standalone `fpt-fsm` service |
+| `--fsm-token <TOKEN>`      | disabled         | Bearer token for the standalone FSM |
+| `--rpc-token <TOKEN>`      | disabled         | Require Bearer token for `/rpc` |
 | `--fsm-root <DIR>`         | disabled         | Enable embedded FSM repositories under this root |
 | `--fsm-state-dir <DIR>`    | `<root>/.fsm`    | Durable lease state directory |
 | `--gc-interval-secs <N>`   | `3600`           | Periodic expiration scan (`0` disables) |

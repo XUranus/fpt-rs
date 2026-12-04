@@ -31,6 +31,8 @@ struct Cli {
     token: Option<String>,
     #[arg(long, default_value = "http://127.0.0.1:3000")]
     protect_server_url: String,
+    #[arg(long)]
+    protect_server_token: Option<String>,
     #[arg(long, default_value_t = 5)]
     sla_tick_secs: u64,
 }
@@ -40,6 +42,7 @@ struct AppState {
     store: PmStore,
     token: Option<String>,
     protect_server_url: String,
+    protect_server_token: Option<String>,
     http: reqwest::Client,
 }
 
@@ -76,6 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store: PmStore::open(&cli.pm_db)?,
         token: cli.token.clone(),
         protect_server_url: cli.protect_server_url.trim_end_matches('/').to_string(),
+        protect_server_token: cli.protect_server_token.clone(),
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()?,
@@ -313,10 +317,14 @@ async fn submit_backup(state: &AppState, protection: &Protection) -> Result<Valu
         "method": "task.create_backup",
         "params": spec,
     });
-    let response = state
+    let mut request = state
         .http
         .post(format!("{}/rpc", state.protect_server_url))
-        .json(&body)
+        .json(&body);
+    if let Some(token) = &state.protect_server_token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
         .send()
         .await
         .map_err(|err| format!("ProtectServer request failed: {err}"))?;
@@ -359,13 +367,14 @@ async fn monitor_job(state: AppState, task_id: String) {
             "method": "task.get",
             "params": { "uuid": task_id },
         });
-        let response = match state
+        let mut request = state
             .http
             .post(format!("{}/rpc", state.protect_server_url))
-            .json(&body)
-            .send()
-            .await
-        {
+            .json(&body);
+        if let Some(token) = &state.protect_server_token {
+            request = request.bearer_auth(token);
+        }
+        let response = match request.send().await {
             Ok(response) => response,
             Err(err) => {
                 log::warn!("failed to poll ProtectServer job {task_id}: {err}");

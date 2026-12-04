@@ -1,4 +1,11 @@
-use axum::{routing::get, Json, Router};
+use axum::{
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+    Json, Router,
+};
 use clap::{Parser, ValueEnum};
 use fpt::fsm::{
     DirBackend, FsManager, ManagedBackend, NfsExportBackend, NfsExportConfig, Qcow2Access,
@@ -16,6 +23,9 @@ struct Cli {
     port: u16,
     #[arg(long)]
     root: PathBuf,
+    /// Bearer token required for all /fsm endpoints.
+    #[arg(long)]
+    token: Option<String>,
     #[arg(long)]
     state_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 3600)]
@@ -107,9 +117,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    let mut fsm_routes = fpt::fsm::http::router(fsm.clone());
+    if let Some(token) = cli.token.clone() {
+        fsm_routes = fsm_routes.layer(middleware::from_fn_with_state(token, require_token));
+    }
     let app = Router::new()
         .route("/health", get(health))
-        .nest_service("/fsm", fpt::fsm::http::router(fsm.clone()));
+        .nest_service("/fsm", fsm_routes);
     let addr = format!("{}:{}", cli.host, cli.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("fpt-fsm listening on http://{addr}");
@@ -124,6 +138,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
+}
+
+async fn require_token(
+    axum::extract::State(token): axum::extract::State<String>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let authorized = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value == format!("Bearer {token}"))
+        .unwrap_or(false)
+        || request
+            .headers()
+            .get("x-fpt-token")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value == token)
+            .unwrap_or(false);
+    if authorized {
+        Ok(next.run(request).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
 }
 
 fn build_backend(cli: &Cli) -> Result<ManagedBackend, Box<dyn std::error::Error>> {

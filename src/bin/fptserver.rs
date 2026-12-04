@@ -147,7 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let fsm = if let Some(url) = cli.fsm_url.clone() {
-        Some(FsHandle::remote(url)?)
+        Some(FsHandle::remote_with_token(url, cli.fsm_token.clone())?)
     } else {
         match &cli.fsm_root {
             Some(root) => {
@@ -264,8 +264,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tasks: Arc::new(RwLock::new(HashMap::new())),
     };
 
+    let mut rpc_router = Router::new().route("/rpc", post(handle_rpc));
+    if let Some(token) = cli.rpc_token.clone() {
+        rpc_router = rpc_router.layer(middleware::from_fn_with_state(
+            token,
+            require_service_token,
+        ));
+    }
+
     let mut app = Router::new()
-        .route("/rpc", post(handle_rpc))
+        .merge(rpc_router)
         .route("/health", get(get_health))
         .route("/tasks", get(get_tasks))
         .route("/tasks/:uuid", get(get_task))
@@ -461,6 +469,30 @@ fn start_sla_scheduler(state: AppState, tick_secs: u64) {
             }
         }
     });
+}
+
+async fn require_service_token(
+    State(token): State<String>,
+    request: Request,
+    next: Next,
+) -> Result<Response, axum::http::StatusCode> {
+    let authorized = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value == format!("Bearer {token}"))
+        .unwrap_or(false)
+        || request
+            .headers()
+            .get("x-fpt-token")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value == token)
+            .unwrap_or(false);
+    if authorized {
+        Ok(next.run(request).await)
+    } else {
+        Err(axum::http::StatusCode::UNAUTHORIZED)
+    }
 }
 
 #[cfg(feature = "sqlite")]
