@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -141,6 +143,13 @@ def test_split_services_mtls(tmp_workspace: FptCli, fptbin: Path):
                         proc.wait()
                 print(f"{name} output:", proc.stdout.read())
                 raise AssertionError(f"{name} did not start: {last_error}")
+
+        # SIGHUP must reload TLS without breaking the services.
+        os.kill(fsm_proc.pid, signal.SIGHUP)
+        os.kill(server_proc.pid, signal.SIGHUP)
+        time.sleep(0.2)
+        _health_https(fsm_port, ca, client_crt, client_key)
+        _health_https(server_port, ca, client_crt, client_key)
 
         # A client with the CA but no client certificate is rejected by both services.
         ctx = ssl.create_default_context(cafile=str(ca))

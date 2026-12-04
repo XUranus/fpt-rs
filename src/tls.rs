@@ -40,6 +40,42 @@ pub fn server_config(
     Ok(Arc::new(config))
 }
 
+/// Reload server certificate/key (and client CA) on SIGHUP.
+pub fn spawn_reload_handler(
+    tls: axum_server::tls_rustls::RustlsConfig,
+    cert: std::path::PathBuf,
+    key: std::path::PathBuf,
+    client_ca: Option<std::path::PathBuf>,
+) {
+    #[cfg(unix)]
+    {
+        tokio::spawn(async move {
+            let mut signal =
+                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+                    Ok(signal) => signal,
+                    Err(err) => {
+                        log::warn!("failed to install SIGHUP TLS reload handler: {err}");
+                        return;
+                    }
+                };
+            loop {
+                signal.recv().await;
+                match server_config(&cert, &key, client_ca.as_deref()) {
+                    Ok(config) => {
+                        tls.reload_from_config(config);
+                        log::info!("reloaded TLS certificate/key after SIGHUP");
+                    }
+                    Err(err) => log::warn!("failed to reload TLS config: {err}"),
+                }
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (tls, cert, key, client_ca);
+    }
+}
+
 pub fn client_builder(
     ca: Option<&Path>,
     cert: Option<&Path>,

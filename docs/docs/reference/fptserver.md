@@ -85,6 +85,8 @@ pub(crate) struct Cli {
 | `--tls-cert <FILE>`        | —                | TLS certificate for the ProtectServer HTTP server |
 | `--tls-key <FILE>`         | —                | TLS private key for the ProtectServer HTTP server |
 | `--tls-client-ca <FILE>`   | —                | Require client certificates on ProtectServer |
+
+When TLS is enabled, `SIGHUP` reloads the certificate, key, and client CA.
 | `--fsm-root <DIR>`         | disabled         | Enable embedded FSM repositories under this root |
 | `--fsm-state-dir <DIR>`    | `<root>/.fsm`    | Durable lease state directory |
 | `--gc-interval-secs <N>`   | `3600`           | Periodic expiration scan (`0` disables) |

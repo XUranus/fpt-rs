@@ -107,6 +107,15 @@ when tasks finish.
 - Manager REST endpoints should use `--token` and/or a trusted reverse proxy.
 - Tokens can be combined with mTLS: TLS authenticates the service, the token
   adds an application-level authorization check.
+- `fpt-fsm`, `fptserver`, and `fpt-agent serve` reload their certificate/key and
+  client CA on `SIGHUP`:
+
+```bash
+kill -HUP <pid>
+```
+
+Clients keep working after reload; new TLS connections use the new
+certificate.
 - Agent control plane should use mTLS (`fpt-agent serve --tls-*` and
   `fptserver --agent-ca/--agent-cert/--agent-key`).
 - NFS/SMB exports should be scoped to agent/ProtectServer addresses.

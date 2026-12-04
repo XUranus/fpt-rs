@@ -391,6 +391,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some(cert), Some(key)) => {
             let config = fpt::tls::server_config(cert, key, cli.tls_client_ca.as_deref())?;
             let tls = axum_server::tls_rustls::RustlsConfig::from_config(config);
+            fpt::tls::spawn_reload_handler(
+                tls.clone(),
+                cert.clone(),
+                key.clone(),
+                cli.tls_client_ca.clone(),
+            );
             println!("fptserver listening on https://{bind_addr}");
             axum_server::bind_rustls(bind_addr.parse()?, tls)
                 .serve(app.into_make_service())

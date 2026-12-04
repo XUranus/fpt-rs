@@ -108,6 +108,9 @@ Supplying `--tls-cert` + `--tls-key` enables HTTPS. Adding
 `--tls-client-ca` requires every client to present a certificate signed by that
 CA, so ProtectServer must be configured with a client certificate and key.
 
+Send `SIGHUP` to reload the certificate, key, and client CA without restarting
+the agent. Existing connections continue; new connections use the new material.
+
 ## Worker Arguments
 
 | Flag | Description |
