@@ -78,6 +78,7 @@ impl<B: StorageBackend> FsManager<B> {
             default_ttl_secs: DEFAULT_LEASE_TTL_SECS,
         };
         manager.reconcile_loaded(records)?;
+        manager.reconcile_runtime()?;
         Ok(manager)
     }
 
@@ -506,6 +507,22 @@ impl<B: StorageBackend> FsManager<B> {
             None => None,
         };
         self.backend.usage(resource)
+    }
+
+    fn reconcile_runtime(&self) -> Result<(), FsmError> {
+        let active_repos: std::collections::HashSet<String> = {
+            let inner = self.lock();
+            inner
+                .leases
+                .values()
+                .filter(|record| {
+                    record.lease.state.is_active()
+                        || record.lease.state == LeaseState::Orphaned
+                })
+                .map(|record| record.lease.repo_id.clone())
+                .collect()
+        };
+        self.backend.reconcile_runtime(&active_repos)
     }
 
     fn remove_lease_record(&self, lease_id: &str) -> Result<(), FsmError> {

@@ -8,6 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
+
 use crate::fsm::backend::{PreparedResource, StorageBackend, Usage};
 use crate::fsm::command::{CommandRunner, SystemCommandRunner};
 use crate::fsm::dir::{validate_component, DirBackend};
@@ -55,6 +57,14 @@ impl Default for Qcow2Config {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RuntimeVolume {
+    repo_id: String,
+    image: PathBuf,
+    mount: PathBuf,
+    device: Option<PathBuf>,
+}
+
 #[derive(Clone)]
 struct Volume {
     image: PathBuf,
@@ -71,6 +81,8 @@ pub struct Qcow2Backend {
     nfs: Option<Arc<NfsExportSet>>,
     smb: Option<Arc<SmbShareSet>>,
     volumes: Arc<Mutex<HashMap<String, Volume>>>,
+    runtime_state: PathBuf,
+    runtime_volumes: Arc<Mutex<HashMap<String, RuntimeVolume>>>,
 }
 
 impl Clone for Qcow2Backend {
@@ -82,6 +94,8 @@ impl Clone for Qcow2Backend {
             nfs: self.nfs.clone(),
             smb: self.smb.clone(),
             volumes: Arc::clone(&self.volumes),
+            runtime_state: self.runtime_state.clone(),
+            runtime_volumes: Arc::clone(&self.runtime_volumes),
         }
     }
 }
@@ -114,6 +128,8 @@ impl Qcow2Backend {
         let root = root.into();
         fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
+        let runtime_state = root.join(".fsm-runtime").join("qcow2.json");
+        let runtime_volumes = Arc::new(Mutex::new(load_runtime_state(&runtime_state)));
         Ok(Self {
             root,
             config,
@@ -121,6 +137,8 @@ impl Qcow2Backend {
             nfs,
             smb,
             volumes: Arc::new(Mutex::new(HashMap::new())),
+            runtime_state,
+            runtime_volumes,
         })
     }
 
@@ -149,7 +167,14 @@ impl Qcow2Backend {
         let mut new_image = false;
         let mut device = None;
         if self.config.manage_volumes {
-            if !is_mount_point(&mount) {
+            if is_mount_point(&mount) {
+                device = self
+                    .runtime_volumes
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(protection_id)
+                    .and_then(|runtime| runtime.device.clone());
+            } else {
                 if !image.exists() {
                     self.runner.run(
                         "qemu-img",
@@ -237,7 +262,31 @@ impl Qcow2Backend {
             access,
         };
         volumes.insert(protection_id.to_string(), volume.clone());
+        if self.config.manage_volumes {
+            self.remember_volume(&volume);
+        }
         Ok(volume)
+    }
+
+    fn remember_volume(&self, volume: &Volume) {
+        let runtime = RuntimeVolume {
+            repo_id: volume
+                .mount
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            image: volume.image.clone(),
+            mount: volume.mount.clone(),
+            device: volume.device.clone(),
+        };
+        let mut volumes = self
+            .runtime_volumes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        volumes.insert(runtime.repo_id.clone(), runtime);
+        if let Err(err) = save_runtime_state(&self.runtime_state, &volumes) {
+            log::warn!("failed to persist qcow2 runtime state: {err}");
+        }
     }
 
     fn mkfs(&self, device: &str) -> Result<(), FsmError> {
@@ -325,6 +374,91 @@ impl StorageBackend for Qcow2Backend {
         }
     }
 
+    fn reconcile_runtime(
+        &self,
+        active_repos: &std::collections::HashSet<String>,
+    ) -> Result<(), FsmError> {
+        if !self.config.manage_volumes {
+            return Ok(());
+        }
+
+        // Ensure active volumes are mounted/exported.
+        for repo_id in active_repos {
+            if let Err(err) = self.volume_for(repo_id) {
+                log::warn!("failed to reattach FSM volume {repo_id}: {err}");
+            }
+        }
+
+        // Rebuild export/share state to contain only active volumes.
+        if let Some(nfs) = &self.nfs {
+            nfs.clear()?;
+            let volumes = self
+                .volumes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (repo_id, volume) in volumes.iter() {
+                if active_repos.contains(repo_id) {
+                    nfs.ensure(repo_id, &volume.mount.join("repos"))?;
+                }
+            }
+        }
+        if let Some(smb) = &self.smb {
+            smb.clear()?;
+            let volumes = self
+                .volumes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (repo_id, volume) in volumes.iter() {
+                if active_repos.contains(repo_id) {
+                    smb.ensure(repo_id, &volume.mount.join("repos"))?;
+                }
+            }
+        }
+
+        // Clean up runtime state entries that no longer have active leases.
+        let stale: Vec<RuntimeVolume> = {
+            let runtime = self
+                .runtime_volumes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            runtime
+                .values()
+                .filter(|entry| !active_repos.contains(&entry.repo_id))
+                .cloned()
+                .collect()
+        };
+        for entry in stale {
+            if let Some(nfs) = &self.nfs {
+                let _ = nfs.remove(&entry.repo_id);
+            }
+            if let Some(smb) = &self.smb {
+                let _ = smb.remove(&entry.repo_id);
+            }
+            let _ = self
+                .runner
+                .run("umount", &[entry.mount.to_string_lossy().into_owned()]);
+            if let Some(device) = entry.device {
+                let _ = self.runner.run(
+                    "qemu-nbd",
+                    &[
+                        "--disconnect".to_string(),
+                        device.to_string_lossy().into_owned(),
+                    ],
+                );
+            }
+            self.runtime_volumes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&entry.repo_id);
+        }
+        let runtime = self
+            .runtime_volumes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        save_runtime_state(&self.runtime_state, &runtime)?;
+        Ok(())
+    }
+
     fn shutdown(&self) -> Result<(), FsmError> {
         let mut volumes = self
             .volumes
@@ -370,11 +504,37 @@ impl StorageBackend for Qcow2Backend {
                 first_error.get_or_insert(err);
             }
         }
+        let _ = fs::remove_file(&self.runtime_state);
         match first_error {
             Some(err) => Err(err),
             None => Ok(()),
         }
     }
+}
+
+fn load_runtime_state(path: &Path) -> HashMap<String, RuntimeVolume> {
+    match fs::read_to_string(path) {
+        Ok(content) => match serde_json::from_str(&content) {
+            Ok(volumes) => volumes,
+            Err(err) => {
+                log::warn!("ignoring invalid qcow2 runtime state {}: {err}", path.display());
+                HashMap::new()
+            }
+        },
+        Err(_) => HashMap::new(),
+    }
+}
+
+fn save_runtime_state(
+    path: &Path,
+    volumes: &HashMap<String, RuntimeVolume>,
+) -> Result<(), FsmError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let content = serde_json::to_vec_pretty(volumes)
+        .map_err(|err| FsmError::Backend(format!("serialize runtime state: {err}")))?;
+    crate::fsm::nfs::write_atomic(path, &content)
 }
 
 fn validate_config(config: &Qcow2Config) -> Result<(), FsmError> {
@@ -566,6 +726,33 @@ mod tests {
         assert_eq!(programs.iter().filter(|p| **p == "qemu-nbd").count(), 1);
         assert_eq!(programs.iter().filter(|p| **p == "mkfs.xfs").count(), 1);
         assert_eq!(programs.iter().filter(|p| **p == "mount").count(), 1);
+    }
+
+    #[test]
+    fn runtime_reconciliation_cleans_stale_volumes() {
+        use std::collections::HashSet;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = Arc::new(SetupRunner::default());
+        let config = Qcow2Config {
+            nbd_device: Some(PathBuf::from("/dev/fake-nbd")),
+            ..Qcow2Config::default()
+        };
+        {
+            let backend = Qcow2Backend::with_runner(tmp.path(), config.clone(), runner.clone())
+                .unwrap();
+            backend
+                .prepare(&request("job-1", "prot-1"), "c1", "COPY_COMMON_FULL_c1")
+                .unwrap();
+        }
+
+        let backend =
+            Qcow2Backend::with_runner(tmp.path(), config, runner.clone()).unwrap();
+        backend.reconcile_runtime(&HashSet::new()).unwrap();
+
+        let calls = runner.calls.lock().unwrap();
+        assert!(calls.iter().any(|(program, _)| program == "umount"));
+        assert!(calls.iter().any(|(program, _)| program == "qemu-nbd"));
     }
 
     #[test]

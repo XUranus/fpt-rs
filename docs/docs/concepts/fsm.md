@@ -110,7 +110,14 @@ On startup the manager:
 2. Validates each active/orphaned copy through `StorageBackend::reconcile`.
 3. Marks active leases `orphaned` when their copy still exists.
 4. Marks leases `failed` when their copy is missing.
-5. Never deletes data during reconciliation.
+5. Calls `StorageBackend::reconcile_runtime`.
+   - qcow2: reattach active volumes, unmount/disconnect stale NBD devices,
+     rebuild NFS/SMB export state for active repositories;
+   - NFS/SMB: ensure the configured export/share exists.
+6. Never deletes copy data during reconciliation.
+
+Qcow2 runtime state is persisted under `<fsm-root>/.fsm-runtime/qcow2.json`
+with mount/NBD device information, so crash recovery can clean stale resources.
 
 `fptserver --fsm-root <DIR>` defaults the state directory to `<DIR>/.fsm`; use
 `--fsm-state-dir <DIR>` to override it.
@@ -166,6 +173,10 @@ docker run --rm --privileged -v /lib/modules:/lib/modules:ro fpt-server-test
 docker run --rm --network host --user 1000:1000 \
   -v /opt/dataset:/opt/dataset \
   --entrypoint python3 fpt-server-test /opt/fpt/nfs_smoke.py
+
+# Real kernel NFS export management (exportfs) smoke test.
+docker run --rm --privileged -v /lib/modules:/lib/modules:ro \
+  --entrypoint /opt/fpt/nfs_export_smoke.sh fpt-server-test
 ```
 
 ## Restore Leases

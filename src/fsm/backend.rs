@@ -1,5 +1,6 @@
 //! Storage backend abstraction.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,15 @@ pub trait StorageBackend: Send + Sync {
 
     /// Report capacity for the backend or a specific copy.
     fn usage(&self, resource: Option<&PreparedResource>) -> Result<Usage, FsmError>;
+
+    /// Reconcile process-wide runtime resources after a restart.
+    ///
+    /// `active_repos` contains repository IDs that still have live/orphaned
+    /// leases. Implementations may unmount/disconnect stale resources and
+    /// rebuild export/share state for active repositories.
+    fn reconcile_runtime(&self, _active_repos: &HashSet<String>) -> Result<(), FsmError> {
+        Ok(())
+    }
 
     /// Release process-wide resources such as mounts and NBD connections.
     /// Persistent data and exports managed externally are left untouched.

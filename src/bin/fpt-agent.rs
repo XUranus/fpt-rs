@@ -94,12 +94,16 @@ struct TaskIdParams {
     uuid: String,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
         CommandMode::Worker(args) => run_worker(args),
-        CommandMode::Serve(args) => run_serve(args).await,
+        CommandMode::Serve(args) => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(run_serve(args))
+        }
     }
 }
 

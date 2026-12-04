@@ -75,6 +75,18 @@ impl StorageBackend for ManagedBackend {
         }
     }
 
+    fn reconcile_runtime(
+        &self,
+        active_repos: &std::collections::HashSet<String>,
+    ) -> Result<(), FsmError> {
+        match self {
+            Self::Dir(backend) => backend.reconcile_runtime(active_repos),
+            Self::Nfs(backend) => backend.reconcile_runtime(active_repos),
+            Self::Smb(backend) => backend.reconcile_runtime(active_repos),
+            Self::Qcow2(backend) => backend.reconcile_runtime(active_repos),
+        }
+    }
+
     fn shutdown(&self) -> Result<(), FsmError> {
         match self {
             Self::Dir(backend) => backend.shutdown(),
