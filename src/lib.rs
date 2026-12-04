@@ -18,24 +18,3 @@ pub use fpt_transfer::{backup, job, local};
 pub use fpt_transfer::nfs;
 #[cfg(feature = "smb")]
 pub use fpt_transfer::smb;
-
-/// Backward-compatible alias for the old `frame` module.
-pub mod frame {
-    pub use crate::job::*;
-}
-
-/// Backward-compatible alias for the old `fsm` module.
-pub mod fsm {
-    pub use crate::storage::*;
-}
-
-/// Backward-compatible alias for the old `native` module.
-pub mod native {
-    pub use crate::local::*;
-}
-
-/// Backward-compatible alias for the old `pm` module.
-#[cfg(feature = "sqlite")]
-pub mod pm {
-    pub use crate::protect_manager::*;
-}

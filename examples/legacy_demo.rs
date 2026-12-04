@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use fpt::{
     backup::{BackupOption, BackupTask},
-    native::Scanner,
+    local::Scanner,
     scanner::options::ScanOption,
 };
 
@@ -30,8 +30,8 @@ fn main() {
     }
     println!("Scan complete");
 
-    let source = fpt::frame::location::DataLocation::local("/");
-    let target = fpt::frame::location::DataLocation::local("/tmp/fpt/target");
+    let source = fpt::core::location::DataLocation::local("/");
+    let target = fpt::core::location::DataLocation::local("/tmp/fpt/target");
     let meta_dir = PathBuf::from("/tmp/fpt/meta");
     let ctrl_dir = PathBuf::from("/tmp/fpt/ctrl");
     let control_file = PathBuf::from("/tmp/fpt/meta/ctrl.txt");
