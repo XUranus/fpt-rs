@@ -18,26 +18,53 @@ pub struct FsClient {
 
 impl FsClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, FsmError> {
-        Self::build(base_url, None)
+        Self::build(base_url, None, None, None, None)
     }
 
     pub fn with_token(
         base_url: impl Into<String>,
         token: impl Into<String>,
     ) -> Result<Self, FsmError> {
-        Self::build(base_url, Some(token.into()))
+        Self::build(base_url, Some(token.into()), None, None, None)
+    }
+
+    pub fn with_ca(
+        base_url: impl Into<String>,
+        token: Option<String>,
+        ca: impl AsRef<std::path::Path>,
+    ) -> Result<Self, FsmError> {
+        Self::build(base_url, token, Some(ca.as_ref()), None, None)
+    }
+
+    pub fn with_tls(
+        base_url: impl Into<String>,
+        token: Option<String>,
+        ca: impl AsRef<std::path::Path>,
+        cert: impl AsRef<std::path::Path>,
+        key: impl AsRef<std::path::Path>,
+    ) -> Result<Self, FsmError> {
+        Self::build(
+            base_url,
+            token,
+            Some(ca.as_ref()),
+            Some(cert.as_ref()),
+            Some(key.as_ref()),
+        )
     }
 
     fn build(
         base_url: impl Into<String>,
         token: Option<String>,
+        ca: Option<&std::path::Path>,
+        cert: Option<&std::path::Path>,
+        key: Option<&std::path::Path>,
     ) -> Result<Self, FsmError> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         if base_url.is_empty() {
             return Err(FsmError::InvalidArgument("FSM URL is empty".into()));
         }
-        let http = Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
+        let http = crate::tls::client_builder(ca, cert, key)
+            .map_err(FsmError::Backend)?
             .build()
             .map_err(|err| FsmError::Backend(format!("build HTTP client: {err}")))?;
         Ok(Self {

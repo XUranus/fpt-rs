@@ -29,6 +29,24 @@ impl FsHandle {
         Ok(Self::Remote(client))
     }
 
+    pub fn remote_with_ca(
+        url: impl Into<String>,
+        token: Option<String>,
+        ca: impl AsRef<std::path::Path>,
+    ) -> Result<Self, FsmError> {
+        Ok(Self::Remote(FsClient::with_ca(url, token, ca)?))
+    }
+
+    pub fn remote_with_tls(
+        url: impl Into<String>,
+        token: Option<String>,
+        ca: impl AsRef<std::path::Path>,
+        cert: impl AsRef<std::path::Path>,
+        key: impl AsRef<std::path::Path>,
+    ) -> Result<Self, FsmError> {
+        Ok(Self::Remote(FsClient::with_tls(url, token, ca, cert, key)?))
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local(_))
     }

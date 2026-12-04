@@ -26,7 +26,13 @@ description: fptserver RPC 和 REST API 服务器的完整参考
 | `--agent-bin <PATH>` | 同级 `fpt-agent` | 本地 worker 可执行文件，也可用 `FPT_AGENT_BIN` |
 | `--fsm-url <URL>` | 关闭 | 使用独立 `fpt-fsm` 服务 |
 | `--fsm-token <TOKEN>` | 关闭 | 独立 FSM Bearer Token |
+| `--fsm-ca <FILE>` | 系统根证书 | FSM TLS CA |
+| `--fsm-cert <FILE>` | — | FSM mTLS 客户端证书 |
+| `--fsm-key <FILE>` | — | FSM mTLS 客户端私钥 |
 | `--rpc-token <TOKEN>` | 关闭 | `/rpc` 接口 Bearer Token |
+| `--tls-cert <FILE>` | — | ProtectServer TLS 证书 |
+| `--tls-key <FILE>` | — | ProtectServer TLS 私钥 |
+| `--tls-client-ca <FILE>` | — | ProtectServer 客户端证书 CA |
 | `--fsm-root <DIR>` | 关闭 | 启用本地 FSM 仓库根目录 |
 | `--fsm-state-dir <DIR>` | `<root>/.fsm` | FSM 租约持久化目录 |
 | `--gc-interval-secs <N>` | `3600` | 定期过期扫描（`0` 关闭） |

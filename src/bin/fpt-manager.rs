@@ -33,6 +33,12 @@ struct Cli {
     protect_server_url: String,
     #[arg(long)]
     protect_server_token: Option<String>,
+    #[arg(long)]
+    protect_server_ca: Option<PathBuf>,
+    #[arg(long)]
+    protect_server_cert: Option<PathBuf>,
+    #[arg(long)]
+    protect_server_key: Option<PathBuf>,
     #[arg(long, default_value_t = 5)]
     sla_tick_secs: u64,
 }
@@ -80,9 +86,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         token: cli.token.clone(),
         protect_server_url: cli.protect_server_url.trim_end_matches('/').to_string(),
         protect_server_token: cli.protect_server_token.clone(),
-        http: reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()?,
+        http: fpt::tls::client_builder(
+            cli.protect_server_ca.as_deref(),
+            cli.protect_server_cert.as_deref(),
+            cli.protect_server_key.as_deref(),
+        )?
+        .timeout(Duration::from_secs(30))
+        .build()?,
     });
 
     let mut routes = Router::new()

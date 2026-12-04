@@ -147,7 +147,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let fsm = if let Some(url) = cli.fsm_url.clone() {
-        Some(FsHandle::remote_with_token(url, cli.fsm_token.clone())?)
+        let fsm = match (&cli.fsm_ca, &cli.fsm_cert, &cli.fsm_key) {
+            (Some(ca), Some(cert), Some(key)) => {
+                FsHandle::remote_with_tls(
+                    url,
+                    cli.fsm_token.clone(),
+                    ca,
+                    cert,
+                    key,
+                )?
+            }
+            (Some(ca), None, None) => {
+                FsHandle::remote_with_ca(url, cli.fsm_token.clone(), ca)?
+            }
+            (None, None, None) => {
+                FsHandle::remote_with_token(url, cli.fsm_token.clone())?
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--fsm-cert and --fsm-key must be provided together",
+                )
+                .into())
+            }
+        };
+        Some(fsm)
     } else {
         match &cli.fsm_root {
             Some(root) => {
@@ -363,11 +387,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let bind_addr = format!("{}:{}", cli.host, cli.port);
-    let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
-    println!("fptserver listening on http://{bind_addr}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    match (&cli.tls_cert, &cli.tls_key) {
+        (Some(cert), Some(key)) => {
+            let config = fpt::tls::server_config(cert, key, cli.tls_client_ca.as_deref())?;
+            let tls = axum_server::tls_rustls::RustlsConfig::from_config(config);
+            println!("fptserver listening on https://{bind_addr}");
+            axum_server::bind_rustls(bind_addr.parse()?, tls)
+                .serve(app.into_make_service())
+                .await?;
+        }
+        (None, None) => {
+            let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
+            println!("fptserver listening on http://{bind_addr}");
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown_signal())
+                .await?;
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--tls-cert and --tls-key must be used together",
+            )
+            .into())
+        }
+    }
     if let Some(fsm) = state.config.fsm.as_ref() {
         if let Err(err) = fsm.shutdown().await {
             log::warn!("FSM shutdown failed: {err}");

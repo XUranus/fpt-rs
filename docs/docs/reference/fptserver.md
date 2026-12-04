@@ -78,7 +78,13 @@ pub(crate) struct Cli {
 | `--agent-bin <PATH>`       | sibling `fpt-agent` | Local worker executable or `FPT_AGENT_BIN` |
 | `--fsm-url <URL>`          | disabled         | Use a standalone `fpt-fsm` service |
 | `--fsm-token <TOKEN>`      | disabled         | Bearer token for the standalone FSM |
+| `--fsm-ca <FILE>`          | system roots     | CA used to verify the FSM TLS certificate |
+| `--fsm-cert <FILE>`        | —                | Client certificate for FSM mTLS |
+| `--fsm-key <FILE>`         | —                | Client private key for FSM mTLS |
 | `--rpc-token <TOKEN>`      | disabled         | Require Bearer token for `/rpc` |
+| `--tls-cert <FILE>`        | —                | TLS certificate for the ProtectServer HTTP server |
+| `--tls-key <FILE>`         | —                | TLS private key for the ProtectServer HTTP server |
+| `--tls-client-ca <FILE>`   | —                | Require client certificates on ProtectServer |
 | `--fsm-root <DIR>`         | disabled         | Enable embedded FSM repositories under this root |
 | `--fsm-state-dir <DIR>`    | `<root>/.fsm`    | Durable lease state directory |
 | `--gc-interval-secs <N>`   | `3600`           | Periodic expiration scan (`0` disables) |

@@ -27,6 +27,13 @@ struct Cli {
     #[arg(long)]
     token: Option<String>,
     #[arg(long)]
+    tls_cert: Option<PathBuf>,
+    #[arg(long)]
+    tls_key: Option<PathBuf>,
+    /// CA used to require client certificates (mTLS).
+    #[arg(long)]
+    tls_client_ca: Option<PathBuf>,
+    #[arg(long)]
     state_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 3600)]
     gc_interval_secs: u64,
@@ -125,11 +132,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health", get(health))
         .nest_service("/fsm", fsm_routes);
     let addr = format!("{}:{}", cli.host, cli.port);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    println!("fpt-fsm listening on http://{addr}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    match (&cli.tls_cert, &cli.tls_key) {
+        (Some(cert), Some(key)) => {
+            let config = fpt::tls::server_config(cert, key, cli.tls_client_ca.as_deref())?;
+            let tls = axum_server::tls_rustls::RustlsConfig::from_config(config);
+            println!("fpt-fsm listening on https://{addr}");
+            axum_server::bind_rustls(addr.parse()?, tls)
+                .serve(app.into_make_service())
+                .await?;
+        }
+        (None, None) => {
+            let listener = tokio::net::TcpListener::bind(&addr).await?;
+            println!("fpt-fsm listening on http://{addr}");
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown_signal())
+                .await?;
+        }
+        _ => return Err("--tls-cert and --tls-key must be used together".into()),
+    }
     if let Err(err) = fsm.shutdown() {
         log::warn!("FSM shutdown failed: {err}");
     }

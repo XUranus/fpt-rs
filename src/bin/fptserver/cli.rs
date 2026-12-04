@@ -49,6 +49,30 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) fsm_token: Option<String>,
 
+    /// CA used to verify the standalone FSM TLS certificate.
+    #[arg(long)]
+    pub(crate) fsm_ca: Option<PathBuf>,
+
+    /// Client certificate for standalone FSM mTLS.
+    #[arg(long)]
+    pub(crate) fsm_cert: Option<PathBuf>,
+
+    /// Client private key for standalone FSM mTLS.
+    #[arg(long)]
+    pub(crate) fsm_key: Option<PathBuf>,
+
+    /// TLS certificate for the ProtectServer HTTP server.
+    #[arg(long)]
+    pub(crate) tls_cert: Option<PathBuf>,
+
+    /// TLS private key for the ProtectServer HTTP server.
+    #[arg(long)]
+    pub(crate) tls_key: Option<PathBuf>,
+
+    /// CA used to require client certificates on ProtectServer (mTLS).
+    #[arg(long)]
+    pub(crate) tls_client_ca: Option<PathBuf>,
+
     /// Bearer token required for the /rpc task API.
     #[arg(long)]
     pub(crate) rpc_token: Option<String>,

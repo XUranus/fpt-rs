@@ -35,6 +35,7 @@ fpt-fsm --host 0.0.0.0 --port 3910 \
   --token "$FPT_FSM_TOKEN" \
   --root /srv/fpt \
   --state-dir /srv/fpt/.fsm \
+  --tls-cert fsm.crt --tls-key fsm.key --tls-client-ca ca.crt \
   --backend qcow2 --image-access smb \
   --image-size-gb 10 --image-fs xfs \
   --smb-host 10.0.0.10 --smb-share fpt \
@@ -65,8 +66,10 @@ Backends: `dir`, `nfs`, `smb`, `qcow2`. qcow2 can expose volumes as
 ```bash
 fptserver --host 0.0.0.0 --port 3000 \
   --runtime-dir /var/lib/fpt/server \
-  --fsm-url http://127.0.0.1:3910 \
+  --fsm-url https://127.0.0.1:3910 \
   --fsm-token "$FPT_FSM_TOKEN" \
+  --fsm-ca ca.crt --fsm-cert protect-server.crt --fsm-key protect-server.key \
+  --tls-cert protect-server.crt --tls-key protect-server.key --tls-client-ca ca.crt \
   --rpc-token "$FPT_RPC_TOKEN" \
   --agent-url http://127.0.0.1:3900
 ```
@@ -81,8 +84,10 @@ fptserver --host 0.0.0.0 --port 3000 \
 fpt-manager --host 0.0.0.0 --port 3920 \
   --pm-db /var/lib/fpt/pm.sqlite \
   --token "$FPT_PM_TOKEN" \
-  --protect-server-url http://127.0.0.1:3000 \
+  --protect-server-url https://127.0.0.1:3000 \
   --protect-server-token "$FPT_RPC_TOKEN" \
+  --protect-server-ca ca.crt \
+  --protect-server-cert manager.crt --protect-server-key manager.key \
   --sla-tick-secs 5
 ```
 
@@ -92,12 +97,16 @@ when tasks finish.
 
 ## Security Boundary
 
-- FSM should be reachable only by ProtectServer (private network) and should
-  require `fpt-fsm --token`.
+- FSM should be reachable only by ProtectServer and should require
+  `fpt-fsm --token` and/or mTLS (`--tls-client-ca`).
 - ProtectServer `/rpc` should require `--rpc-token`; Manager sends it via
-  `--protect-server-token`.
-- ProtectServer uses `--fsm-token` when calling the standalone FSM.
+  `--protect-server-token`. Enable mTLS with ProtectServer `--tls-client-ca`
+  and Manager `--protect-server-ca/--protect-server-cert/--protect-server-key`.
+- ProtectServer uses `--fsm-token` and
+  `--fsm-ca/--fsm-cert/--fsm-key` when calling the standalone FSM.
 - Manager REST endpoints should use `--token` and/or a trusted reverse proxy.
+- Tokens can be combined with mTLS: TLS authenticates the service, the token
+  adds an application-level authorization check.
 - Agent control plane should use mTLS (`fpt-agent serve --tls-*` and
   `fptserver --agent-ca/--agent-cert/--agent-key`).
 - NFS/SMB exports should be scoped to agent/ProtectServer addresses.

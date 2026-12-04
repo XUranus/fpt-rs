@@ -10,6 +10,7 @@ pub mod native;
 pub mod pm;
 pub use utility::path_util;
 pub mod scanner;
+pub mod tls;
 pub mod utility;
 
 #[cfg(feature = "nfs")]
