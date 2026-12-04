@@ -19,9 +19,7 @@
 
 use std::path::PathBuf;
 
-use crate::frame::control_files::{
-    classify_control_file_name, find_primary_control_file,
-};
+use crate::core::control_files::{classify_control_file_name, find_primary_control_file};
 
 use crate::utility::{BlockingQueue, SpillQueue};
 use models::{DirBatchScanResult, DirScanEntry, ScanStatistics};

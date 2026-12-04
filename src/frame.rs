@@ -16,8 +16,8 @@
 //! ├─────────────────────────────────────────────────────────────────────────┤
 //! │ Phase 3 – Subtasks                                                      │
 //! │   For each control file, dispatch to FileBackup / FileRestore.          │
-//! │   Local target → LocalFileBackup / LocalFileRestore (BIO).             │
-//! │   NFS target   → NfsFileBackup   / NfsFileRestore   (AIO).             │
+//! │   Local target → FileBackupExecutor / FileRestoreExecutor (BIO).       │
+//! │   Remote target → FileBackupExecutor / FileRestoreExecutor (AIO).      │
 //! ├─────────────────────────────────────────────────────────────────────────┤
 //! │ Phase 4 – Post-job                                                      │
 //! │   Write manifest.json.  For NFS targets, upload M_REPO + C_REPO.       │
@@ -32,8 +32,8 @@
 //!
 //! ```text
 //! FileScanner      ← LocalFileScanner  |  NfsFileScanner
-//! FileBackup       ← LocalFileBackup   |  NfsFileBackup
-//! FileRestore      ← LocalFileRestore  |  NfsFileRestore
+//! FileBackup       ← FileBackupExecutor
+//! FileRestore      ← FileRestoreExecutor
 //! BackupRestoreJob ← FileBackupJob     |  FileRestoreJob
 //! ```
 //!
@@ -46,12 +46,12 @@
 //!
 //! **Implementations**:
 //! - [`scanner_impls::LocalFileScanner`] (+ NFS/SMB variants when features enabled)
-//! - [`backup_impls::LocalFileBackup`] (+ NFS/SMB variants when features enabled)
-//! - [`restore_impls::LocalFileRestore`] (+ NFS/SMB variants when features enabled)
+//! - [`backup_impls::FileBackupExecutor`] (all source/target pairs)
+//! - [`restore_impls::FileRestoreExecutor`] (all target types)
 //!
 //! **Job orchestrators**:
-//! - [`backup_job::FileBackupJob`] (alias: `BackupJob`) + [`backup_job::BackupJobConfig`]
-//! - [`restore_job::FileRestoreJob`] (alias: `RestoreJob`) + [`restore_job::RestoreJobConfig`]
+//! - [`backup_job::FileBackupJob`] + [`backup_job::BackupJobConfig`]
+//! - [`restore_job::FileRestoreJob`] + [`restore_job::RestoreJobConfig`]
 //!
 //! **Infrastructure**:
 //! - [`DataLocation`] — where the user's data lives (local path or NFS URL).
@@ -60,7 +60,6 @@
 pub mod backup_impls;
 pub mod backup_job;
 pub mod control_files;
-pub mod lifecycle;
 pub mod location;
 pub(crate) mod postjob;
 pub(crate) mod prereq;
@@ -72,11 +71,6 @@ pub mod scanner_impls;
 pub(crate) mod subtask;
 pub mod traits;
 
-// ── Core traits ──────────────────────────────────────────────────────────────
-pub use lifecycle::{
-    BackupLifecycleTask, FileScannerLifecycleTask, RestoreLifecycleTask, ScannerLifecycleTask,
-    TaskLifecycle, TaskLifecycleError,
-};
 pub use traits::{
     BackupRestoreJob, FileBackup, FileRestore, FileScanner, JobResult, ScanStats, TransferStats,
 };
@@ -87,14 +81,10 @@ pub use scanner_impls::NfsFileScanner;
 pub use scanner_impls::{LocalFileScanner, ScannerConfig};
 
 // ── Backup implementations ────────────────────────────────────────────────────
-#[cfg(feature = "nfs")]
-pub use backup_impls::NfsFileBackup;
-pub use backup_impls::{BackupConfig, LocalFileBackup};
+pub use backup_impls::{BackupConfig, FileBackupExecutor};
 
 // ── Restore implementations ───────────────────────────────────────────────────
-#[cfg(feature = "nfs")]
-pub use restore_impls::NfsFileRestore;
-pub use restore_impls::{LocalFileRestore, RestoreConfig};
+pub use restore_impls::{FileRestoreExecutor, RestoreConfig};
 
 // ── Infrastructure ────────────────────────────────────────────────────────────
 pub use location::DataLocation;
@@ -102,19 +92,5 @@ pub use repo::{RepoLayout, TempRepoConfig};
 pub use scan::{ScanConfig, ScanError, ScanJob};
 
 // ── Job orchestrators (canonical + legacy aliases) ────────────────────────────
-pub use backup_job::{
-    // legacy aliases
-    BackupJob,
-    BackupJobConfig,
-    BackupJobError,
-    BackupJobResult,
-    FileBackupJob,
-};
-pub use restore_job::{
-    FileRestoreJob,
-    // legacy aliases
-    RestoreJob,
-    RestoreJobConfig,
-    RestoreJobError,
-    RestoreJobResult,
-};
+pub use backup_job::{BackupJobConfig, BackupJobError, FileBackupJob};
+pub use restore_job::{FileRestoreJob, RestoreJobConfig, RestoreJobError};

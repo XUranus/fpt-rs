@@ -19,9 +19,9 @@ use crate::backup::aggregate::AggregateConfig;
 use crate::backup::aio::source::BackupSource;
 use crate::backup::aio::target::BackupTarget;
 use crate::backup::stats::BackupStats;
-use crate::backup::PhaseFlags;
+use crate::core::location::DataLocation;
+use crate::core::phase::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
-use crate::frame::location::DataLocation;
 
 /// Common parameters shared by all backup directions.
 pub struct BackupPipelineParams {
@@ -55,7 +55,7 @@ pub fn spawn_backup(
     terminate_indicator: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let _terminate_guard = crate::native::TerminateGuard(Arc::clone(&terminate_indicator));
+        let _terminate_guard = crate::cancel::TerminateGuard(Arc::clone(&terminate_indicator));
         let rt = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("fpt-backup")

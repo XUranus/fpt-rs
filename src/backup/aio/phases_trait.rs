@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::backup::PhaseFlags;
+use crate::core::phase::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
 
 /// Post-copy phases that a backup target must support.

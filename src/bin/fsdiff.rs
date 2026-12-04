@@ -218,32 +218,6 @@ fn calculate_checksum(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Get ACL text for a file (Linux only)
-#[cfg(target_os = "linux")]
-fn get_acl_text(path: &Path) -> Option<String> {
-    use exacl::getfacl;
-    match getfacl(path, None) {
-        Ok(acl_entries) => {
-            let text = acl_entries
-                .iter()
-                .map(|e| e.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
-            }
-        }
-        Err(_) => None,
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn get_acl_text(_path: &Path) -> Option<String> {
-    None
-}
-
 /// Get xattrs text for a file (Linux only)
 #[cfg(target_os = "linux")]
 fn get_xattrs_text(path: &Path) -> Option<String> {
@@ -337,7 +311,7 @@ fn collect_files(
 
         #[cfg(target_os = "linux")]
         let (acl, xattrs) = if compare_acl || compare_xattrs {
-            (get_acl_text(path), get_xattrs_text(path))
+            (fpt::utility::acl::acl_text(path), get_xattrs_text(path))
         } else {
             (None, None)
         };

@@ -12,11 +12,12 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use fpt::backup::aggregate::{AggregateConfig, AggregateLayout};
-use fpt::backup::RestorePolicy;
+use fpt::cli::location::{parse_data_location, LocationParseOptions};
+use fpt::core::policy::RestorePolicy;
 use fpt::failure::{FailureLogFormat, RetryPolicy};
 use fpt::frame::{
-    traits::BackupRestoreJob, BackupJob, BackupJobConfig, DataLocation, RestoreJob,
-    RestoreJobConfig, ScanConfig, TempRepoConfig,
+    traits::BackupRestoreJob, BackupJobConfig, FileBackupJob, FileRestoreJob, RestoreJobConfig,
+    ScanConfig, TempRepoConfig,
 };
 use fpt::scanner::ScanPathFilterSet;
 
@@ -354,60 +355,6 @@ fn format_abbr(fmt: BackupFormat) -> &'static str {
     }
 }
 
-/// Resolve and validate an NFS URL into a [`DataLocation`].
-#[cfg(feature = "nfs")]
-fn parse_nfs_location(
-    url: &str,
-    connections: usize,
-    uid: Option<u32>,
-    gid: Option<u32>,
-) -> Result<DataLocation, Box<dyn std::error::Error>> {
-    let mut loc = fpt::nfs::NfsLocation::from_url(url)
-        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?
-        .connection_count(connections);
-    // CLI flags override any uid/gid already set via URL query params
-    let final_uid = uid.unwrap_or(loc.uid);
-    let final_gid = gid.unwrap_or(loc.gid);
-    loc = loc.credentials(final_uid, final_gid);
-    Ok(DataLocation::nfs(loc))
-}
-
-fn parse_data_location(
-    spec: &str,
-    connections: usize,
-    uid: Option<u32>,
-    gid: Option<u32>,
-) -> Result<DataLocation, Box<dyn std::error::Error>> {
-    if spec.starts_with("nfs://") {
-        #[cfg(feature = "nfs")]
-        {
-            parse_nfs_location(spec, connections, uid, gid)
-        }
-        #[cfg(not(feature = "nfs"))]
-        {
-            let _ = (connections, uid, gid);
-            Err("NFS support not compiled in. Rebuild with --features nfs".into())
-        }
-    } else if spec.starts_with("smb://") || spec.starts_with(r"smb:\\") {
-        #[cfg(feature = "smb")]
-        {
-            let _ = (connections, uid, gid);
-            Ok(DataLocation::smb(
-                fpt::smb::SmbLocation::from_url(spec)
-                    .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?,
-            ))
-        }
-        #[cfg(not(feature = "smb"))]
-        {
-            let _ = (connections, uid, gid);
-            Err("SMB support not compiled in. Rebuild with --features smb".into())
-        }
-    } else {
-        let _ = (connections, uid, gid);
-        Ok(DataLocation::local(PathBuf::from(spec)))
-    }
-}
-
 /// CLI arguments for the backup command, bundled to avoid 30-parameter functions.
 struct BackupCliArgs {
     data: String,
@@ -470,7 +417,7 @@ struct RestoreCliArgs {
     log_file: Option<PathBuf>,
 }
 
-/// Execute backup command using the `frame::BackupJob` orchestrator.
+/// Execute backup command using the `frame::FileBackupJob` orchestrator.
 fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
     let BackupCliArgs {
         data,
@@ -518,8 +465,14 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         format = BackupFormat::Aggregated;
     }
 
-    let source = parse_data_location(&data, nfs_connections, nfs_uid, nfs_gid)?;
-    let target_loc = parse_data_location(&target, nfs_connections, nfs_uid, nfs_gid)?;
+    let location_options = LocationParseOptions {
+        nfs_connections,
+        nfs_uid,
+        nfs_gid,
+        default_current_user: false,
+    };
+    let source = parse_data_location(&data, &location_options)?;
+    let target_loc = parse_data_location(&target, &location_options)?;
 
     let is_incremental = incremental_base.is_some();
     let permanent_incremental = is_incremental && matches!(format, BackupFormat::Common);
@@ -554,7 +507,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
     let scan_config = ScanConfig {
         worker_count: workers,
         writer_count: 1,
-        prev_meta_dir: None, // set by BackupJob for incremental
+        prev_meta_dir: None, // set by FileBackupJob for incremental
         enable_aggregation: matches!(format, BackupFormat::Aggregated),
         scan_hidden,
         follow_symlinks,
@@ -614,14 +567,14 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
     println!("Target : {}", config.target);
     let summary_format_tag = config.format_tag.clone();
 
-    // Initialize logger.  BackupJob will add module→file routes after prereq.
+    // Initialize logger.  FileBackupJob will add module→file routes after prereq.
     fpt::logging::init(verbose);
     if let Some(ref p) = log_file {
         fpt::logging::add_file(p);
     }
 
     let started_at = Instant::now();
-    let job = BackupJob::new(config);
+    let job = FileBackupJob::new(config);
     let result = job
         .run()
         .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
@@ -673,7 +626,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Execute restore command using the `frame::RestoreJob` orchestrator.
+/// Execute restore command using the `frame::FileRestoreJob` orchestrator.
 fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
     let RestoreCliArgs {
         copy_path,
@@ -694,8 +647,14 @@ fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         log_file,
     } = args;
 
-    let restore_target = parse_data_location(&target, nfs_connections, nfs_uid, nfs_gid)?;
-    let copy_source = parse_data_location(&copy_path, nfs_connections, nfs_uid, nfs_gid)?;
+    let location_options = LocationParseOptions {
+        nfs_connections,
+        nfs_uid,
+        nfs_gid,
+        default_current_user: false,
+    };
+    let restore_target = parse_data_location(&target, &location_options)?;
+    let copy_source = parse_data_location(&copy_path, &location_options)?;
 
     println!("Restoring from : {}", copy_path);
     println!("Restore target : {}", restore_target);
@@ -728,7 +687,7 @@ fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         cancel: Default::default(),
     };
 
-    let job = RestoreJob::new(config);
+    let job = FileRestoreJob::new(config);
     let result = job
         .run()
         .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;

@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use clap::Parser;
+use fpt::cli::location::{parse_data_location, LocationParseOptions};
 use fpt::failure::{failure_file_path, FailureLogConfig, FailureLogFormat, RetryPolicy};
 use fpt::frame::DataLocation;
 use fpt::native::Scanner;
 use fpt::scanner::{ScanOption, ScanPathFilterSet};
-use clap::Parser;
 
 /// Fpt Filesystem Scanner
 ///
@@ -21,21 +22,11 @@ struct Args {
     sources: Vec<String>,
 
     /// Control file output directory
-    #[arg(
-        long,
-        short = 'c',
-        default_value = "/tmp/fpt/ctrl",
-        value_name = "DIR"
-    )]
+    #[arg(long, short = 'c', default_value = "/tmp/fpt/ctrl", value_name = "DIR")]
     ctrl_dir: PathBuf,
 
     /// Metadata output directory
-    #[arg(
-        long,
-        short = 'm',
-        default_value = "/tmp/fpt/meta",
-        value_name = "DIR"
-    )]
+    #[arg(long, short = 'm', default_value = "/tmp/fpt/meta", value_name = "DIR")]
     meta_dir: PathBuf,
 
     /// Number of traversal worker threads (local) / concurrent RPC tasks (NFS/SMB)
@@ -259,10 +250,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut totals = ScanSummary::default();
     let total_start = Instant::now();
+    let location_options = LocationParseOptions {
+        nfs_connections: args.nfs_connections,
+        nfs_uid: args.nfs_uid,
+        nfs_gid: args.nfs_gid,
+        default_current_user: true,
+    };
 
     for source in &args.sources {
-        let location =
-            parse_data_location(source, args.nfs_connections, args.nfs_uid, args.nfs_gid)?;
+        let location = parse_data_location(source, &location_options)?;
         let scan_option = build_scan_option(&args, &location)?;
 
         let started = Instant::now();
@@ -398,70 +394,6 @@ fn run_scan(
                 failed_dirs,
             })
         }
-    }
-}
-
-#[cfg(feature = "nfs")]
-fn parse_nfs_location(
-    url: &str,
-    connections: usize,
-    uid: Option<u32>,
-    gid: Option<u32>,
-) -> Result<DataLocation, Box<dyn std::error::Error>> {
-    let mut loc = fpt::nfs::NfsLocation::from_url(url)
-        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?
-        .connection_count(connections);
-    let default_uid = if loc.uid == 0 {
-        #[cfg(unix)] { unsafe { libc::geteuid() as u32 } }
-        #[cfg(not(unix))] { 0 }
-    } else {
-        loc.uid
-    };
-    let default_gid = if loc.gid == 0 {
-        #[cfg(unix)] { unsafe { libc::getegid() as u32 } }
-        #[cfg(not(unix))] { 0 }
-    } else {
-        loc.gid
-    };
-    let final_uid = uid.unwrap_or(default_uid);
-    let final_gid = gid.unwrap_or(default_gid);
-    loc = loc.credentials(final_uid, final_gid);
-    Ok(DataLocation::nfs(loc))
-}
-
-fn parse_data_location(
-    spec: &str,
-    connections: usize,
-    uid: Option<u32>,
-    gid: Option<u32>,
-) -> Result<DataLocation, Box<dyn std::error::Error>> {
-    if spec.starts_with("nfs://") {
-        #[cfg(feature = "nfs")]
-        {
-            parse_nfs_location(spec, connections, uid, gid)
-        }
-        #[cfg(not(feature = "nfs"))]
-        {
-            let _ = (connections, uid, gid);
-            Err("NFS support not compiled in. Rebuild with --features nfs".into())
-        }
-    } else if spec.starts_with("smb://") || spec.starts_with(r"smb:\\") {
-        #[cfg(feature = "smb")]
-        {
-            let _ = (connections, uid, gid);
-            Ok(DataLocation::smb(
-                fpt::smb::SmbLocation::from_url(spec)
-                    .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?,
-            ))
-        }
-        #[cfg(not(feature = "smb"))]
-        {
-            let _ = (connections, uid, gid);
-            Err("SMB support not compiled in. Rebuild with --features smb".into())
-        }
-    } else {
-        let _ = (connections, uid, gid);
-        Ok(DataLocation::local(PathBuf::from(spec)))
     }
 }
 

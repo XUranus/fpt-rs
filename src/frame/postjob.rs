@@ -27,8 +27,8 @@ use std::io;
 use std::path::Path;
 
 use crate::backup::aggregate::AggregateLayout;
-use crate::frame::location::DataLocation;
-use crate::frame::repo::RepoLayout;
+use crate::core::location::DataLocation;
+use crate::core::repo::RepoLayout;
 
 // ---------------------------------------------------------------------------
 // PostJobError

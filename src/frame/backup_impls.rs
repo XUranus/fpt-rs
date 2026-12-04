@@ -1,10 +1,8 @@
 //! Concrete `FileBackup` implementations.
 //!
-//! | Type | Target | Pipeline |
-//! |------|--------|----------|
-//! | `LocalFileBackup` | Local filesystem path | Blocking BIO threads, `std::fs` |
-//! | `NfsFileBackup`   | NFSv3 export          | Tokio AIO tasks, `nfs3_client` WRITE RPCs |
-//! | `SmbFileBackup`   | SMB share             | Tokio AIO tasks, `smb-rs` async client |
+//! [`FileBackupExecutor`] handles every source/target combination:
+//! local→local uses the blocking BIO pipeline; any NFS/SMB pair uses the
+//! async pipeline selected by [`crate::backup::BackupTask`].
 //!
 //! Both types read source data and metadata from local paths.  Only the
 //! **data write destination** differs.
@@ -15,8 +13,8 @@ use std::time::Duration;
 
 use crate::backup::aggregate::AggregateConfig;
 use crate::backup::{BackupOption, BackupTask};
+use crate::core::location::DataLocation;
 use crate::failure::{FailureLogConfig, RetryPolicy};
-use crate::frame::location::DataLocation;
 use crate::frame::traits::{FileBackup, TransferStats};
 
 // ---------------------------------------------------------------------------
@@ -25,7 +23,7 @@ use crate::frame::traits::{FileBackup, TransferStats};
 
 /// Configuration for a single backup subtask execution.
 ///
-/// Both `LocalFileBackup` and `NfsFileBackup` accept this struct.
+/// All [`FileBackupExecutor`] instances accept this struct.
 #[derive(Debug, Clone)]
 pub struct BackupConfig {
     /// Local source root directory.
@@ -181,30 +179,42 @@ impl fmt::Display for BackupTaskError {
 impl std::error::Error for BackupTaskError {}
 
 // ---------------------------------------------------------------------------
-// LocalFileBackup
+// FileBackupExecutor
 // ---------------------------------------------------------------------------
 
-/// Backs up data to a **local filesystem** target using the BIO pipeline.
+/// Executes one backup subtask for an arbitrary source/target pair.
 ///
-/// Uses blocking OS threads and `std::fs` for all I/O.
-pub struct LocalFileBackup {
+/// Local→local uses the blocking BIO pipeline; any pair involving NFS or SMB
+/// uses the async pipeline selected inside [`crate::backup::BackupTask`].
+pub struct FileBackupExecutor {
     pub config: BackupConfig,
+    pub source: DataLocation,
+    pub target: DataLocation,
 }
 
-impl LocalFileBackup {
-    pub fn new(config: BackupConfig) -> Self {
-        Self { config }
+impl FileBackupExecutor {
+    pub fn new(config: BackupConfig, source: DataLocation, target: DataLocation) -> Self {
+        Self {
+            config,
+            source,
+            target,
+        }
     }
 }
 
-impl FileBackup for LocalFileBackup {
+impl FileBackup for FileBackupExecutor {
     type Error = BackupTaskError;
 
     fn run(&self) -> Result<TransferStats, BackupTaskError> {
         let cfg = &self.config;
-        let option = BackupOption::new(
-            DataLocation::local(cfg.source_dir.clone()),
-            DataLocation::local(cfg.local_target_dir.clone()),
+        let effective_target = if self.target.is_local() {
+            DataLocation::local(cfg.local_target_dir.clone())
+        } else {
+            self.target.clone()
+        };
+        let mut option = BackupOption::new(
+            self.source.clone(),
+            effective_target,
             cfg.meta_dir.clone(),
             cfg.ctrl_dir.clone(),
             cfg.control_file.clone(),
@@ -215,432 +225,27 @@ impl FileBackup for LocalFileBackup {
         .aggregate_config(cfg.aggregate_config.clone())
         .copy_buffer_size(cfg.copy_buffer_size)
         .worker_count(cfg.worker_count)
+        .sync_writes(cfg.sync_writes)
         .failure_log(cfg.failure_log.clone())
         .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone());
+        .cancel(cfg.cancel.clone());
+
+        if !self.target.is_local() {
+            option = option.target_prefix(
+                cfg.remote_target_prefix
+                    .clone()
+                    .unwrap_or_else(|| extract_repo_relative_path(&cfg.local_target_dir)),
+            );
+        }
+
+        #[cfg(feature = "smb")]
+        {
+            option = option
+                .smb_connection_count(cfg.smb_connection_count)
+                .smb_copy_task_count(cfg.smb_copy_task_count);
+        }
 
         run_backup_task(option)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// NfsFileBackup
-// ---------------------------------------------------------------------------
-
-#[cfg(all(feature = "nfs", feature = "smb"))]
-pub use mixed_impl::{NfsSourceSmbTargetFileBackup, SmbSourceNfsTargetFileBackup};
-#[cfg(feature = "nfs")]
-pub use nfs_impl::NfsFileBackup;
-#[cfg(feature = "nfs")]
-pub use nfs_impl::NfsSourceFileBackup;
-#[cfg(feature = "nfs")]
-pub use nfs_impl::NfsSourceTargetFileBackup;
-#[cfg(feature = "smb")]
-pub use smb_impl::SmbFileBackup;
-#[cfg(feature = "smb")]
-pub use smb_impl::SmbSourceFileBackup;
-#[cfg(feature = "smb")]
-pub use smb_impl::SmbSourceTargetFileBackup;
-
-#[cfg(feature = "nfs")]
-mod nfs_impl {
-    use super::*;
-    use crate::nfs::NfsLocation;
-
-    /// Backs up data to an **NFS server** target using the AIO pipeline.
-    ///
-    /// Metadata (M_REPO, C_REPO) is always written locally via BIO.
-    /// Data files are sent directly to the NFS server via `nfs3_client` WRITE RPCs.
-    pub struct NfsFileBackup {
-        pub config: BackupConfig,
-        pub nfs_target: NfsLocation,
-    }
-
-    impl NfsFileBackup {
-        pub fn new(config: BackupConfig, nfs_target: NfsLocation) -> Self {
-            Self { config, nfs_target }
-        }
-    }
-
-    impl FileBackup for NfsFileBackup {
-        type Error = BackupTaskError;
-
-        fn run(&self) -> Result<TransferStats, BackupTaskError> {
-            let cfg = &self.config;
-            let option = BackupOption::new(
-                DataLocation::local(cfg.source_dir.clone()),
-                DataLocation::nfs(self.nfs_target.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .enable_hardlink_phase(cfg.enable_hardlink)
-            .enable_delete_phase(cfg.enable_delete)
-            .enable_mtime_phase(cfg.enable_mtime)
-            .aggregate_config(cfg.aggregate_config.clone())
-            .copy_buffer_size(cfg.copy_buffer_size)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone())
-            .target_prefix(
-                cfg.remote_target_prefix
-                    .clone()
-                    .unwrap_or_else(|| extract_repo_relative_path(&cfg.local_target_dir)),
-            );
-
-            run_backup_task(option)
-        }
-    }
-
-    /// Backs up data from an **NFS server** source to a **local** target.
-    ///
-    /// Data is read from the NFS server via `nfs3_client` READ RPCs and
-    /// written to the local filesystem.  M_REPO and C_REPO are always local.
-    pub struct NfsSourceFileBackup {
-        pub config: BackupConfig,
-        pub nfs_source: NfsLocation,
-    }
-
-    impl NfsSourceFileBackup {
-        pub fn new(config: BackupConfig, nfs_source: NfsLocation) -> Self {
-            Self { config, nfs_source }
-        }
-    }
-
-    impl FileBackup for NfsSourceFileBackup {
-        type Error = BackupTaskError;
-
-        fn run(&self) -> Result<TransferStats, BackupTaskError> {
-            let cfg = &self.config;
-            let option = BackupOption::new(
-                DataLocation::nfs(self.nfs_source.clone()),
-                DataLocation::local(cfg.local_target_dir.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .enable_hardlink_phase(cfg.enable_hardlink)
-            .enable_delete_phase(cfg.enable_delete)
-            .enable_mtime_phase(cfg.enable_mtime)
-            .aggregate_config(cfg.aggregate_config.clone())
-            .copy_buffer_size(cfg.copy_buffer_size)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone());
-
-            run_backup_task(option)
-        }
-    }
-
-    /// Backs up data from an **NFS server** source to an **NFS server** target.
-    ///
-    /// Data is read from the NFS source and written directly to the NFS target
-    /// via dual AIO pipelines (no local staging for D_REPO).  M_REPO and C_REPO
-    /// are always local.
-    pub struct NfsSourceTargetFileBackup {
-        pub config: BackupConfig,
-        pub nfs_source: NfsLocation,
-        pub nfs_target: NfsLocation,
-    }
-
-    impl NfsSourceTargetFileBackup {
-        pub fn new(config: BackupConfig, nfs_source: NfsLocation, nfs_target: NfsLocation) -> Self {
-            Self {
-                config,
-                nfs_source,
-                nfs_target,
-            }
-        }
-    }
-
-    impl FileBackup for NfsSourceTargetFileBackup {
-        type Error = BackupTaskError;
-
-        fn run(&self) -> Result<TransferStats, BackupTaskError> {
-            let cfg = &self.config;
-            let option = BackupOption::new(
-                DataLocation::nfs(self.nfs_source.clone()),
-                DataLocation::nfs(self.nfs_target.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .enable_hardlink_phase(cfg.enable_hardlink)
-            .enable_delete_phase(cfg.enable_delete)
-            .enable_mtime_phase(cfg.enable_mtime)
-            .aggregate_config(cfg.aggregate_config.clone())
-            .copy_buffer_size(cfg.copy_buffer_size)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone())
-            .target_prefix(
-                cfg.remote_target_prefix
-                    .clone()
-                    .unwrap_or_else(|| extract_repo_relative_path(&cfg.local_target_dir)),
-            );
-
-            run_backup_task(option)
-        }
-    }
-}
-
-#[cfg(all(feature = "nfs", feature = "smb"))]
-mod mixed_impl {
-    use super::*;
-    use crate::nfs::NfsLocation;
-    use crate::smb::SmbLocation;
-
-    pub struct NfsSourceSmbTargetFileBackup {
-        pub config: BackupConfig,
-        pub nfs_source: NfsLocation,
-        pub smb_target: SmbLocation,
-    }
-
-    impl NfsSourceSmbTargetFileBackup {
-        pub fn new(config: BackupConfig, nfs_source: NfsLocation, smb_target: SmbLocation) -> Self {
-            Self {
-                config,
-                nfs_source,
-                smb_target,
-            }
-        }
-    }
-
-    impl FileBackup for NfsSourceSmbTargetFileBackup {
-        type Error = BackupTaskError;
-
-        fn run(&self) -> Result<TransferStats, BackupTaskError> {
-            let cfg = &self.config;
-            let option = BackupOption::new(
-                DataLocation::nfs(self.nfs_source.clone()),
-                DataLocation::smb(self.smb_target.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .enable_hardlink_phase(cfg.enable_hardlink)
-            .enable_delete_phase(cfg.enable_delete)
-            .enable_mtime_phase(cfg.enable_mtime)
-            .aggregate_config(cfg.aggregate_config.clone())
-            .copy_buffer_size(cfg.copy_buffer_size)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone())
-            .smb_connection_count(cfg.smb_connection_count)
-            .smb_copy_task_count(cfg.smb_copy_task_count)
-            .target_prefix(
-                cfg.remote_target_prefix
-                    .clone()
-                    .unwrap_or_else(|| extract_repo_relative_path(&cfg.local_target_dir)),
-            );
-
-            run_backup_task(option)
-        }
-    }
-
-    pub struct SmbSourceNfsTargetFileBackup {
-        pub config: BackupConfig,
-        pub smb_source: SmbLocation,
-        pub nfs_target: NfsLocation,
-    }
-
-    impl SmbSourceNfsTargetFileBackup {
-        pub fn new(config: BackupConfig, smb_source: SmbLocation, nfs_target: NfsLocation) -> Self {
-            Self {
-                config,
-                smb_source,
-                nfs_target,
-            }
-        }
-    }
-
-    impl FileBackup for SmbSourceNfsTargetFileBackup {
-        type Error = BackupTaskError;
-
-        fn run(&self) -> Result<TransferStats, BackupTaskError> {
-            let cfg = &self.config;
-            let option = BackupOption::new(
-                DataLocation::smb(self.smb_source.clone()),
-                DataLocation::nfs(self.nfs_target.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .enable_hardlink_phase(cfg.enable_hardlink)
-            .enable_delete_phase(cfg.enable_delete)
-            .enable_mtime_phase(cfg.enable_mtime)
-            .aggregate_config(cfg.aggregate_config.clone())
-            .copy_buffer_size(cfg.copy_buffer_size)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone())
-            .smb_connection_count(cfg.smb_connection_count)
-            .smb_copy_task_count(cfg.smb_copy_task_count)
-            .target_prefix(
-                cfg.remote_target_prefix
-                    .clone()
-                    .unwrap_or_else(|| extract_repo_relative_path(&cfg.local_target_dir)),
-            );
-
-            run_backup_task(option)
-        }
-    }
-}
-
-#[cfg(feature = "smb")]
-mod smb_impl {
-    use super::*;
-    use crate::smb::SmbLocation;
-
-    /// Backs up data to an SMB share using the AIO pipeline.
-    ///
-    /// Metadata (M_REPO, C_REPO) is staged locally and uploaded in post-job.
-    /// D_REPO data is written directly to the SMB share during the subtask.
-    pub struct SmbFileBackup {
-        pub config: BackupConfig,
-        pub smb_target: SmbLocation,
-    }
-
-    impl SmbFileBackup {
-        pub fn new(config: BackupConfig, smb_target: SmbLocation) -> Self {
-            Self { config, smb_target }
-        }
-    }
-
-    impl FileBackup for SmbFileBackup {
-        type Error = BackupTaskError;
-
-        fn run(&self) -> Result<TransferStats, BackupTaskError> {
-            let cfg = &self.config;
-            let option = BackupOption::new(
-                DataLocation::local(cfg.source_dir.clone()),
-                DataLocation::smb(self.smb_target.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .enable_hardlink_phase(cfg.enable_hardlink)
-            .enable_delete_phase(cfg.enable_delete)
-            .enable_mtime_phase(cfg.enable_mtime)
-            .aggregate_config(cfg.aggregate_config.clone())
-            .copy_buffer_size(cfg.copy_buffer_size)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone())
-            .smb_connection_count(cfg.smb_connection_count)
-            .smb_copy_task_count(cfg.smb_copy_task_count)
-            .target_prefix(
-                cfg.remote_target_prefix
-                    .clone()
-                    .unwrap_or_else(|| extract_repo_relative_path(&cfg.local_target_dir)),
-            );
-
-            run_backup_task(option)
-        }
-    }
-
-    /// Backs up data from an SMB share source to a local target.
-    pub struct SmbSourceFileBackup {
-        pub config: BackupConfig,
-        pub smb_source: SmbLocation,
-    }
-
-    impl SmbSourceFileBackup {
-        pub fn new(config: BackupConfig, smb_source: SmbLocation) -> Self {
-            Self { config, smb_source }
-        }
-    }
-
-    impl FileBackup for SmbSourceFileBackup {
-        type Error = BackupTaskError;
-
-        fn run(&self) -> Result<TransferStats, BackupTaskError> {
-            let cfg = &self.config;
-            let option = BackupOption::new(
-                DataLocation::smb(self.smb_source.clone()),
-                DataLocation::local(cfg.local_target_dir.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .enable_hardlink_phase(cfg.enable_hardlink)
-            .enable_delete_phase(cfg.enable_delete)
-            .enable_mtime_phase(cfg.enable_mtime)
-            .aggregate_config(cfg.aggregate_config.clone())
-            .copy_buffer_size(cfg.copy_buffer_size)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone())
-            .smb_connection_count(cfg.smb_connection_count)
-            .smb_copy_task_count(cfg.smb_copy_task_count);
-
-            run_backup_task(option)
-        }
-    }
-
-    /// Backs up data from an SMB share source to an SMB share target.
-    pub struct SmbSourceTargetFileBackup {
-        pub config: BackupConfig,
-        pub smb_source: SmbLocation,
-        pub smb_target: SmbLocation,
-    }
-
-    impl SmbSourceTargetFileBackup {
-        pub fn new(config: BackupConfig, smb_source: SmbLocation, smb_target: SmbLocation) -> Self {
-            Self {
-                config,
-                smb_source,
-                smb_target,
-            }
-        }
-    }
-
-    impl FileBackup for SmbSourceTargetFileBackup {
-        type Error = BackupTaskError;
-
-        fn run(&self) -> Result<TransferStats, BackupTaskError> {
-            let cfg = &self.config;
-            let option = BackupOption::new(
-                DataLocation::smb(self.smb_source.clone()),
-                DataLocation::smb(self.smb_target.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .enable_hardlink_phase(cfg.enable_hardlink)
-            .enable_delete_phase(cfg.enable_delete)
-            .enable_mtime_phase(cfg.enable_mtime)
-            .aggregate_config(cfg.aggregate_config.clone())
-            .copy_buffer_size(cfg.copy_buffer_size)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy)
-            .cancel(cfg.cancel.clone())
-            .smb_connection_count(cfg.smb_connection_count)
-            .smb_copy_task_count(cfg.smb_copy_task_count)
-            .target_prefix(
-                cfg.remote_target_prefix
-                    .clone()
-                    .unwrap_or_else(|| extract_repo_relative_path(&cfg.local_target_dir)),
-            );
-
-            run_backup_task(option)
-        }
     }
 }
 

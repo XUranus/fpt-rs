@@ -1,7 +1,6 @@
 // src/bin/fsbackup.rs
 //
-// Low-level backup executor CLI — demonstrates LocalFileBackup and NfsFileBackup
-// from the frame::traits layer directly.
+// Low-level backup executor CLI — exercises the FileBackupExecutor directly.
 //
 // This tool exercises the backup subtask phase in isolation (no scan, no
 // manifest, no post-job).  For the full integrated workflow, use `fptcli backup`.
@@ -12,16 +11,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fpt::backup::aggregate::{AggregateConfig, AggregateLayout};
+use fpt::cli::location::{parse_data_location, LocationParseOptions};
 use fpt::failure::{failure_file_path, FailureLogConfig, FailureLogFormat, RetryPolicy};
-#[cfg(feature = "nfs")]
-use fpt::frame::backup_impls::{NfsSourceFileBackup, NfsSourceTargetFileBackup};
-#[cfg(all(feature = "nfs", feature = "smb"))]
-use fpt::frame::backup_impls::{NfsSourceSmbTargetFileBackup, SmbSourceNfsTargetFileBackup};
-#[cfg(feature = "smb")]
-use fpt::frame::backup_impls::{SmbFileBackup, SmbSourceFileBackup, SmbSourceTargetFileBackup};
-#[cfg(feature = "nfs")]
-use fpt::frame::NfsFileBackup;
-use fpt::frame::{BackupConfig, DataLocation, FileBackup, LocalFileBackup};
+use fpt::frame::{BackupConfig, DataLocation, FileBackup, FileBackupExecutor};
 
 /// Fpt Backup Executor
 ///
@@ -238,18 +230,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         AggregateConfig::default()
     };
 
-    let source = parse_data_location(
-        &args.source_dir,
-        args.nfs_connections,
-        args.nfs_uid,
-        args.nfs_gid,
-    )?;
-    let target = parse_data_location(
-        &args.target_dir,
-        args.nfs_connections,
-        args.nfs_uid,
-        args.nfs_gid,
-    )?;
+    let location_options = LocationParseOptions {
+        nfs_connections: args.nfs_connections,
+        nfs_uid: args.nfs_uid,
+        nfs_gid: args.nfs_gid,
+        default_current_user: true,
+    };
+    let source = parse_data_location(&args.source_dir, &location_options)?;
+    let target = parse_data_location(&args.target_dir, &location_options)?;
     let local_target_dir = match &target {
         DataLocation::Local(path) => path.clone(),
         #[allow(unreachable_patterns)]
@@ -284,108 +272,8 @@ fn run_backup(
     backup_cfg: BackupConfig,
     source: &DataLocation,
     target: &DataLocation,
-) -> Result<fpt::frame::TransferStats, Box<dyn std::error::Error>> {
-    match (source, target) {
-        (DataLocation::Local(_), DataLocation::Local(_)) => {
-            Ok(LocalFileBackup::new(backup_cfg).run()?)
-        }
-        #[cfg(feature = "nfs")]
-        (DataLocation::Local(_), DataLocation::Nfs(nfs_target)) => {
-            Ok(NfsFileBackup::new(backup_cfg, nfs_target.clone()).run()?)
-        }
-        #[cfg(feature = "nfs")]
-        (DataLocation::Nfs(nfs_source), DataLocation::Local(_)) => {
-            Ok(NfsSourceFileBackup::new(backup_cfg, nfs_source.clone()).run()?)
-        }
-        #[cfg(feature = "nfs")]
-        (DataLocation::Nfs(nfs_source), DataLocation::Nfs(nfs_target)) => Ok(
-            NfsSourceTargetFileBackup::new(backup_cfg, nfs_source.clone(), nfs_target.clone())
-                .run()?,
-        ),
-        #[cfg(feature = "smb")]
-        (DataLocation::Local(_), DataLocation::Smb(smb_target)) => {
-            Ok(SmbFileBackup::new(backup_cfg, smb_target.clone()).run()?)
-        }
-        #[cfg(feature = "smb")]
-        (DataLocation::Smb(smb_source), DataLocation::Local(_)) => {
-            Ok(SmbSourceFileBackup::new(backup_cfg, smb_source.clone()).run()?)
-        }
-        #[cfg(feature = "smb")]
-        (DataLocation::Smb(smb_source), DataLocation::Smb(smb_target)) => Ok(
-            SmbSourceTargetFileBackup::new(backup_cfg, smb_source.clone(), smb_target.clone())
-                .run()?,
-        ),
-        #[cfg(all(feature = "nfs", feature = "smb"))]
-        (DataLocation::Nfs(nfs_source), DataLocation::Smb(smb_target)) => Ok(
-            NfsSourceSmbTargetFileBackup::new(backup_cfg, nfs_source.clone(), smb_target.clone())
-                .run()?,
-        ),
-        #[cfg(all(feature = "nfs", feature = "smb"))]
-        (DataLocation::Smb(smb_source), DataLocation::Nfs(nfs_target)) => Ok(
-            SmbSourceNfsTargetFileBackup::new(backup_cfg, smb_source.clone(), nfs_target.clone())
-                .run()?,
-        ),
-        #[allow(unreachable_patterns)]
-        _ => Err("Unsupported source/target combination for this build".into()),
-    }
-}
-
-#[cfg(feature = "nfs")]
-fn parse_nfs_location(
-    url: &str,
-    connections: usize,
-    uid: Option<u32>,
-    gid: Option<u32>,
-) -> Result<DataLocation, Box<dyn std::error::Error>> {
-    let mut loc = fpt::nfs::NfsLocation::from_url(url)?.connection_count(connections);
-    let default_uid = if loc.uid == 0 {
-        #[cfg(unix)] { unsafe { libc::geteuid() as u32 } }
-        #[cfg(not(unix))] { 0 }
-    } else {
-        loc.uid
-    };
-    let default_gid = if loc.gid == 0 {
-        #[cfg(unix)] { unsafe { libc::getegid() as u32 } }
-        #[cfg(not(unix))] { 0 }
-    } else {
-        loc.gid
-    };
-    loc = loc.credentials(uid.unwrap_or(default_uid), gid.unwrap_or(default_gid));
-    Ok(DataLocation::nfs(loc))
-}
-
-fn parse_data_location(
-    spec: &str,
-    connections: usize,
-    uid: Option<u32>,
-    gid: Option<u32>,
-) -> Result<DataLocation, Box<dyn std::error::Error>> {
-    if spec.starts_with("nfs://") {
-        #[cfg(feature = "nfs")]
-        {
-            return parse_nfs_location(spec, connections, uid, gid);
-        }
-        #[cfg(not(feature = "nfs"))]
-        {
-            let _ = (connections, uid, gid);
-            return Err("NFS support not compiled in. Rebuild with --features nfs".into());
-        }
-    }
-    if spec.starts_with("smb://") || spec.starts_with(r"smb:\\") {
-        #[cfg(feature = "smb")]
-        {
-            return Ok(DataLocation::smb(fpt::smb::SmbLocation::from_url(
-                spec,
-            )?));
-        }
-        #[cfg(not(feature = "smb"))]
-        {
-            let _ = (connections, uid, gid);
-            return Err("SMB support not compiled in. Rebuild with --features smb".into());
-        }
-    }
-    let _ = (connections, uid, gid);
-    Ok(DataLocation::local(PathBuf::from(spec)))
+) -> Result<fpt::core::stats::TransferStats, Box<dyn std::error::Error>> {
+    Ok(FileBackupExecutor::new(backup_cfg, source.clone(), target.clone()).run()?)
 }
 
 fn print_summary(stats: &fpt::frame::TransferStats, elapsed: Duration) {

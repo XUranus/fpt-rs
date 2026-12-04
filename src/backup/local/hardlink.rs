@@ -28,8 +28,8 @@ use std::sync::Arc;
 
 use log::{debug, error, info, warn};
 
+use crate::core::control_files::find_primary_control_file;
 use crate::failure::{retry_sync, FailureItemType, FailureRecord, FailureRecorder, RetryPolicy};
-use crate::frame::control_files::find_primary_control_file;
 use crate::scanner::metadata::{HardlinkControlFileReader, HardlinkEntry, MetaRepoReader};
 
 /// Statistics for the hardlink backup phase.

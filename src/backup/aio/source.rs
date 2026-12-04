@@ -12,9 +12,7 @@ use std::sync::Arc;
 /// A connected backup source, ready to produce data.
 pub enum BackupSource {
     /// Local filesystem source.
-    Local {
-        source_dir_base: PathBuf,
-    },
+    Local { source_dir_base: PathBuf },
     /// NFS source (connected pool + file handle).
     #[cfg(feature = "nfs")]
     Nfs {
@@ -29,12 +27,12 @@ pub enum BackupSource {
 }
 
 impl BackupSource {
-    /// Connect to the source from a [`crate::frame::location::DataLocation`].
+    /// Connect to the source from a [`crate::core::location::DataLocation`].
     pub async fn connect(
-        source: &crate::frame::location::DataLocation,
+        source: &crate::core::location::DataLocation,
         #[cfg(feature = "smb")] smb_connection_count: usize,
     ) -> Result<Self, String> {
-        use crate::frame::location::DataLocation;
+        use crate::core::location::DataLocation;
         match source {
             DataLocation::Local(p) => Ok(BackupSource::Local {
                 source_dir_base: p.clone(),
@@ -48,12 +46,9 @@ impl BackupSource {
             }
             #[cfg(feature = "smb")]
             DataLocation::Smb(loc) => {
-                let pool = crate::smb::SmbClientPool::connect(
-                    loc,
-                    smb_connection_count.max(1),
-                )
-                .await
-                .map_err(|e| format!("SMB source connect failed: {e}"))?;
+                let pool = crate::smb::SmbClientPool::connect(loc, smb_connection_count.max(1))
+                    .await
+                    .map_err(|e| format!("SMB source connect failed: {e}"))?;
                 Ok(BackupSource::Smb {
                     location: loc.clone(),
                     pool,
@@ -65,8 +60,12 @@ impl BackupSource {
     /// Returns true if this is an SMB source (uses streaming pipeline, not SourceReader).
     pub fn is_smb(&self) -> bool {
         #[cfg(feature = "smb")]
-        { matches!(self, BackupSource::Smb { .. }) }
+        {
+            matches!(self, BackupSource::Smb { .. })
+        }
         #[cfg(not(feature = "smb"))]
-        { false }
+        {
+            false
+        }
     }
 }

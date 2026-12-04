@@ -14,8 +14,8 @@ use crate::backup::aio::transport::SourceReader;
 use crate::backup::copy_block::CopyBlock;
 use crate::backup::copy_plan::{produce_copy_plan, CopyPlanEntry, FileCopyPlan};
 use crate::backup::restore_pipeline::LocalRepoRestoreSource;
-use crate::frame::control_files::classify_control_file_name;
-use crate::frame::repo::RepoLayout;
+use crate::core::control_files::classify_control_file_name;
+use crate::core::repo::RepoLayout;
 use crate::scanner::metadata::{is_regular_mode, is_special_mode};
 
 #[derive(Debug, Default, Clone)]
@@ -177,10 +177,7 @@ async fn hash_copy_file<S: SourceReader>(
     };
     let mut hasher = Sha256::new();
     loop {
-        block = source
-            .read_block(block)
-            .await
-            .map_err(|(_, e)| e)?;
+        block = source.read_block(block).await.map_err(|(_, e)| e)?;
         hasher.update(&block.data);
         if block.read_complete() {
             break;

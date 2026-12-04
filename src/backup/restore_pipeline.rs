@@ -23,8 +23,8 @@ use crate::backup::aio::entry::EntryMapping;
 use crate::backup::aio::transport::{SourceReader, TargetWriter};
 use crate::backup::copy_block::CopyBlock;
 use crate::backup::copy_plan::{produce_copy_plan, CopyPlanEntry, FileCopyPlan};
-use crate::backup::RestorePolicy;
 use crate::backup::RestoreStats;
+use crate::core::policy::RestorePolicy;
 use crate::scanner::metadata::FileMeta;
 
 #[derive(Clone)]
@@ -239,11 +239,7 @@ pub struct RemoteRepoRestoreSource {
 
 #[cfg(any(feature = "nfs", feature = "smb"))]
 impl RemoteRepoRestoreSource {
-    pub fn new(
-        d_repo_base: PathBuf,
-        layout: AggregateLayout,
-        data: RemoteData,
-    ) -> Self {
+    pub fn new(d_repo_base: PathBuf, layout: AggregateLayout, data: RemoteData) -> Self {
         Self {
             d_repo_base,
             layout,
@@ -477,7 +473,9 @@ impl SourceReader for SmbRestoreSource {
             let remaining = block.file_size.saturating_sub(block.src_offset) as usize;
             let len = remaining.min(this.buffer_size.max(1));
             let mut chunk = vec![0u8; len];
-            let read = file.read_block(&mut chunk, block.src_offset, None, false).await;
+            let read = file
+                .read_block(&mut chunk, block.src_offset, None, false)
+                .await;
             let close = file.close().await;
             match read {
                 Ok(n) => {
@@ -545,10 +543,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
                 mapping,
                 log_prefix,
                 |_| false,
-                |entry| {
-                    !producer_cancel.is_cancelled()
-                        && entry_tx.blocking_send(entry).is_ok()
-                },
+                |entry| !producer_cancel.is_cancelled() && entry_tx.blocking_send(entry).is_ok(),
             );
         })
     };
@@ -622,7 +617,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
                         if let Some(parent) = full.parent() {
                             let _ = tokio::fs::create_dir_all(parent).await;
                         }
-                        match crate::native::backup::local_metadata::create_special_node(
+                        match crate::backup::local::local_metadata::create_special_node(
                             &full, &meta,
                         ) {
                             Ok(()) => {

@@ -5,7 +5,7 @@
 //!
 //! 1. **Prerequisite** — verify the backup copy is accessible.
 //! 2. **Subtasks** — run each control file through `run_restore_subtask`,
-//!    which selects `LocalFileRestore` or `NfsFileRestore` at runtime.
+//!    which uses `FileRestoreExecutor` for local, NFS, or SMB targets.
 //! 3. **Post-job** — no-op (data is already at the target).
 //!
 //! M_REPO / C_REPO are always accessed locally (pre-fetched in the prereq
@@ -16,13 +16,13 @@ use std::thread;
 use uuid::Uuid;
 
 use crate::backup::aggregate::AggregateConfig;
-use crate::backup::RestorePolicy;
+use crate::core::location::DataLocation;
+use crate::core::policy::RestorePolicy;
+use crate::core::repo::{RepoLayout, TempRepoConfig};
 use crate::failure::RetryPolicy;
-use crate::frame::location::DataLocation;
 use crate::frame::postjob::BackupManifest;
 use crate::frame::postjob::RestorePostJob;
 use crate::frame::prereq::RestorePrereqJob;
-use crate::frame::repo::{RepoLayout, TempRepoConfig};
 use crate::frame::subtask::{
     find_restore_control_files, run_restore_subtask, SubtaskConfig, SubtaskError,
 };
@@ -197,7 +197,8 @@ impl BackupRestoreJob for FileRestoreJob {
 
         let on_demand = !cfg.verify && !matches!(cfg.copy_source, DataLocation::Local(_));
         if !matches!(cfg.copy_source, DataLocation::Local(_)) {
-            if let Some(new_root) = stage_remote_chain(cfg, &local_copy_root, &manifest, on_demand)? {
+            if let Some(new_root) = stage_remote_chain(cfg, &local_copy_root, &manifest, on_demand)?
+            {
                 local_copy_root = new_root;
                 repo = RepoLayout::from_existing(local_copy_root.clone());
             }
@@ -440,7 +441,10 @@ impl BackupRestoreJob for FileRestoreJob {
                     stats.failed, stats.checked, detail
                 ))));
             }
-            log::info!("Restore verification passed: {} file(s) checked", stats.checked);
+            log::info!(
+                "Restore verification passed: {} file(s) checked",
+                stats.checked
+            );
         }
 
         // ── Phase 3: Post-job ─────────────────────────────────────────────────
@@ -459,14 +463,6 @@ impl BackupRestoreJob for FileRestoreJob {
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-// Legacy type aliases
-// ---------------------------------------------------------------------------
-
-/// `RestoreJob` is the old name; `FileRestoreJob` is canonical.
-pub type RestoreJob = FileRestoreJob;
-pub type RestoreJobResult = JobResult;
 
 fn is_aggregated_format(format: &str) -> bool {
     format.eq_ignore_ascii_case("aggr") || format.eq_ignore_ascii_case("aggregated")
@@ -756,12 +752,7 @@ fn build_remote_copy_chain(
     let mut pairs: Vec<(DataLocation, PathBuf)> = local_roots
         .into_iter()
         .zip(remote_locations)
-        .map(|(local, remote)| {
-            (
-                scale_connections_by(&remote, divisor),
-                local.join("D_REPO"),
-            )
-        })
+        .map(|(local, remote)| (scale_connections_by(&remote, divisor), local.join("D_REPO")))
         .collect();
     pairs.reverse(); // newest first
     Ok(pairs)
@@ -785,7 +776,10 @@ fn cleanup_remote_staging(cfg: &RestoreJobConfig, local_copy_root: &PathBuf) {
     if matches!(cfg.copy_source, DataLocation::Local(_)) {
         return;
     }
-    if std::env::var("FPT_KEEP_TEMP").map(|v| v == "1").unwrap_or(false) {
+    if std::env::var("FPT_KEEP_TEMP")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+    {
         return;
     }
     let name = local_copy_root
@@ -845,16 +839,12 @@ fn stage_remote_chain(
         .join(format!("CHAIN_{}", Uuid::new_v4()));
     std::fs::create_dir_all(&chain_base).map_err(RestoreJobError::Io)?;
 
-    let current_folder = manifest
-        .chain_copies
-        .last()
-        .cloned()
-        .ok_or_else(|| {
-            RestoreJobError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "empty chain_copies",
-            ))
-        })?;
+    let current_folder = manifest.chain_copies.last().cloned().ok_or_else(|| {
+        RestoreJobError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "empty chain_copies",
+        ))
+    })?;
     let current_dest = chain_base.join(&current_folder);
     std::fs::rename(current_staging, &current_dest).map_err(RestoreJobError::Io)?;
 
@@ -874,10 +864,9 @@ fn stage_remote_chain(
 fn sibling_sub_path(sub_path: &str, folder: &str) -> String {
     let path = std::path::Path::new(sub_path);
     match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent
-            .join(folder)
-            .to_string_lossy()
-            .replace('\\', "/"),
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            parent.join(folder).to_string_lossy().replace('\\', "/")
+        }
         _ => folder.to_string(),
     }
 }

@@ -2,9 +2,9 @@ use std::path::Path;
 
 use log::{error, info};
 
-use crate::backup::PhaseFlags;
+use crate::backup::local::{delete, hardlink, mtime};
+use crate::core::phase::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
-use crate::native::backup::{delete, hardlink, mtime};
 
 pub(crate) fn run_local_followup_phases(
     phases: PhaseFlags,

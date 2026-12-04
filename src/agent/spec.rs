@@ -8,7 +8,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::backup::aggregate::AggregateLayout;
-use crate::backup::RestorePolicy;
+use crate::core::policy::RestorePolicy;
 use crate::failure::{FailureLogFormat, RetryPolicy};
 use crate::scanner::ScanPathFilterSet;
 

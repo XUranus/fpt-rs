@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use log::info;
 
-use crate::backup::PhaseFlags;
+use crate::core::phase::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
 use crate::nfs::connection::NfsConnectionPool;
 

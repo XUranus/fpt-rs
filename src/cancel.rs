@@ -38,3 +38,12 @@ impl CancelToken {
         Arc::clone(&self.0)
     }
 }
+
+/// Sets an atomic flag when dropped, so a panicking job still marks itself done.
+pub(crate) struct TerminateGuard(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for TerminateGuard {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}

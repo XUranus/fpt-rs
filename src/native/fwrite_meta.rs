@@ -46,28 +46,6 @@ fn get_xattrs(path: &Path) -> Option<std::collections::HashMap<String, Vec<u8>>>
     }
 }
 
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-fn get_acl_text(path: &Path) -> Option<String> {
-    use exacl::getfacl;
-    match getfacl(path, None) {
-        Ok(acl_entries) => {
-            // Convert ACL entries to a textual representation
-            let text = acl_entries
-                .iter()
-                .map(|e| e.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
-            }
-        }
-        Err(_) => None,
-    }
-}
-
 #[cfg(unix)]
 #[allow(dead_code)]
 fn fill_unix_meta(meta: &mut FileMeta, path: &Path, md: &std::fs::Metadata) {
@@ -125,7 +103,7 @@ fn fill_unix_meta(meta: &mut FileMeta, path: &Path, md: &std::fs::Metadata) {
     // ACLs (Linux only)
     #[cfg(target_os = "linux")]
     {
-        meta.acl = get_acl_text(path);
+        meta.acl = crate::utility::acl::acl_text(path);
     }
 }
 
@@ -133,8 +111,8 @@ fn fill_unix_meta(meta: &mut FileMeta, path: &Path, md: &std::fs::Metadata) {
 fn fill_windows_meta(meta: &mut FileMeta, path: &Path, md: &std::fs::Metadata) {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::*;
-    use windows::Win32::Security::*;
     use windows::Win32::Security::Authorization::*;
+    use windows::Win32::Security::*;
     use windows::Win32::Storage::FileSystem::*;
 
     let wide_path: Vec<u16> = path
@@ -183,9 +161,8 @@ fn fill_windows_meta(meta: &mut FileMeta, path: &Path, md: &std::fs::Metadata) {
 
         // Security Descriptor
         let mut sd_ptr = PSECURITY_DESCRIPTOR::default();
-        let se_info = OWNER_SECURITY_INFORMATION
-            | GROUP_SECURITY_INFORMATION
-            | DACL_SECURITY_INFORMATION;
+        let se_info =
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         if GetSecurityInfo(
             handle,
             SE_FILE_OBJECT,

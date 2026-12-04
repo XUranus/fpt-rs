@@ -12,7 +12,7 @@ use nfs3_client::nfs3_types::nfs3::{
     diropargs3, filename3, nfs_fh3, nfsstat3, Nfs3Result, REMOVE3args, RMDIR3args,
 };
 
-use crate::frame::control_files::find_primary_control_file;
+use crate::core::control_files::find_primary_control_file;
 use crate::nfs::backup::reader::{resolve_path, FileHandleCache};
 use crate::nfs::connection::NfsConnectionPool;
 use crate::nfs::error::NfsError;
@@ -79,7 +79,8 @@ pub async fn run_nfs_delete_phase(
 
     // Delete files.
     for path_str in &file_paths {
-        let nfs_path = crate::path_util::target_relative_path(source_dir_base, target_prefix, path_str);
+        let nfs_path =
+            crate::path_util::target_relative_path(source_dir_base, target_prefix, path_str);
         match delete_file(&pool, &dir_cache, &root_fh, &nfs_path).await {
             Ok(true) => {
                 debug!("NFS deleted file {nfs_path}");
@@ -98,7 +99,8 @@ pub async fn run_nfs_delete_phase(
     // Delete directories deepest-first (reverse sort).
     dir_paths.sort_by(|a, b| b.cmp(a));
     for path_str in &dir_paths {
-        let nfs_path = crate::path_util::target_relative_path(source_dir_base, target_prefix, path_str);
+        let nfs_path =
+            crate::path_util::target_relative_path(source_dir_base, target_prefix, path_str);
         match delete_dir(&pool, &dir_cache, &root_fh, &nfs_path).await {
             Ok(true) => {
                 debug!("NFS deleted dir {nfs_path}");

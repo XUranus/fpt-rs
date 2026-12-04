@@ -27,8 +27,8 @@ use std::sync::Arc;
 
 use log::{debug, error, info, warn};
 
+use crate::core::control_files::find_primary_control_file;
 use crate::failure::{retry_sync, FailureItemType, FailureRecord, FailureRecorder, RetryPolicy};
-use crate::frame::control_files::find_primary_control_file;
 use crate::scanner::metadata::{DeleteControlFileReader, DeleteEntryType};
 
 /// Statistics for the delete backup phase.
@@ -123,14 +123,13 @@ pub fn process_deletes(
         let target_path = {
             let logical_entry = crate::path_util::normalize_logical(&entry.path);
             let logical_source = crate::path_util::normalize_logical(
-                &crate::path_util::to_logical_string(source_dir_base));
+                &crate::path_util::to_logical_string(source_dir_base),
+            );
             let rel = logical_entry
                 .strip_prefix(&logical_source)
                 .and_then(|r| r.strip_prefix('/').or(Some(r)))
                 .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| {
-                    logical_entry.strip_prefix('/').unwrap_or(&logical_entry)
-                });
+                .unwrap_or_else(|| logical_entry.strip_prefix('/').unwrap_or(&logical_entry));
             let mut native = target_dir_base.to_path_buf();
             for component in rel.split('/') {
                 native.push(component);

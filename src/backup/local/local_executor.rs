@@ -8,9 +8,9 @@ use log::{error, info};
 use crate::backup::aggregate::aggregate_engine::PendingLocalFile;
 use crate::backup::aggregate::aggregate_local::LocalAggregateState;
 use crate::backup::copy_plan::{CopyPlanEntry, FileCopyPlan};
+use crate::backup::local::local_block::copy_stream;
+use crate::backup::local::local_metadata::{create_symlink, restore_common_metadata};
 use crate::backup::stats::BackupStats;
-use crate::native::backup::local_block::copy_stream;
-use crate::native::backup::local_metadata::{create_symlink, restore_common_metadata};
 use crate::failure::{
     retry_sync_item, FailureItemType, FailureRecord, FailureRecorder, RetryPolicy,
 };
@@ -234,7 +234,7 @@ fn copy_one_local_file(
         if let Some(parent) = dst_path.parent() {
             retry_local_io(retry_policy, || std::fs::create_dir_all(parent))?;
         }
-        crate::native::backup::local_metadata::create_special_node(dst_path, meta)?;
+        crate::backup::local::local_metadata::create_special_node(dst_path, meta)?;
         restore_common_metadata(dst_path, &meta.common);
         stats.inc_files_copied();
         return Ok(());

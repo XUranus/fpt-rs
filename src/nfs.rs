@@ -1,7 +1,7 @@
 //! NFS backup/restore support for Fpt.
 //!
-//! This top-level module exposes the [`Location`] enum, [`NfsLocation`]
-//! configuration, and re-exports the key types from sub-modules.
+//! This top-level module exposes the [`NfsLocation`] configuration and
+//! re-exports the key types from sub-modules.
 //!
 //! # Feature flag
 //!
@@ -21,8 +21,6 @@
 //! - The AIO copy pipeline (Milestone 3+) reads/writes files via `nfs3_client`
 //!   RPCs instead of `std::fs::File` handles.
 
-use std::path::PathBuf;
-
 pub mod backup;
 pub mod connection;
 pub mod download;
@@ -35,63 +33,12 @@ pub use error::NfsError;
 pub use scanner::NfsScanner;
 
 // ---------------------------------------------------------------------------
-// Location abstraction
-// ---------------------------------------------------------------------------
-
-/// Identifies where data lives: local filesystem or an NFSv3 export.
-///
-/// Pass `Location::Local` to keep the existing BIO pipeline.  Pass
-/// `Location::Nfs` to use the async NFS pipeline for either source or target
-/// (or both).
-#[derive(Clone, Debug)]
-pub enum Location {
-    /// Standard local filesystem path.
-    Local(PathBuf),
-    /// NFSv3 export accessed via `nfs3_client`.
-    Nfs(NfsLocation),
-}
-
-impl Location {
-    /// Return `true` if this location is a local filesystem path.
-    pub fn is_local(&self) -> bool {
-        matches!(self, Location::Local(_))
-    }
-
-    /// Return `true` if this location is an NFS export.
-    pub fn is_nfs(&self) -> bool {
-        matches!(self, Location::Nfs(_))
-    }
-
-    /// Return the local `PathBuf`, panicking if this is an NFS location.
-    pub fn local_path(&self) -> &PathBuf {
-        match self {
-            Location::Local(p) => p,
-            Location::Nfs(_) => panic!("called local_path() on an NFS Location"),
-        }
-    }
-
-    /// Return the [`NfsLocation`], panicking if this is a local location.
-    pub fn nfs_location(&self) -> &NfsLocation {
-        match self {
-            Location::Nfs(l) => l,
-            Location::Local(_) => panic!("called nfs_location() on a Local Location"),
-        }
-    }
-}
-
-impl Default for Location {
-    fn default() -> Self {
-        Location::Local(PathBuf::new())
-    }
-}
-
-// ---------------------------------------------------------------------------
 // NFS location configuration
 // ---------------------------------------------------------------------------
 
 /// Configuration for a single NFSv3 mount point.
 ///
-/// Used within [`Location::Nfs`] to describe how Fpt should connect to an
+/// Used within [`crate::core::location::DataLocation`] to describe how Fpt should connect to an
 /// NFS server and which part of the exported tree to use.
 #[derive(Clone, Debug)]
 pub struct NfsLocation {

@@ -26,12 +26,12 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::core::control_files::primary_control_file_path;
 use crate::scanner::metadata::{
     ControlFileHeader, ControlFileWriter, DeleteControlFileWriter, DeleteEntry, DeleteEntryType,
-    DirCacheEntry, DirCacheIterator, DirCacheRandomReader, DirControlEntry, DirDiff, FileCacheEntry,
-    FileCacheRandomReader, FileControlEntry, FileDiff, FixedSize, MetaRepoReader,
+    DirCacheEntry, DirCacheIterator, DirCacheRandomReader, DirControlEntry, DirDiff,
+    FileCacheEntry, FileCacheRandomReader, FileControlEntry, FileDiff, FixedSize, MetaRepoReader,
 };
-use crate::frame::control_files::primary_control_file_path;
 
 /// Represents the type of difference detected.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,7 +145,9 @@ impl DirDiffSource {
             Ok(Self::Stream(DirMerger::open(dir)?))
         } else {
             let map = IncrementalDiff::load_all_dcache(dir)?;
-            Ok(Self::Memory(map.into_values().collect::<Vec<_>>().into_iter()))
+            Ok(Self::Memory(
+                map.into_values().collect::<Vec<_>>().into_iter(),
+            ))
         }
     }
 

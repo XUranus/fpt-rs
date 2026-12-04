@@ -18,9 +18,9 @@
 
 use std::path::PathBuf;
 
+use crate::core::location::DataLocation;
+use crate::core::repo::RepoLayout;
 use crate::failure::{FailureLogConfig, RetryPolicy};
-use crate::frame::location::DataLocation;
-use crate::frame::repo::RepoLayout;
 use crate::frame::scanner_impls::{LocalFileScanner, ScannerConfig};
 use crate::frame::traits::FileScanner;
 pub use crate::frame::traits::ScanStats;
@@ -255,7 +255,7 @@ impl<'a> ScanJob<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::repo::RepoLayout;
+    use crate::core::repo::RepoLayout;
     use crate::scanner::filter::ScanPathFilterSet;
 
     #[test]

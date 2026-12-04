@@ -4,7 +4,7 @@ use std::path::Path;
 
 use log::{error, info};
 
-use crate::backup::PhaseFlags;
+use crate::core::phase::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
 
 /// Local filesystem post-copy phases (hardlink, delete, mtime).

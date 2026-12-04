@@ -340,7 +340,6 @@ pub(crate) fn create_symlink(dst_path: &Path, target: &str) -> io::Result<()> {
     }
 }
 
-
 /// Create a FIFO/socket/character/block device node at `path`.
 #[cfg(unix)]
 pub(crate) fn create_special_node(path: &Path, meta: &FileMeta) -> io::Result<()> {

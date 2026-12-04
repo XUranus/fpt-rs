@@ -15,8 +15,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::frame::location::DataLocation;
-use crate::frame::repo::RepoLayout;
+use crate::core::location::DataLocation;
+use crate::core::repo::RepoLayout;
 
 // ---------------------------------------------------------------------------
 // PrereqError
@@ -266,9 +266,8 @@ impl<'a> RestorePrereqJob<'a> {
 #[allow(dead_code)]
 fn read_staged_manifest(path: &Path) -> Result<crate::frame::postjob::BackupManifest, PrereqError> {
     let text = std::fs::read_to_string(path).map_err(PrereqError::Io)?;
-    serde_json::from_str(&text).map_err(|e| {
-        PrereqError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    })
+    serde_json::from_str(&text)
+        .map_err(|e| PrereqError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
 }
 
 #[allow(dead_code)]

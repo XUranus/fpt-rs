@@ -1,20 +1,16 @@
 //! Concrete `FileRestore` implementations.
 //!
-//! | Type | Target | Pipeline |
-//! |------|--------|----------|
-//! | `LocalFileRestore` | Local filesystem path | Blocking BIO threads, `std::fs` |
-//! | `NfsFileRestore`   | NFSv3 export          | Tokio AIO tasks, `nfs3_client` WRITE RPCs |
-//!
-//! Both types read D_REPO data from the local staging directory and write
-//! to the target.  Only the **write destination** differs.
+//! [`FileRestoreExecutor`] reads D_REPO data from the local staging directory
+//! and writes it to a local, NFS, or SMB target.
 
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::backup::aggregate::AggregateConfig;
-use crate::backup::{RestoreOption, RestorePolicy, RestoreTask};
-use crate::frame::location::DataLocation;
+use crate::backup::{RestoreOption, RestoreTask};
+use crate::core::location::DataLocation;
+use crate::core::policy::RestorePolicy;
 use crate::frame::traits::{FileRestore, TransferStats};
 
 // ---------------------------------------------------------------------------
@@ -48,7 +44,7 @@ pub struct RestoreConfig {
     pub sync_writes: bool,
     /// Remote copy locations + local staged D_REPO dirs for on-demand restore,
     /// ordered newest-to-oldest.
-    pub remote_copy_chain: Vec<(crate::frame::location::DataLocation, PathBuf)>,
+    pub remote_copy_chain: Vec<(crate::core::location::DataLocation, PathBuf)>,
     /// Aggregation layout/settings from the backup manifest.
     pub aggregate_config: AggregateConfig,
     /// Cooperative cancellation token.
@@ -108,7 +104,7 @@ impl RestoreConfig {
 
     pub fn remote_copy_chain(
         mut self,
-        chain: Vec<(crate::frame::location::DataLocation, PathBuf)>,
+        chain: Vec<(crate::core::location::DataLocation, PathBuf)>,
     ) -> Self {
         self.remote_copy_chain = chain;
         self
@@ -149,29 +145,35 @@ impl fmt::Display for RestoreTaskError {
 impl std::error::Error for RestoreTaskError {}
 
 // ---------------------------------------------------------------------------
-// LocalFileRestore
+// FileRestoreExecutor
 // ---------------------------------------------------------------------------
 
-/// Restores data to a **local filesystem** target using the BIO pipeline.
-pub struct LocalFileRestore {
+/// Restores data to a local, NFS, or SMB target.
+pub struct FileRestoreExecutor {
     pub config: RestoreConfig,
+    pub target: DataLocation,
 }
 
-impl LocalFileRestore {
-    pub fn new(config: RestoreConfig) -> Self {
-        Self { config }
+impl FileRestoreExecutor {
+    pub fn new(config: RestoreConfig, target: DataLocation) -> Self {
+        Self { config, target }
     }
 }
 
-impl FileRestore for LocalFileRestore {
+impl FileRestore for FileRestoreExecutor {
     type Error = RestoreTaskError;
 
     fn run(&self) -> Result<TransferStats, RestoreTaskError> {
         let cfg = &self.config;
+        let effective_target = if self.target.is_local() {
+            DataLocation::local(cfg.local_target_dir.clone())
+        } else {
+            self.target.clone()
+        };
         let option = RestoreOption::new(
             cfg.d_repo_dir.clone(),
             cfg.source_base_dir.clone(),
-            DataLocation::local(cfg.local_target_dir.clone()),
+            effective_target,
             cfg.meta_dir.clone(),
             cfg.ctrl_dir.clone(),
             cfg.control_file.clone(),
@@ -186,106 +188,6 @@ impl FileRestore for LocalFileRestore {
         .cancel(cfg.cancel.clone());
 
         run_restore_task(option)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// NfsFileRestore
-// ---------------------------------------------------------------------------
-
-#[cfg(feature = "nfs")]
-pub use nfs_impl::NfsFileRestore;
-
-#[cfg(feature = "nfs")]
-mod nfs_impl {
-    use super::*;
-    use crate::nfs::NfsLocation;
-
-    /// Restores data to an **NFS server** target using the AIO pipeline.
-    ///
-    /// D_REPO data is read locally and written to the NFS server via
-    /// `nfs3_client` WRITE RPCs.
-    pub struct NfsFileRestore {
-        pub config: RestoreConfig,
-        pub nfs_target: NfsLocation,
-    }
-
-    impl NfsFileRestore {
-        pub fn new(config: RestoreConfig, nfs_target: NfsLocation) -> Self {
-            Self { config, nfs_target }
-        }
-    }
-
-    impl FileRestore for NfsFileRestore {
-        type Error = RestoreTaskError;
-
-        fn run(&self) -> Result<TransferStats, RestoreTaskError> {
-            let cfg = &self.config;
-            let option = RestoreOption::new(
-                cfg.d_repo_dir.clone(),
-                cfg.source_base_dir.clone(),
-                DataLocation::nfs(self.nfs_target.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .policy(cfg.policy)
-            .restore_hardlinks(cfg.restore_hardlinks)
-            .restore_mtime(cfg.restore_mtime)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .remote_copy_chain(cfg.remote_copy_chain.clone())
-            .aggregate_config(cfg.aggregate_config)
-            .cancel(cfg.cancel.clone());
-
-            run_restore_task(option)
-        }
-    }
-}
-
-#[cfg(feature = "smb")]
-pub use smb_impl::SmbFileRestore;
-
-#[cfg(feature = "smb")]
-mod smb_impl {
-    use super::*;
-    use crate::smb::SmbLocation;
-
-    pub struct SmbFileRestore {
-        pub config: RestoreConfig,
-        pub smb_target: SmbLocation,
-    }
-
-    impl SmbFileRestore {
-        pub fn new(config: RestoreConfig, smb_target: SmbLocation) -> Self {
-            Self { config, smb_target }
-        }
-    }
-
-    impl FileRestore for SmbFileRestore {
-        type Error = RestoreTaskError;
-
-        fn run(&self) -> Result<TransferStats, RestoreTaskError> {
-            let cfg = &self.config;
-            let option = RestoreOption::new(
-                cfg.d_repo_dir.clone(),
-                cfg.source_base_dir.clone(),
-                DataLocation::smb(self.smb_target.clone()),
-                cfg.meta_dir.clone(),
-                cfg.ctrl_dir.clone(),
-                cfg.control_file.clone(),
-            )
-            .policy(cfg.policy)
-            .restore_hardlinks(cfg.restore_hardlinks)
-            .restore_mtime(cfg.restore_mtime)
-            .worker_count(cfg.worker_count)
-            .sync_writes(cfg.sync_writes)
-            .remote_copy_chain(cfg.remote_copy_chain.clone())
-            .aggregate_config(cfg.aggregate_config)
-            .cancel(cfg.cancel.clone());
-
-            run_restore_task(option)
-        }
     }
 }
 

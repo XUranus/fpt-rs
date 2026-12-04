@@ -4,7 +4,7 @@ use std::path::Path;
 
 use log::{debug, error, info, warn};
 
-use crate::frame::control_files::find_primary_control_file;
+use crate::core::control_files::find_primary_control_file;
 use crate::scanner::metadata::{DeleteControlFileReader, DeleteEntryType};
 use crate::smb::SmbLocation;
 

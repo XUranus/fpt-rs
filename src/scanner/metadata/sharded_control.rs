@@ -42,7 +42,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::frame::control_files::{classify_control_file_name, sharded_copy_control_file_name};
+use crate::core::control_files::{classify_control_file_name, sharded_copy_control_file_name};
 use crate::scanner::metadata::{
     ControlFileHeader, ControlFileWriter, DirControlEntry, FileControlEntry,
 };

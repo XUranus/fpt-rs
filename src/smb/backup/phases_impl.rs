@@ -4,7 +4,7 @@ use std::path::Path;
 
 use log::info;
 
-use crate::backup::PhaseFlags;
+use crate::core::phase::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
 use crate::smb::SmbLocation;
 

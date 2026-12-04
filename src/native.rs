@@ -1,4 +1,3 @@
-pub mod backup;
 pub(crate) mod fstat;
 mod fwrite_meta;
 
@@ -15,8 +14,8 @@ use std::{
     thread::JoinHandle,
 };
 
+use crate::core::control_files::primary_control_file_path;
 use crate::failure::FailureRecorder;
-use crate::frame::control_files::primary_control_file_path;
 use crate::scanner::metadata::HardlinkIndex;
 use crate::scanner::models::{DirScanEntry, ScanStatistics};
 use crate::scanner::{engine, normalize_control_artifacts, normalize_hardlink_control_file};
@@ -60,15 +59,6 @@ impl From<crate::scanner::ScanOption> for Scanner {
                 failure_recorder,
             },
         }
-    }
-}
-
-/// Sets an atomic flag when dropped, so a panicking job still marks itself done.
-pub(crate) struct TerminateGuard(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for TerminateGuard {
-    fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -151,7 +141,8 @@ impl Scanner {
         let hardlink_index_clone = hardlink_index.clone();
 
         let terminator_handle = std::thread::spawn(move || {
-            let _terminate_guard = TerminateGuard(Arc::clone(&terminate_indicator_cloned));
+            let _terminate_guard =
+                crate::cancel::TerminateGuard(Arc::clone(&terminate_indicator_cloned));
             for handle in traversal_handles {
                 if let Err(e) = handle.join() {
                     error!("Traversal worker panicked: {:?}", e);

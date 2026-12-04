@@ -19,11 +19,11 @@ use std::thread;
 use uuid::Uuid;
 
 use crate::backup::aggregate::AggregateConfig;
+use crate::core::location::DataLocation;
+use crate::core::repo::{RepoLayout, TempRepoConfig};
 use crate::failure::{failure_file_path, FailureLogConfig, FailureLogFormat, RetryPolicy};
-use crate::frame::location::DataLocation;
 use crate::frame::postjob::{AggregationManifest, BackupManifest, BackupPostJob, SubtaskRecord};
 use crate::frame::prereq::BackupPrereqJob;
-use crate::frame::repo::{RepoLayout, TempRepoConfig};
 use crate::frame::scan::{ScanConfig, ScanJob};
 use crate::frame::subtask::{find_restore_control_files, SubtaskConfig};
 use crate::frame::traits::{BackupRestoreJob, JobResult};
@@ -326,14 +326,13 @@ impl BackupRestoreJob for FileBackupJob {
                 ))
             })?;
             log::info!("Verifying copied content against source...");
-            let stats = crate::backup::verify::verify_backup(
-                source_dir,
-                &repo,
-                cfg.aggregate_config,
-            )
-            .map_err(|e| {
-                BackupJobError::Io(std::io::Error::other(format!("verification failed: {e}")))
-            })?;
+            let stats =
+                crate::backup::verify::verify_backup(source_dir, &repo, cfg.aggregate_config)
+                    .map_err(|e| {
+                        BackupJobError::Io(std::io::Error::other(format!(
+                            "verification failed: {e}"
+                        )))
+                    })?;
             if stats.failed > 0 {
                 let detail = stats.mismatches.join("; ");
                 return Err(BackupJobError::Io(std::io::Error::other(format!(
@@ -805,11 +804,3 @@ fn run_backup_phases(
         total_bytes,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Legacy type alias — keeps fptcli.rs compiling without changes
-// ---------------------------------------------------------------------------
-/// Type alias: `BackupJob` is the old name; `FileBackupJob` is canonical.
-pub type BackupJob = FileBackupJob;
-/// Old config alias kept for compatibility.
-pub type BackupJobResult = JobResult;

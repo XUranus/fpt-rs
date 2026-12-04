@@ -11,7 +11,8 @@ use std::thread;
 
 use crate::backup::aggregate::AggregateConfig;
 use crate::backup::stats::BackupStats;
-use crate::backup::{PhaseFlags, SharedState};
+use crate::backup::SharedState;
+use crate::core::phase::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
 
 pub(crate) mod delete;

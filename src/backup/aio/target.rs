@@ -10,15 +10,13 @@ use std::path::PathBuf;
 #[cfg(any(feature = "nfs", feature = "smb"))]
 use std::sync::Arc;
 
-use crate::backup::PhaseFlags;
+use crate::core::phase::PhaseFlags;
 use crate::failure::{FailureRecorder, RetryPolicy};
 
 /// A connected backup target, ready to receive data.
 pub enum BackupTarget {
     /// Local filesystem target.
-    Local {
-        target_dir_base: PathBuf,
-    },
+    Local { target_dir_base: PathBuf },
     /// NFS target (connected pool + file handle).
     #[cfg(feature = "nfs")]
     Nfs {
@@ -33,12 +31,12 @@ pub enum BackupTarget {
 }
 
 impl BackupTarget {
-    /// Connect to the target from a [`crate::frame::location::DataLocation`].
+    /// Connect to the target from a [`crate::core::location::DataLocation`].
     pub async fn connect(
-        target: &crate::frame::location::DataLocation,
+        target: &crate::core::location::DataLocation,
         #[cfg(feature = "smb")] smb_connection_count: usize,
     ) -> Result<Self, String> {
-        use crate::frame::location::DataLocation;
+        use crate::core::location::DataLocation;
         match target {
             DataLocation::Local(p) => Ok(BackupTarget::Local {
                 target_dir_base: p.clone(),
@@ -52,12 +50,9 @@ impl BackupTarget {
             }
             #[cfg(feature = "smb")]
             DataLocation::Smb(loc) => {
-                let pool = crate::smb::SmbClientPool::connect(
-                    loc,
-                    smb_connection_count.max(1),
-                )
-                .await
-                .map_err(|e| format!("SMB target connect failed: {e}"))?;
+                let pool = crate::smb::SmbClientPool::connect(loc, smb_connection_count.max(1))
+                    .await
+                    .map_err(|e| format!("SMB target connect failed: {e}"))?;
                 Ok(BackupTarget::Smb {
                     location: loc.clone(),
                     pool,
@@ -84,8 +79,17 @@ impl BackupTarget {
 
         match self {
             BackupTarget::Local { .. } => {
-                let phases = crate::native::backup::phases_impl::LocalPostCopyPhases;
-                phases.run_all_phases(ctrl_dir, source_dir_base, target_prefix, phase_flags, retry_policy, failure_recorder).await;
+                let phases = crate::backup::local::phases_impl::LocalPostCopyPhases;
+                phases
+                    .run_all_phases(
+                        ctrl_dir,
+                        source_dir_base,
+                        target_prefix,
+                        phase_flags,
+                        retry_policy,
+                        failure_recorder,
+                    )
+                    .await;
             }
             #[cfg(feature = "nfs")]
             BackupTarget::Nfs { pool } => {
@@ -96,14 +100,30 @@ impl BackupTarget {
                     file_cache,
                     dir_cache,
                 };
-                phases.run_all_phases(ctrl_dir, source_dir_base, target_prefix, phase_flags, retry_policy, failure_recorder).await;
+                phases
+                    .run_all_phases(
+                        ctrl_dir,
+                        source_dir_base,
+                        target_prefix,
+                        phase_flags,
+                        retry_policy,
+                        failure_recorder,
+                    )
+                    .await;
             }
             #[cfg(feature = "smb")]
             BackupTarget::Smb { location, .. } => {
-                let phases = crate::smb::backup::phases_impl::SmbPostCopyPhases {
-                    location,
-                };
-                phases.run_all_phases(ctrl_dir, source_dir_base, target_prefix, phase_flags, retry_policy, failure_recorder).await;
+                let phases = crate::smb::backup::phases_impl::SmbPostCopyPhases { location };
+                phases
+                    .run_all_phases(
+                        ctrl_dir,
+                        source_dir_base,
+                        target_prefix,
+                        phase_flags,
+                        retry_policy,
+                        failure_recorder,
+                    )
+                    .await;
             }
         }
     }
@@ -111,9 +131,13 @@ impl BackupTarget {
     /// Returns true if this is an SMB target.
     pub fn is_smb(&self) -> bool {
         #[cfg(feature = "smb")]
-        { matches!(self, BackupTarget::Smb { .. }) }
+        {
+            matches!(self, BackupTarget::Smb { .. })
+        }
         #[cfg(not(feature = "smb"))]
-        { false }
+        {
+            false
+        }
     }
 
     /// Returns true if this is a local target.

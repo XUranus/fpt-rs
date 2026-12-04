@@ -54,14 +54,8 @@ fn main() {
     let ctrl_dir = PathBuf::from("/tmp/fpt/ctrl");
     let control_file = PathBuf::from("/tmp/fpt/meta/ctrl.txt");
 
-    let fsbackup: BackupTask = BackupOption::new(
-        source,
-        target,
-        meta_dir,
-        ctrl_dir,
-        control_file,
-    )
-    .into();
+    let fsbackup: BackupTask =
+        BackupOption::new(source, target, meta_dir, ctrl_dir, control_file).into();
     let task = fsbackup.start().expect("failed to start backup task");
     while !task.complete() {
         let stats = task.stats();

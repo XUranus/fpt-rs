@@ -4,7 +4,7 @@ use std::path::Path;
 
 use log::{debug, error, info, warn};
 
-use crate::frame::control_files::find_primary_control_file;
+use crate::core::control_files::find_primary_control_file;
 use crate::scanner::metadata::MtimeControlFileReader;
 use crate::smb::SmbLocation;
 
@@ -56,8 +56,7 @@ pub async fn run_smb_mtime_phase(
         };
 
         stats.dirs_processed += 1;
-        let rel =
-            crate::smb::target_relative_path(source_dir_base, target_prefix, &entry.path);
+        let rel = crate::smb::target_relative_path(source_dir_base, target_prefix, &entry.path);
         let unc = match crate::smb::relative_unc_path(location, &rel) {
             Ok(unc) => unc,
             Err(e) => {

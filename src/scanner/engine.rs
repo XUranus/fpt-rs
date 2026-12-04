@@ -9,14 +9,14 @@ use std::{
     thread,
 };
 
-use crate::frame::control_files::primary_control_file_path;
+use crate::core::control_files::primary_control_file_path;
 use crate::scanner::{
     metadata::{
         dir_cache_path, generate_incremental_control_files, ControlFileHeader, ControlFileWriter,
         DirCacheEntry, DirCacheIterator, DirCacheRandomReader, DirCacheWriter, DirControlEntry,
-        FileCacheEntry, FileCacheIterator, FileCacheRandomReader, FileCacheWriter, FileControlEntry,
-        FixedSize, HardlinkIndex, MetaRepoReader, MetaRepoWriter, MtimeControlFileWriter,
-        MtimeDirEntry,
+        FileCacheEntry, FileCacheIterator, FileCacheRandomReader, FileCacheWriter,
+        FileControlEntry, FixedSize, HardlinkIndex, MetaRepoReader, MetaRepoWriter,
+        MtimeControlFileWriter, MtimeDirEntry,
     },
     models::DirBatchScanResult,
     options::ScanOption,
@@ -97,9 +97,8 @@ impl DcacheExternalSorter {
             self.shard, self.next_chunk
         ));
         self.next_chunk += 1;
-        let mut writer = crate::scanner::metadata::BinObjectSeqWriter::<
-            DirCacheEntry,
-        >::open(&path)?;
+        let mut writer =
+            crate::scanner::metadata::BinObjectSeqWriter::<DirCacheEntry>::open(&path)?;
         for entry in &self.buffer {
             writer.write(entry)?;
         }
@@ -174,8 +173,7 @@ pub fn start_meta_writers(
             let writer_shard = i as u32;
             let mut meta_writer = MetaRepoWriter::new(meta_dir, writer_shard as u16)
                 .expect("failed to create meta writer");
-            let mut dcache_sorter =
-                DcacheExternalSorter::new(dcache_dir, writer_shard);
+            let mut dcache_sorter = DcacheExternalSorter::new(dcache_dir, writer_shard);
             let mut fcache_writer: FileCacheWriter = FileCacheWriter::new(fcache_dir, writer_shard)
                 .expect("failed to create file cache writer");
             info!("Writer thread {} started", i);

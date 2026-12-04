@@ -1,9 +1,11 @@
 pub mod agent;
 pub mod audit;
-pub mod config_file;
 pub mod auth;
 pub mod backup;
 pub mod cancel;
+pub mod cli;
+pub mod config_file;
+pub mod core;
 pub mod failure;
 pub mod frame;
 pub mod fsm;

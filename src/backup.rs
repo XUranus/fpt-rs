@@ -1,6 +1,6 @@
 use crate::backup::{aggregate::AggregateConfig, stats::BackupStats};
+use crate::core::control_files::classify_control_file_name;
 use crate::failure::{FailureLogConfig, FailureRecorder, RetryPolicy};
-use crate::frame::control_files::classify_control_file_name;
 use log::info;
 use std::{
     path::PathBuf,
@@ -14,12 +14,13 @@ use std::{
 pub(crate) mod copy_block;
 pub(crate) mod copy_plan;
 pub(crate) mod fcb;
+pub(crate) mod local;
 pub(crate) mod stats;
 
 // Re-export snapshot types used in RunningBackup fields
-pub(crate) use crate::native::backup::delete::DeleteStatsSnapshot;
-pub(crate) use crate::native::backup::hardlink::HardlinkStatsSnapshot;
-pub(crate) use crate::native::backup::mtime::MtimeStatsSnapshot;
+pub(crate) use crate::backup::local::delete::DeleteStatsSnapshot;
+pub(crate) use crate::backup::local::hardlink::HardlinkStatsSnapshot;
+pub(crate) use crate::backup::local::mtime::MtimeStatsSnapshot;
 pub use stats::BackupStatsSnapshot;
 
 // Aggregate backup/restore modules
@@ -69,9 +70,9 @@ pub(crate) mod aio {
 
 pub struct BackupOption {
     /// Data source location (local path, NFS export, or SMB share).
-    source: crate::frame::location::DataLocation,
+    source: crate::core::location::DataLocation,
     /// Data target location (local path, NFS export, or SMB share).
-    target: crate::frame::location::DataLocation,
+    target: crate::core::location::DataLocation,
 
     meta_dir: PathBuf,
     ctrl_dir: PathBuf,
@@ -103,15 +104,7 @@ pub struct BackupOption {
     pub smb_copy_task_count: usize,
 }
 
-/// Named flags for post-copy phases.
-///
-/// This avoids passing several adjacent booleans through backup code.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PhaseFlags {
-    pub hardlink: bool,
-    pub delete: bool,
-    pub mtime: bool,
-}
+pub use crate::core::phase::PhaseFlags;
 
 // each backup task do the data copy following the instruction of one control file
 pub struct BackupTask {
@@ -156,8 +149,8 @@ impl BackupOption {
     /// and control files respectively. `control_file` is the path to the main control
     /// file listing entries to process.
     pub fn new(
-        source: crate::frame::location::DataLocation,
-        target: crate::frame::location::DataLocation,
+        source: crate::core::location::DataLocation,
+        target: crate::core::location::DataLocation,
         meta_dir: PathBuf,
         ctrl_dir: PathBuf,
         control_file: PathBuf,
@@ -377,7 +370,7 @@ impl BackupTask {
             ));
         }
 
-        let terminate_handle = crate::native::backup::spawn_local_backup_pipeline(
+        let terminate_handle = crate::backup::local::spawn_local_backup_pipeline(
             control_file,
             source_dir_base,
             target_dir_base,
@@ -465,59 +458,7 @@ impl RunningBackup {
 // Restore Task Implementation
 // ============================================================================
 
-/// Policy for handling existing files during restore operations.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RestorePolicy {
-    /// Replace existing files with restored versions.
-    /// This is the default behavior - always overwrite.
-    Replace,
-    /// Skip existing files - do not restore if target exists.
-    /// Files that exist are counted as skipped in stats.
-    Skip,
-    /// Keep newer files - only restore if source (backup) is newer than target.
-    /// If target is newer or same age, skip the file.
-    KeepNewer,
-}
-
-impl Default for RestorePolicy {
-    fn default() -> Self {
-        RestorePolicy::Replace
-    }
-}
-
-impl RestorePolicy {
-    /// Determines whether to restore a file based on the policy and file metadata.
-    ///
-    /// # Arguments
-    /// * `source_mtime` - Modification time of the source (backup) file
-    /// * `target_exists` - Whether the target file already exists
-    /// * `target_mtime` - Modification time of the target file (if it exists)
-    ///
-    /// # Returns
-    /// `true` if the file should be restored, `false` if it should be skipped.
-    pub fn should_restore(
-        &self,
-        source_mtime: Option<std::time::SystemTime>,
-        target_exists: bool,
-        target_mtime: Option<std::time::SystemTime>,
-    ) -> bool {
-        match self {
-            RestorePolicy::Replace => true,
-            RestorePolicy::Skip => !target_exists,
-            RestorePolicy::KeepNewer => {
-                if !target_exists {
-                    return true;
-                }
-                match (source_mtime, target_mtime) {
-                    (Some(src), Some(tgt)) => src > tgt,
-                    (Some(_), None) => true,
-                    (None, Some(_)) => false,
-                    (None, None) => true,
-                }
-            }
-        }
-    }
-}
+pub use crate::core::policy::RestorePolicy;
 
 /// Statistics for restore operations, tracking skipped files based on policy.
 #[derive(Debug, Default, Clone)]
@@ -544,7 +485,7 @@ pub struct RestoreOption {
     /// Original source base path recorded in the manifest.
     pub original_source_base: PathBuf,
     /// Target location (restore destination — local, NFS, or SMB).
-    pub target: crate::frame::location::DataLocation,
+    pub target: crate::core::location::DataLocation,
     /// Target directory (restore destination) — derived from target for local paths.
     pub target_dir_base: PathBuf,
     /// Metadata directory containing meta_*.dat files
@@ -562,7 +503,7 @@ pub struct RestoreOption {
     /// Fsync restored files before reporting success.
     pub sync_writes: bool,
     /// Remote copy locations + local staged D_REPO dirs, newest first.
-    pub remote_copy_chain: Vec<(crate::frame::location::DataLocation, std::path::PathBuf)>,
+    pub remote_copy_chain: Vec<(crate::core::location::DataLocation, std::path::PathBuf)>,
     /// Whether to restore hardlinks
     pub restore_hardlinks: bool,
     /// Whether to restore mtime attributes
@@ -576,7 +517,7 @@ impl RestoreOption {
     pub fn new(
         source_dir_base: PathBuf,
         original_source_base: PathBuf,
-        target: crate::frame::location::DataLocation,
+        target: crate::core::location::DataLocation,
         meta_dir: PathBuf,
         ctrl_dir: PathBuf,
         control_file: PathBuf,
@@ -626,7 +567,7 @@ impl RestoreOption {
     /// Set remote copy locations + local staged D_REPO dirs, newest first.
     pub fn remote_copy_chain(
         mut self,
-        chain: Vec<(crate::frame::location::DataLocation, std::path::PathBuf)>,
+        chain: Vec<(crate::core::location::DataLocation, std::path::PathBuf)>,
     ) -> Self {
         self.remote_copy_chain = chain;
         self
@@ -808,7 +749,7 @@ fn run_restore_copy_phase(
         .build()
         .map_err(RestoreError::IoError)?;
 
-    use crate::frame::location::DataLocation;
+    use crate::core::location::DataLocation;
 
     let source = if option.remote_copy_chain.is_empty() {
         restore_pipeline::RestoreSource::Local(
@@ -837,12 +778,10 @@ fn run_restore_copy_phase(
                                     e.to_string(),
                                 ))
                             })?;
-                        restore_pipeline::RemoteData::Nfs(
-                            restore_pipeline::NfsRestoreSource::new(
-                                pool,
-                                crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
-                            ),
-                        )
+                        restore_pipeline::RemoteData::Nfs(restore_pipeline::NfsRestoreSource::new(
+                            pool,
+                            crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+                        ))
                     }
                     #[cfg(feature = "smb")]
                     DataLocation::Smb(loc) => {
@@ -854,13 +793,11 @@ fn run_restore_copy_phase(
                                     e,
                                 ))
                             })?;
-                        restore_pipeline::RemoteData::Smb(
-                            restore_pipeline::SmbRestoreSource::new(
-                                loc.clone(),
-                                pool,
-                                crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
-                            ),
-                        )
+                        restore_pipeline::RemoteData::Smb(restore_pipeline::SmbRestoreSource::new(
+                            loc.clone(),
+                            pool,
+                            crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+                        ))
                     }
                     DataLocation::Local(_) => {
                         return Err(RestoreError::IoError(std::io::Error::new(
@@ -880,9 +817,7 @@ fn run_restore_copy_phase(
             if sources.len() == 1 {
                 sources.pop().expect("one source")
             } else {
-                restore_pipeline::RestoreSource::Chain(
-                    restore_pipeline::RestoreChain::new(sources),
-                )
+                restore_pipeline::RestoreSource::Chain(restore_pipeline::RestoreChain::new(sources))
             }
         }
         #[cfg(not(any(feature = "nfs", feature = "smb")))]
@@ -990,7 +925,7 @@ fn run_restore_copy_phase(
             option.original_source_base.clone(),
             source,
             target,
-            crate::native::backup::restore_ops::LocalRestoreOps,
+            crate::backup::local::restore_ops::LocalRestoreOps,
             Some(option.target_dir_base.clone()),
             option.policy,
             option.sync_writes,
@@ -1006,7 +941,7 @@ fn run_restore_copy_phase(
 
 fn run_restore_hardlink_phase(option: &RestoreOption) -> Result<(), RestoreError> {
     #[allow(unused_imports)]
-    use crate::frame::location::DataLocation;
+    use crate::core::location::DataLocation;
 
     #[cfg(feature = "nfs")]
     if let DataLocation::Nfs(nfs_target) = &option.target {
@@ -1058,7 +993,7 @@ fn run_restore_hardlink_phase(option: &RestoreOption) -> Result<(), RestoreError
         return Ok(());
     }
 
-    crate::native::backup::hardlink::run_hardlink_phase(
+    crate::backup::local::hardlink::run_hardlink_phase(
         &option.ctrl_dir,
         &option.meta_dir,
         &option.original_source_base,
@@ -1072,7 +1007,7 @@ fn run_restore_hardlink_phase(option: &RestoreOption) -> Result<(), RestoreError
 
 fn run_restore_delete_phase(option: &RestoreOption) -> Result<(), RestoreError> {
     #[allow(unused_imports)]
-    use crate::frame::location::DataLocation;
+    use crate::core::location::DataLocation;
 
     #[cfg(feature = "nfs")]
     if let DataLocation::Nfs(nfs_target) = &option.target {
@@ -1123,7 +1058,7 @@ fn run_restore_delete_phase(option: &RestoreOption) -> Result<(), RestoreError> 
         return Ok(());
     }
 
-    crate::native::backup::delete::run_delete_phase(
+    crate::backup::local::delete::run_delete_phase(
         &option.ctrl_dir,
         &option.original_source_base,
         &option.target_dir_base,
@@ -1136,7 +1071,7 @@ fn run_restore_delete_phase(option: &RestoreOption) -> Result<(), RestoreError> 
 
 fn run_restore_mtime_phase(option: &RestoreOption) -> Result<(), RestoreError> {
     #[allow(unused_imports)]
-    use crate::frame::location::DataLocation;
+    use crate::core::location::DataLocation;
 
     #[cfg(feature = "nfs")]
     if let DataLocation::Nfs(nfs_target) = &option.target {
@@ -1187,7 +1122,7 @@ fn run_restore_mtime_phase(option: &RestoreOption) -> Result<(), RestoreError> {
         return Ok(());
     }
 
-    crate::native::backup::mtime::run_mtime_phase(
+    crate::backup::local::mtime::run_mtime_phase(
         &option.ctrl_dir,
         &option.original_source_base,
         &option.target_dir_base,

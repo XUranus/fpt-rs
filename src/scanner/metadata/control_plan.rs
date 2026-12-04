@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::frame::control_files::primary_control_file_path;
+use crate::core::control_files::primary_control_file_path;
 use crate::scanner::metadata::{
     dir_cache_path, file_cache_path, ControlFileHeader, ControlFileWriter, DirCacheEntry,
     DirCacheRandomReader, DirControlEntry, DirDiff, FileCacheEntry, FileCacheRandomReader,
@@ -424,13 +424,13 @@ fn parse_cache_fid(file_name: &str, prefix: &str) -> io::Result<u32> {
 
 fn source_layout_from_spec(spec: &str) -> SourceLayout {
     let location = if spec.starts_with("nfs://") {
-        crate::frame::DataLocation::from_nfs_url(spec)
-            .unwrap_or_else(|_| crate::frame::DataLocation::local(PathBuf::from(spec)))
+        crate::core::location::DataLocation::from_nfs_url(spec)
+            .unwrap_or_else(|_| crate::core::location::DataLocation::local(PathBuf::from(spec)))
     } else if spec.starts_with("smb://") || spec.starts_with(r"smb:\\") {
-        crate::frame::DataLocation::from_smb_url(spec)
-            .unwrap_or_else(|_| crate::frame::DataLocation::local(PathBuf::from(spec)))
+        crate::core::location::DataLocation::from_smb_url(spec)
+            .unwrap_or_else(|_| crate::core::location::DataLocation::local(PathBuf::from(spec)))
     } else {
-        crate::frame::DataLocation::local(PathBuf::from(spec))
+        crate::core::location::DataLocation::local(PathBuf::from(spec))
     };
 
     SourceLayout {

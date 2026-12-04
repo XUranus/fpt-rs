@@ -9,19 +9,19 @@
 //!
 //! | Target | Implementation |
 //! |--------|----------------|
-//! | Local FS | [`LocalFileBackup`] / [`LocalFileRestore`] (BIO, blocking threads) |
-//! | NFS      | [`NfsFileBackup`] / [`NfsFileRestore`] (AIO, Tokio + `nfs3_client`) |
+//! | Local target | [`FileBackupExecutor`] / [`FileRestoreExecutor`] (BIO) |
+//! | NFS/SMB target | [`FileBackupExecutor`] / [`FileRestoreExecutor`] (AIO) |
 //!
 //! In both cases M_REPO and C_REPO are always read/written locally via BIO.
 
 use std::path::PathBuf;
 
 use crate::backup::aggregate::AggregateConfig;
+use crate::core::location::DataLocation;
+use crate::core::repo::RepoLayout;
 use crate::failure::{FailureLogConfig, RetryPolicy};
-use crate::frame::backup_impls::{BackupConfig, LocalFileBackup};
-use crate::frame::location::DataLocation;
-use crate::frame::repo::RepoLayout;
-use crate::frame::restore_impls::{LocalFileRestore, RestoreConfig};
+use crate::frame::backup_impls::{BackupConfig, FileBackupExecutor};
+use crate::frame::restore_impls::{FileRestoreExecutor, RestoreConfig};
 use crate::frame::traits::{FileBackup, FileRestore, TransferStats};
 // ---------------------------------------------------------------------------
 // SubtaskConfig
@@ -40,7 +40,7 @@ pub enum SubtaskDirection {
     Restore {
         restore_target: DataLocation,
         source_base: PathBuf,
-        policy: crate::backup::RestorePolicy,
+        policy: crate::core::policy::RestorePolicy,
         restore_hardlinks: bool,
         restore_mtime: bool,
         remote_copy_chain: Vec<(DataLocation, PathBuf)>,
@@ -120,14 +120,8 @@ pub type SubtaskStats = TransferStats;
 
 /// Execute a single backup subtask using the appropriate [`FileBackup`] impl.
 ///
-/// Dispatch table:
-/// | Source  | Target  | Implementation                  |
-/// |---------|---------|---------------------------------|
-/// | Local   | Local   | [`LocalFileBackup`] (BIO) |
-/// | Local   | NFS     | [`NfsFileBackup`] (AIO, local read → NFS write) |
-/// | Local   | SMB     | [`SmbFileBackup`] (AIO, local read → SMB write) |
-/// | NFS     | Local   | [`NfsSourceFileBackup`] (AIO, NFS read → local write) |
-/// | NFS     | NFS     | [`NfsSourceTargetFileBackup`] (AIO, direct NFS→NFS copy) |
+/// [`FileBackupExecutor`] selects the pipeline from the source/target pair:
+/// local→local uses BIO; any NFS/SMB pair uses AIO.
 pub fn run_backup_subtask(
     config: &SubtaskConfig,
     repo: &RepoLayout,
@@ -162,81 +156,9 @@ pub fn run_backup_subtask(
     .retry_policy(config.retry_policy)
     .cancel(config.cancel.clone());
 
-    match (source, target) {
-        (DataLocation::Local(_), DataLocation::Local(_)) => LocalFileBackup::new(backup_cfg)
-            .run()
-            .map_err(map_backup_err),
-        #[cfg(feature = "nfs")]
-        (DataLocation::Local(_), DataLocation::Nfs(nfs_target)) => {
-            use crate::frame::backup_impls::NfsFileBackup;
-            NfsFileBackup::new(backup_cfg, nfs_target.clone())
-                .run()
-                .map_err(map_backup_err)
-        }
-        #[cfg(feature = "nfs")]
-        (DataLocation::Nfs(nfs_source), DataLocation::Local(_)) => {
-            use crate::frame::backup_impls::NfsSourceFileBackup;
-            NfsSourceFileBackup::new(backup_cfg, nfs_source.clone())
-                .run()
-                .map_err(map_backup_err)
-        }
-        #[cfg(feature = "nfs")]
-        (DataLocation::Nfs(nfs_source), DataLocation::Nfs(nfs_target)) => {
-            // NFS→NFS: direct copy via dual-pool AIO pipeline.
-            use crate::frame::backup_impls::NfsSourceTargetFileBackup;
-            NfsSourceTargetFileBackup::new(backup_cfg, nfs_source.clone(), nfs_target.clone())
-                .run()
-                .map_err(map_backup_err)
-        }
-        #[cfg(all(feature = "nfs", feature = "smb"))]
-        (DataLocation::Nfs(nfs_source), DataLocation::Smb(smb_target)) => {
-            use crate::frame::backup_impls::NfsSourceSmbTargetFileBackup;
-            NfsSourceSmbTargetFileBackup::new(backup_cfg, nfs_source.clone(), smb_target.clone())
-                .run()
-                .map_err(map_backup_err)
-        }
-        #[cfg(feature = "smb")]
-        (DataLocation::Local(_), DataLocation::Smb(smb_target)) => {
-            use crate::frame::backup_impls::SmbFileBackup;
-            SmbFileBackup::new(backup_cfg, smb_target.clone())
-                .run()
-                .map_err(map_backup_err)
-        }
-        #[cfg(all(feature = "nfs", feature = "smb"))]
-        (DataLocation::Smb(smb_source), DataLocation::Nfs(nfs_target)) => {
-            use crate::frame::backup_impls::SmbSourceNfsTargetFileBackup;
-            SmbSourceNfsTargetFileBackup::new(backup_cfg, smb_source.clone(), nfs_target.clone())
-                .run()
-                .map_err(map_backup_err)
-        }
-        #[cfg(feature = "smb")]
-        (DataLocation::Smb(smb_source), DataLocation::Local(_)) => {
-            use crate::frame::backup_impls::SmbSourceFileBackup;
-            SmbSourceFileBackup::new(backup_cfg, smb_source.clone())
-                .run()
-                .map_err(map_backup_err)
-        }
-        #[cfg(feature = "smb")]
-        (DataLocation::Smb(smb_source), DataLocation::Smb(smb_target)) => {
-            use crate::frame::backup_impls::SmbSourceTargetFileBackup;
-            SmbSourceTargetFileBackup::new(backup_cfg, smb_source.clone(), smb_target.clone())
-                .run()
-                .map_err(map_backup_err)
-        }
-        #[cfg(all(feature = "smb", not(feature = "nfs")))]
-        #[allow(unreachable_patterns)]
-        _ if source.is_smb() || target.is_smb() => Err(SubtaskError::Engine(
-            "this SMB backup direction is not implemented yet".to_string(),
-        )),
-        #[cfg(any(
-            all(not(feature = "nfs"), not(feature = "smb")),
-            all(feature = "nfs", not(feature = "smb"))
-        ))]
-        #[allow(unreachable_patterns)]
-        _ => Err(SubtaskError::Engine(
-            "this backup direction is not compiled in".to_string(),
-        )),
-    }
+    FileBackupExecutor::new(backup_cfg, source.clone(), target.clone())
+        .run()
+        .map_err(map_backup_err)
 }
 
 // ---------------------------------------------------------------------------
@@ -309,7 +231,7 @@ fn run_local_phase(
     let target = &repo.d_repo;
     match phase {
         BackupPhase::Delete => {
-            let stats = crate::native::backup::delete::process_deletes(
+            let stats = crate::backup::local::delete::process_deletes(
                 ctrl,
                 source_dir,
                 target,
@@ -321,7 +243,7 @@ fn run_local_phase(
             finish_phase_stats(0, 0, failed, 0, failed)
         }
         BackupPhase::Hardlink => {
-            let stats = crate::native::backup::hardlink::process_hardlinks(
+            let stats = crate::backup::local::hardlink::process_hardlinks(
                 ctrl,
                 &repo.meta_dir,
                 source_dir,
@@ -333,7 +255,7 @@ fn run_local_phase(
             finish_phase_stats(0, 0, stats.hardlinks_failed, 0, stats.hardlinks_failed)
         }
         BackupPhase::Mtime => {
-            let stats = crate::native::backup::mtime::process_mtime(
+            let stats = crate::backup::local::mtime::process_mtime(
                 ctrl,
                 source_dir,
                 target,
@@ -540,25 +462,9 @@ pub fn run_restore_subtask(
     .aggregate_config(config.aggregate_config)
     .cancel(config.cancel.clone());
 
-    match restore_target {
-        DataLocation::Local(_) => LocalFileRestore::new(restore_cfg)
-            .run()
-            .map_err(map_restore_err),
-        #[cfg(feature = "nfs")]
-        DataLocation::Nfs(nfs_loc) => {
-            use crate::frame::restore_impls::NfsFileRestore;
-            NfsFileRestore::new(restore_cfg, nfs_loc.clone())
-                .run()
-                .map_err(map_restore_err)
-        }
-        #[cfg(feature = "smb")]
-        DataLocation::Smb(smb_loc) => {
-            use crate::frame::restore_impls::SmbFileRestore;
-            SmbFileRestore::new(restore_cfg, smb_loc.clone())
-                .run()
-                .map_err(map_restore_err)
-        }
-    }
+    FileRestoreExecutor::new(restore_cfg, restore_target.clone())
+        .run()
+        .map_err(map_restore_err)
 }
 
 // ---------------------------------------------------------------------------
@@ -613,4 +519,4 @@ fn map_restore_err(e: crate::frame::restore_impls::RestoreTaskError) -> SubtaskE
         }
     }
 }
-use crate::frame::control_files::{classify_control_file_name, discover_control_files};
+use crate::core::control_files::{classify_control_file_name, discover_control_files};

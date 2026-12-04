@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 
 use log::{debug, info};
 
+use super::aggregate_dir_index::{write_dir_index, SQLITE_INDEX_FILE_NAME};
+use super::aggregate_index::{AggregateIndex, BINARY_INDEX_FILE_NAME};
 use crate::backup::aggregate::{
     should_aggregate, AggregateBlobMeta, AggregateConfig, AggregateFileEntry, AggregateLayout,
     AggregateStats, ThreadSafeSnowflake, AGGREGATE_DIR_NAME, AGGREGATE_ROOT_DIR,
 };
-use super::aggregate_dir_index::{write_dir_index, SQLITE_INDEX_FILE_NAME};
-use super::aggregate_index::{AggregateIndex, BINARY_INDEX_FILE_NAME};
-use crate::native::backup::local_block::copy_exact_file_to_writer;
+use crate::backup::local::local_block::copy_exact_file_to_writer;
 
 #[derive(Debug)]
 pub struct PendingLocalFile {

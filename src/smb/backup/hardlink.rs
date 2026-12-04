@@ -4,7 +4,7 @@ use std::path::Path;
 
 use log::{debug, error, info, warn};
 
-use crate::frame::control_files::find_primary_control_file;
+use crate::core::control_files::find_primary_control_file;
 use crate::scanner::metadata::{HardlinkControlFileReader, HardlinkEntry};
 use crate::smb::SmbLocation;
 
@@ -110,8 +110,7 @@ async fn process_group(
         return;
     }
 
-    let primary_rel =
-        crate::smb::target_relative_path(source_dir_base, target_prefix, &files[0]);
+    let primary_rel = crate::smb::target_relative_path(source_dir_base, target_prefix, &files[0]);
     let primary_unc = match crate::smb::relative_unc_path(location, &primary_rel) {
         Ok(unc) => unc,
         Err(e) => {
