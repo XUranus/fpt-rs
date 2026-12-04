@@ -24,6 +24,7 @@ description: fptserver RPC 和 REST API 服务器的完整参考
 | `--agent-cert <FILE>` | — | Agent mTLS 客户端证书 |
 | `--agent-key <FILE>` | — | Agent mTLS 客户端私钥 |
 | `--agent-bin <PATH>` | 同级 `fpt-agent` | 本地 worker 可执行文件，也可用 `FPT_AGENT_BIN` |
+| `--fsm-url <URL>` | 关闭 | 使用独立 `fpt-fsm` 服务 |
 | `--fsm-root <DIR>` | 关闭 | 启用本地 FSM 仓库根目录 |
 | `--fsm-state-dir <DIR>` | `<root>/.fsm` | FSM 租约持久化目录 |
 | `--gc-interval-secs <N>` | `3600` | 定期过期扫描（`0` 关闭） |

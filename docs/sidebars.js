@@ -32,6 +32,7 @@ const sidebars = {
         'concepts/control-files',
         'concepts/fsm',
         'concepts/protect-manager',
+        'concepts/service-split',
         'concepts/metadata-format',
         'concepts/format-versioning',
         'concepts/verification',

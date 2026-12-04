@@ -5,8 +5,11 @@
 //! endpoints that ProtectAgent consumers.
 
 mod backend;
+pub mod client;
 mod command;
 mod dir;
+pub mod http;
+mod handle;
 mod managed;
 mod manager;
 mod model;
@@ -17,6 +20,8 @@ mod store;
 
 pub use backend::{PreparedResource, StorageBackend, Usage};
 pub use dir::DirBackend;
+pub use client::FsClient;
+pub use handle::FsHandle;
 pub use manager::FsManager;
 pub use managed::ManagedBackend;
 pub use nfs::{NfsExportBackend, NfsExportConfig, NfsExportSet};

@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, Request, State},
     middleware::{self, Next},
     response::Response,
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
     Json, Router,
 };
 use chrono::Utc;
@@ -14,9 +14,9 @@ use fpt::agent::{
     TaskStats, TaskStatusSnapshot,
 };
 use fpt::fsm::{
-    AccessMode, DataAccess, FsManager, GcReport, ManagedBackend, NfsExportBackend,
-    NfsExportConfig, Operation, PrepareRequest, Qcow2Access, Qcow2Backend, Qcow2Config,
-    ResourceLease, RestoreReference, SmbShareBackend, SmbShareConfig,
+    AccessMode, DataAccess, FsHandle, ManagedBackend, NfsExportBackend, NfsExportConfig,
+    Operation, PrepareRequest, Qcow2Access, Qcow2Backend, Qcow2Config, ResourceLease,
+    RestoreReference, SmbShareBackend, SmbShareConfig,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -54,7 +54,7 @@ struct ServerConfig {
     runtime_dir: PathBuf,
     agent_bin: PathBuf,
     agent: Option<AgentClient>,
-    fsm: Option<FsManager<ManagedBackend>>,
+    fsm: Option<FsHandle>,
     #[cfg(feature = "sqlite")]
     pm: Option<fpt::pm::PmStore>,
     #[cfg(feature = "sqlite")]
@@ -146,94 +146,100 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
-    let fsm = match &cli.fsm_root {
-        Some(root) => {
-            let backend = match cli.fsm_backend {
-                FsmBackendArg::Dir => ManagedBackend::Dir(fpt::fsm::DirBackend::new(root)?),
-                FsmBackendArg::Nfs => {
-                    let host = cli.fsm_nfs_host.clone().ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "--fsm-nfs-host is required for --fsm-backend nfs",
-                        )
-                    })?;
-                    let mut config = NfsExportConfig::new(host);
-                    config.clients = cli.fsm_nfs_clients.clone();
-                    config.options = cli.fsm_nfs_options.clone();
-                    config.exports_file = cli.fsm_exports_file.clone();
-                    config.manage_exports = !cli.fsm_nfs_no_manage_exports;
-                    ManagedBackend::Nfs(NfsExportBackend::new(root, config)?)
-                }
-                FsmBackendArg::Smb => {
-                    let host = cli.fsm_smb_host.clone().ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "--fsm-smb-host is required for --fsm-backend smb",
-                        )
-                    })?;
-                    let mut config = SmbShareConfig::new(host);
-                    config.share = cli.fsm_smb_share.clone();
-                    config.username = cli.fsm_smb_user.clone();
-                    config.force_user = cli.fsm_smb_force_user.clone();
-                    config.password_ref = cli.fsm_smb_password_ref.clone();
-                    config.manage_share = !cli.fsm_smb_no_manage_share;
-                    ManagedBackend::Smb(SmbShareBackend::new(root, config)?)
-                }
-                FsmBackendArg::Qcow2 => {
-                    let access = match cli.fsm_image_access {
-                        ImageAccessArg::Local => Qcow2Access::Local,
-                        ImageAccessArg::Nfs => {
-                            let host = cli.fsm_nfs_host.clone().ok_or_else(|| {
-                                io::Error::new(
-                                    io::ErrorKind::InvalidInput,
-                                    "--fsm-nfs-host is required for --fsm-image-access nfs",
-                                )
-                            })?;
-                            let mut nfs = NfsExportConfig::new(host);
-                            nfs.clients = cli.fsm_nfs_clients.clone();
-                            nfs.options = cli.fsm_nfs_options.clone();
-                            nfs.exports_file = cli.fsm_exports_file.clone();
-                            nfs.manage_exports = !cli.fsm_nfs_no_manage_exports;
-                            Qcow2Access::Nfs(nfs)
-                        }
-                        ImageAccessArg::Smb => {
-                            let host = cli.fsm_smb_host.clone().ok_or_else(|| {
-                                io::Error::new(
-                                    io::ErrorKind::InvalidInput,
-                                    "--fsm-smb-host is required for --fsm-image-access smb",
-                                )
-                            })?;
-                            let mut smb = SmbShareConfig::new(host);
-                            smb.share = cli.fsm_smb_share.clone();
-                            smb.username = cli.fsm_smb_user.clone();
-                            smb.force_user = cli.fsm_smb_force_user.clone();
-                            smb.password_ref = cli.fsm_smb_password_ref.clone();
-                            smb.manage_share = !cli.fsm_smb_no_manage_share;
-                            Qcow2Access::Smb(smb)
-                        }
-                    };
-                    let config = Qcow2Config {
-                        image_format: cli.fsm_image_format.clone(),
-                        virtual_size_bytes: cli
-                            .fsm_image_size_gb
-                            .max(1)
-                            .saturating_mul(1024 * 1024 * 1024),
-                        fs_type: cli.fsm_image_fs.clone(),
-                        mount_options: cli.fsm_image_mount_options.clone(),
-                        manage_volumes: !cli.fsm_image_no_manage,
-                        nbd_device: None,
-                        access,
-                    };
-                    ManagedBackend::Qcow2(Qcow2Backend::new(root, config)?)
-                }
-            };
-            let state_dir = cli
-                .fsm_state_dir
-                .clone()
-                .unwrap_or_else(|| root.join(".fsm"));
-            Some(FsManager::persistent(backend, state_dir)?)
+    let fsm = if let Some(url) = cli.fsm_url.clone() {
+        Some(FsHandle::remote(url)?)
+    } else {
+        match &cli.fsm_root {
+            Some(root) => {
+                let backend = match cli.fsm_backend {
+                    FsmBackendArg::Dir => ManagedBackend::Dir(fpt::fsm::DirBackend::new(root)?),
+                    FsmBackendArg::Nfs => {
+                        let host = cli.fsm_nfs_host.clone().ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "--fsm-nfs-host is required for --fsm-backend nfs",
+                            )
+                        })?;
+                        let mut config = NfsExportConfig::new(host);
+                        config.clients = cli.fsm_nfs_clients.clone();
+                        config.options = cli.fsm_nfs_options.clone();
+                        config.exports_file = cli.fsm_exports_file.clone();
+                        config.manage_exports = !cli.fsm_nfs_no_manage_exports;
+                        ManagedBackend::Nfs(NfsExportBackend::new(root, config)?)
+                    }
+                    FsmBackendArg::Smb => {
+                        let host = cli.fsm_smb_host.clone().ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "--fsm-smb-host is required for --fsm-backend smb",
+                            )
+                        })?;
+                        let mut config = SmbShareConfig::new(host);
+                        config.share = cli.fsm_smb_share.clone();
+                        config.username = cli.fsm_smb_user.clone();
+                        config.force_user = cli.fsm_smb_force_user.clone();
+                        config.password_ref = cli.fsm_smb_password_ref.clone();
+                        config.manage_share = !cli.fsm_smb_no_manage_share;
+                        ManagedBackend::Smb(SmbShareBackend::new(root, config)?)
+                    }
+                    FsmBackendArg::Qcow2 => {
+                        let access = match cli.fsm_image_access {
+                            ImageAccessArg::Local => Qcow2Access::Local,
+                            ImageAccessArg::Nfs => {
+                                let host = cli.fsm_nfs_host.clone().ok_or_else(|| {
+                                    io::Error::new(
+                                        io::ErrorKind::InvalidInput,
+                                        "--fsm-nfs-host is required for --fsm-image-access nfs",
+                                    )
+                                })?;
+                                let mut nfs = NfsExportConfig::new(host);
+                                nfs.clients = cli.fsm_nfs_clients.clone();
+                                nfs.options = cli.fsm_nfs_options.clone();
+                                nfs.exports_file = cli.fsm_exports_file.clone();
+                                nfs.manage_exports = !cli.fsm_nfs_no_manage_exports;
+                                Qcow2Access::Nfs(nfs)
+                            }
+                            ImageAccessArg::Smb => {
+                                let host = cli.fsm_smb_host.clone().ok_or_else(|| {
+                                    io::Error::new(
+                                        io::ErrorKind::InvalidInput,
+                                        "--fsm-smb-host is required for --fsm-image-access smb",
+                                    )
+                                })?;
+                                let mut smb = SmbShareConfig::new(host);
+                                smb.share = cli.fsm_smb_share.clone();
+                                smb.username = cli.fsm_smb_user.clone();
+                                smb.force_user = cli.fsm_smb_force_user.clone();
+                                smb.password_ref = cli.fsm_smb_password_ref.clone();
+                                smb.manage_share = !cli.fsm_smb_no_manage_share;
+                                Qcow2Access::Smb(smb)
+                            }
+                        };
+                        let config = Qcow2Config {
+                            image_format: cli.fsm_image_format.clone(),
+                            virtual_size_bytes: cli
+                                .fsm_image_size_gb
+                                .max(1)
+                                .saturating_mul(1024 * 1024 * 1024),
+                            fs_type: cli.fsm_image_fs.clone(),
+                            mount_options: cli.fsm_image_mount_options.clone(),
+                            manage_volumes: !cli.fsm_image_no_manage,
+                            nbd_device: None,
+                            access,
+                        };
+                        ManagedBackend::Qcow2(Qcow2Backend::new(root, config)?)
+                    }
+                };
+                let state_dir = cli
+                    .fsm_state_dir
+                    .clone()
+                    .unwrap_or_else(|| root.join(".fsm"));
+                Some(FsHandle::Local(fpt::fsm::FsManager::persistent(
+                    backend, state_dir,
+                )?))
+            }
+            None => None,
         }
-        None => None,
     };
 
     #[cfg(feature = "sqlite")]
@@ -264,16 +270,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/tasks", get(get_tasks))
         .route("/tasks/:uuid", get(get_task))
         .route("/tasks/:uuid/status", get(get_task_status))
-        .route("/tasks/:uuid/logs", get(get_task_logs))
-        .route("/fsm/leases", get(get_fsm_leases))
-        .route("/fsm/leases/:lease_id", get(get_fsm_lease))
-        .route("/fsm/leases/:lease_id", delete(destroy_fsm_lease))
-        .route("/fsm/leases/:lease_id/release", post(release_fsm_lease))
-        .route("/fsm/leases/:lease_id/retention", post(set_fsm_retention))
-        .route("/fsm/gc", post(run_fsm_gc))
-        .route("/fsm/repos/:repo_id/detach", post(detach_fsm_repo))
-        .route("/fsm/repos/:repo_id/grow", post(grow_fsm_repo))
-        .route("/fsm/repos/:repo_id", delete(destroy_fsm_repo));
+        .route("/tasks/:uuid/logs", get(get_task_logs));
 
     #[cfg(feature = "sqlite")]
     if state.config.pm.is_some() {
@@ -317,6 +314,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app = app.merge(pm_routes);
     }
 
+    if let Some(router) = state
+        .config
+        .fsm
+        .as_ref()
+        .and_then(FsHandle::local_router)
+    {
+        app = app.nest_service("/fsm", router);
+    }
+
     let app = app.with_state(state.clone());
 
     #[cfg(feature = "sqlite")]
@@ -331,7 +337,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 loop {
                     tokio::time::sleep(interval).await;
                     let now = Utc::now().timestamp().max(0) as u64;
-                    match fsm.gc(now) {
+                    match fsm.gc(now).await {
                         Ok(report) if !report.destroyed.is_empty() || !report.failures.is_empty() => {
                             log::info!(
                                 "FSM GC: destroyed={} failures={} skipped_not_due={}",
@@ -355,7 +361,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     if let Some(fsm) = state.config.fsm.as_ref() {
-        if let Err(err) = fsm.shutdown() {
+        if let Err(err) = fsm.shutdown().await {
             log::warn!("FSM shutdown failed: {err}");
         }
     }
@@ -587,123 +593,6 @@ async fn dispatch_rpc(state: AppState, request: &RpcRequest) -> Result<Value, (i
     }
 }
 
-async fn get_fsm_leases(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<ResourceLease>>, ApiError> {
-    match &state.config.fsm {
-        Some(fsm) => Ok(Json(fsm.list())),
-        None => Ok(Json(Vec::new())),
-    }
-}
-
-async fn get_fsm_lease(
-    State(state): State<AppState>,
-    Path(lease_id): Path<String>,
-) -> Result<Json<ResourceLease>, ApiError> {
-    let fsm = state
-        .config
-        .fsm
-        .as_ref()
-        .ok_or_else(|| ApiError::server("FSM is not enabled"))?;
-    fsm.get(&lease_id)
-        .map(Json)
-        .map_err(ApiError::server)
-}
-
-#[derive(Debug, Deserialize)]
-struct GrowRequest {
-    additional_bytes: u64,
-}
-
-async fn grow_fsm_repo(
-    State(state): State<AppState>,
-    Path(repo_id): Path<String>,
-    Json(request): Json<GrowRequest>,
-) -> Result<Json<Value>, ApiError> {
-    let fsm = require_fsm(&state)?;
-    fsm.grow_repo(&repo_id, request.additional_bytes)
-        .map_err(ApiError::server)?;
-    Ok(Json(json!({
-        "grown": repo_id,
-        "additional_bytes": request.additional_bytes
-    })))
-}
-
-#[derive(Debug, Deserialize)]
-struct RetentionRequest {
-    #[serde(default)]
-    retention_until_unix: Option<u64>,
-    #[serde(default)]
-    retention_secs: Option<u64>,
-}
-
-async fn release_fsm_lease(
-    State(state): State<AppState>,
-    Path(lease_id): Path<String>,
-) -> Result<Json<ResourceLease>, ApiError> {
-    let fsm = require_fsm(&state)?;
-    fsm.release(&lease_id).map(Json).map_err(ApiError::server)
-}
-
-async fn destroy_fsm_lease(
-    State(state): State<AppState>,
-    Path(lease_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let fsm = require_fsm(&state)?;
-    fsm.destroy_copy(&lease_id).map_err(ApiError::server)?;
-    Ok(Json(json!({ "destroyed": lease_id })))
-}
-
-async fn set_fsm_retention(
-    State(state): State<AppState>,
-    Path(lease_id): Path<String>,
-    Json(request): Json<RetentionRequest>,
-) -> Result<Json<ResourceLease>, ApiError> {
-    let fsm = require_fsm(&state)?;
-    let until = match request.retention_until_unix {
-        Some(until) => Some(until),
-        None => request.retention_secs.map(|secs| {
-            let now = Utc::now().timestamp().max(0) as u64;
-            now.saturating_add(secs)
-        }),
-    };
-    fsm.set_retention(&lease_id, until)
-        .map(Json)
-        .map_err(ApiError::server)
-}
-
-async fn detach_fsm_repo(
-    State(state): State<AppState>,
-    Path(repo_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let fsm = require_fsm(&state)?;
-    fsm.detach_repo(&repo_id).map_err(ApiError::server)?;
-    Ok(Json(json!({ "detached": repo_id })))
-}
-
-async fn destroy_fsm_repo(
-    State(state): State<AppState>,
-    Path(repo_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let fsm = require_fsm(&state)?;
-    let removed = fsm.destroy_repo(&repo_id).map_err(ApiError::server)?;
-    Ok(Json(json!({ "destroyed": repo_id, "leases": removed })))
-}
-
-async fn run_fsm_gc(State(state): State<AppState>) -> Result<Json<GcReport>, ApiError> {
-    let fsm = require_fsm(&state)?;
-    let now = Utc::now().timestamp().max(0) as u64;
-    fsm.gc(now).map(Json).map_err(ApiError::server)
-}
-
-fn require_fsm(state: &AppState) -> Result<&FsManager<ManagedBackend>, ApiError> {
-    state
-        .config
-        .fsm
-        .as_ref()
-        .ok_or_else(|| ApiError::server("FSM is not enabled"))
-}
-
 async fn get_health(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "status": "ok",
@@ -711,6 +600,7 @@ async fn get_health(State(state): State<AppState>) -> Json<Value> {
         "agent_bin": state.config.agent_bin,
         "agent_url": state.config.agent.as_ref().map(|agent| agent.base_url()),
         "fsm_enabled": state.config.fsm.is_some(),
+        "fsm_local": state.config.fsm.as_ref().map(|fsm| fsm.is_local()),
         "max_scanners_count": state.config.max_scanners_count,
         "max_subtasks_count": state.config.max_subtasks_count,
     }))
@@ -779,44 +669,49 @@ async fn spawn_task(
     // FSM-managed tasks receive resource access from the server. The guard
     // aborts/deletes newly allocated backup copies if the worker cannot spawn;
     // restore leases only release the read-only attachment.
-    let mut lease_guard: Option<LeaseGuard<'_>> = None;
-    match (state.config.fsm.as_ref(), &mut request) {
-        (Some(fsm), TaskRequest::Backup(spec))
-            if spec.copy_name.is_none() && spec.resume.is_none() =>
-        {
-            let lease = prepare_backup_lease(fsm, &task_id, spec).map_err(|e| (-32002, e))?;
-            let guard = LeaseGuard {
-                fsm,
-                lease_id: lease.lease_id.clone(),
-                armed: true,
-                delete_on_abort: true,
-            };
-            let target = access_target(&lease).map_err(|e| (-32002, e))?;
-            spec.target = target;
-            spec.copy_name = Some(lease.copy_name.clone());
-            lease_guard = Some(guard);
+    let mut lease_guard: Option<LeaseGuard> = None;
+    if let Some(fsm) = state.config.fsm.clone() {
+        match &mut request {
+            TaskRequest::Backup(spec)
+                if spec.copy_name.is_none() && spec.resume.is_none() =>
+            {
+                let lease = prepare_backup_lease(&fsm, &task_id, spec)
+                    .await
+                    .map_err(|e| (-32002, e))?;
+                let guard = LeaseGuard {
+                    fsm: fsm.clone(),
+                    lease_id: lease.lease_id.clone(),
+                    armed: true,
+                    delete_on_abort: true,
+                };
+                let target = access_target(&lease).map_err(|e| (-32002, e))?;
+                spec.target = target;
+                spec.copy_name = Some(lease.copy_name.clone());
+                lease_guard = Some(guard);
+            }
+            TaskRequest::Restore(spec)
+                if spec.copy_id.is_some() || spec.copy_name.is_some() =>
+            {
+                let reference = RestoreReference {
+                    protection_id: spec.protection_id.clone(),
+                    copy_id: spec.copy_id.clone(),
+                    copy_name: spec.copy_name.clone(),
+                    path: None,
+                };
+                let lease = prepare_restore_lease(&fsm, &task_id, spec, reference)
+                    .await
+                    .map_err(|e| (-32002, e))?;
+                let guard = LeaseGuard {
+                    fsm: fsm.clone(),
+                    lease_id: lease.lease_id.clone(),
+                    armed: true,
+                    delete_on_abort: false,
+                };
+                spec.copy_source = restore_access_target(&lease).map_err(|e| (-32002, e))?;
+                lease_guard = Some(guard);
+            }
+            _ => {}
         }
-        (Some(fsm), TaskRequest::Restore(spec))
-            if spec.copy_id.is_some() || spec.copy_name.is_some() =>
-        {
-            let reference = RestoreReference {
-                protection_id: spec.protection_id.clone(),
-                copy_id: spec.copy_id.clone(),
-                copy_name: spec.copy_name.clone(),
-                path: None,
-            };
-            let lease = prepare_restore_lease(fsm, &task_id, spec, reference)
-                .map_err(|e| (-32002, e))?;
-            let guard = LeaseGuard {
-                fsm,
-                lease_id: lease.lease_id.clone(),
-                armed: true,
-                delete_on_abort: false,
-            };
-            spec.copy_source = restore_access_target(&lease).map_err(|e| (-32002, e))?;
-            lease_guard = Some(guard);
-        }
-        _ => {}
     }
 
     let envelope = TaskEnvelope {
@@ -844,7 +739,7 @@ async fn spawn_task(
         let submitted = agent.submit(&envelope).await.map_err(|e| (-32003, e))?;
         let lease_id = lease_guard.as_mut().map(|guard| guard.disarm());
         if let (Some(fsm), Some(id)) = (state.config.fsm.as_ref(), lease_id.as_deref()) {
-            if let Err(err) = fsm.activate(id) {
+            if let Err(err) = fsm.activate(id).await {
                 log::warn!("failed to activate lease {id}: {err}");
             }
         }
@@ -886,7 +781,7 @@ async fn spawn_task(
         .as_mut()
         .map(|guard| guard.disarm());
     if let (Some(fsm), Some(id)) = (state.config.fsm.as_ref(), lease_id.as_deref()) {
-        if let Err(err) = fsm.activate(id) {
+        if let Err(err) = fsm.activate(id).await {
             log::warn!("failed to activate lease {id}: {err}");
         }
     }
@@ -921,32 +816,41 @@ async fn spawn_task(
     Ok(snapshot)
 }
 
-struct LeaseGuard<'a> {
-    fsm: &'a FsManager<ManagedBackend>,
+struct LeaseGuard {
+    fsm: FsHandle,
     lease_id: String,
     armed: bool,
     delete_on_abort: bool,
 }
 
-impl LeaseGuard<'_> {
+impl LeaseGuard {
     fn disarm(&mut self) -> String {
         self.armed = false;
         self.lease_id.clone()
     }
 }
 
-impl Drop for LeaseGuard<'_> {
+impl Drop for LeaseGuard {
     fn drop(&mut self) {
         if self.armed {
-            if let Err(err) = self.fsm.abort(&self.lease_id, self.delete_on_abort) {
-                log::warn!("failed to abort lease {}: {err}", self.lease_id);
+            let fsm = self.fsm.clone();
+            let lease_id = self.lease_id.clone();
+            let delete_copy = self.delete_on_abort;
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Err(err) = fsm.abort(&lease_id, delete_copy).await {
+                        log::warn!("failed to abort lease {lease_id}: {err}");
+                    }
+                });
+            } else {
+                log::warn!("cannot abort lease {lease_id}: no async runtime");
             }
         }
     }
 }
 
-fn prepare_backup_lease(
-    fsm: &FsManager<ManagedBackend>,
+async fn prepare_backup_lease(
+    fsm: &FsHandle,
     job_id: &str,
     spec: &BackupTaskSpec,
 ) -> Result<ResourceLease, String> {
@@ -976,11 +880,12 @@ fn prepare_backup_lease(
         lease_ttl_secs: None,
         retention_secs: spec.retention_secs,
     })
+    .await
     .map_err(|err| err.to_string())
 }
 
-fn prepare_restore_lease(
-    fsm: &FsManager<ManagedBackend>,
+async fn prepare_restore_lease(
+    fsm: &FsHandle,
     job_id: &str,
     spec: &RestoreTaskSpec,
     reference: RestoreReference,
@@ -1004,6 +909,7 @@ fn prepare_restore_lease(
             retention_secs: None,
         },
     )
+    .await
     .map_err(|err| err.to_string())
 }
 
@@ -1089,16 +995,16 @@ fn resolve_secret(reference: &str) -> Result<String, String> {
     Ok(reference.to_string())
 }
 
-fn release_lease_after_task(state: &AppState, lease_id: &Option<String>, success: bool) {
+async fn release_lease_after_task(state: &AppState, lease_id: &Option<String>, success: bool) {
     let (Some(fsm), Some(lease_id)) = (state.config.fsm.as_ref(), lease_id.as_deref()) else {
         return;
     };
     if success {
-        if let Err(err) = fsm.finalize(lease_id) {
+        if let Err(err) = fsm.finalize(lease_id).await {
             log::warn!("failed to finalize lease {lease_id}: {err}");
         }
     }
-    if let Err(err) = fsm.release(lease_id) {
+    if let Err(err) = fsm.release(lease_id).await {
         log::warn!("failed to release lease {lease_id}: {err}");
     } else {
         log::info!("released FSM lease {lease_id} (copy retained)");
@@ -1137,7 +1043,7 @@ async fn monitor_remote_task(state: AppState, agent: AgentClient, task_id: Strin
                         snapshot.state,
                         snapshot.message.as_deref().unwrap_or(""),
                     );
-                    release_lease_after_task(&state, &lease_id, success);
+                    release_lease_after_task(&state, &lease_id, success).await;
                     return;
                 }
             }
@@ -1160,7 +1066,7 @@ async fn monitor_remote_task(state: AppState, agent: AgentClient, task_id: Strin
                         task.lease_id.clone()
                     };
                     update_task_job(&state, &task_id, TaskState::Failed, &message);
-                    release_lease_after_task(&state, &lease_id, false);
+                    release_lease_after_task(&state, &lease_id, false).await;
                     return;
                 }
             }
@@ -1287,7 +1193,7 @@ async fn reconcile_task_exit(
     drop(tasks);
     if terminal {
         update_task_job(&state, task_id, terminal_state, &terminal_message);
-        release_lease_after_task(&state, &lease_id, success);
+        release_lease_after_task(&state, &lease_id, success).await;
     }
     Ok(())
 }

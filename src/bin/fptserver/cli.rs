@@ -41,7 +41,11 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) agent_bin: Option<PathBuf>,
 
-    /// Enable FSM-managed local repositories rooted at this directory.
+    /// Use a standalone FSM service (e.g. http://127.0.0.1:3910).
+    #[arg(long)]
+    pub(crate) fsm_url: Option<String>,
+
+    /// Enable embedded FSM-managed local repositories rooted at this directory.
     #[arg(long)]
     pub(crate) fsm_root: Option<PathBuf>,
 
