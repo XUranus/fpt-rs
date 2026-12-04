@@ -25,3 +25,6 @@ __pycache__/
 
 # Local agent tooling
 .perch/
+
+dist/
+repo/

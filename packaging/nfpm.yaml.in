@@ -1,0 +1,95 @@
+name: fpt
+arch: __ARCH__
+platform: linux
+version: __VERSION__
+section: admin
+priority: optional
+maintainer: Fpt Maintainers <maintainers@example.invalid>
+description: |
+  Fpt is a high-performance cross-platform file backup and recovery system.
+  This package installs the Fpt services, CLI tools, systemd units, and
+  deployment helpers.
+vendor: Fpt
+homepage: https://github.com/anomalyco/opencode
+license: MIT
+contents:
+  - src: target/release/fptcli
+    dst: /usr/local/bin/fptcli
+    file_info:
+      mode: 0755
+  - src: target/release/fptserver
+    dst: /usr/local/bin/fptserver
+    file_info:
+      mode: 0755
+  - src: target/release/fpt-agent
+    dst: /usr/local/bin/fpt-agent
+    file_info:
+      mode: 0755
+  - src: target/release/fpt-fsm
+    dst: /usr/local/bin/fpt-fsm
+    file_info:
+      mode: 0755
+  - src: target/release/fpt-manager
+    dst: /usr/local/bin/fpt-manager
+    file_info:
+      mode: 0755
+  - src: target/release/fsscan
+    dst: /usr/local/bin/fsscan
+    file_info:
+      mode: 0755
+  - src: target/release/fsbackup
+    dst: /usr/local/bin/fsbackup
+    file_info:
+      mode: 0755
+  - src: target/release/fsdiff
+    dst: /usr/local/bin/fsdiff
+    file_info:
+      mode: 0755
+  - src: target/release/metainspect
+    dst: /usr/local/bin/metainspect
+    file_info:
+      mode: 0755
+  - src: target/release/vdbench
+    dst: /usr/local/bin/vdbench
+    file_info:
+      mode: 0755
+  - src: deploy/systemd/fpt-fsm.service
+    dst: /lib/systemd/system/fpt-fsm.service
+  - src: deploy/systemd/fptserver.service
+    dst: /lib/systemd/system/fptserver.service
+  - src: deploy/systemd/fpt-manager.service
+    dst: /lib/systemd/system/fpt-manager.service
+  - src: deploy/systemd/fpt-agent.service
+    dst: /lib/systemd/system/fpt-agent.service
+  - src: deploy/systemd/config/fsm.json
+    dst: /etc/fpt/fsm.json
+    type: config
+  - src: deploy/systemd/config/server.json
+    dst: /etc/fpt/server.json
+    type: config
+  - src: deploy/systemd/config/manager.json
+    dst: /etc/fpt/manager.json
+    type: config
+  - src: deploy/systemd/config/agent.json
+    dst: /etc/fpt/agent.json
+    type: config
+  - src: deploy/systemd/config/tokens.json
+    dst: /etc/fpt/tokens.json
+    type: config
+  - src: deploy/systemd/config/fsm.env.example
+    dst: /etc/fpt/fsm.env.example
+    type: config
+  - src: deploy/certs/fpt-certs.sh
+    dst: /usr/local/lib/fpt/fpt-certs.sh
+    file_info:
+      mode: 0755
+  - src: deploy/certs/check-expiry.sh
+    dst: /usr/local/lib/fpt/check-expiry.sh
+    file_info:
+      mode: 0755
+  - src: deploy/README.md
+    dst: /usr/share/doc/fpt/README.md
+scripts:
+  preinstall: packaging/scripts/preinstall.sh
+  postinstall: packaging/scripts/postinstall.sh
+  preremove: packaging/scripts/preremove.sh

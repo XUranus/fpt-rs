@@ -4,71 +4,76 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build release
-        run: cargo build --release
-
-      - name: Package
+          sudo apt-get install -y --no-install-recommends \
+            cmake clang pkg-config libssl-dev golang-go nfpm || true
+      - name: Install nfpm
         run: |
-          mkdir -p dist
-          cp target/release/fptcli target/release/fptserver target/release/fsscan \
-             target/release/fsbackup target/release/fsdiff target/release/metainspect \
-             target/release/vdbench dist/
-          cd dist && tar czf ../fpt-${GITHUB_REF_NAME}-linux-amd64.tar.gz .
-
-      - name: Upload artifact
+          if ! command -v nfpm >/dev/null 2>&1; then
+            GOBIN=/usr/local/bin go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+          fi
+      - name: Build release
+        run: cargo +1.89.0 build --release --features nfs,smb --bins
+      - name: Package
+        env:
+          FPT_SKIP_BUILD: "1"
+          FPT_VERSION: ${{ github.ref_name }}
+        run: |
+          export FPT_VERSION="${FPT_VERSION#v}"
+          packaging/build.sh
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: linux-amd64
-          path: fpt-${{ github.ref_name }}-linux-amd64.tar.gz
+          name: linux-packages
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+            dist/SHA256SUMS
+            dist/*.asc
 
   build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build release
         run: cargo build --release
-
       - name: Package
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          Compress-Archive -Path `
-            target/release/fptcli.exe,
-            target/release/fptserver.exe,
-            target/release/fsscan.exe,
-            target/release/fsbackup.exe,
-            target/release/fsdiff.exe,
-            target/release/metainspect.exe,
-            target/release/vdbench.exe `
-            -DestinationPath "fpt-$tag-windows-amd64.zip"
-
+          $files = @(
+            "target/release/fptcli.exe",
+            "target/release/fptserver.exe",
+            "target/release/fpt-agent.exe",
+            "target/release/fsscan.exe",
+            "target/release/fsbackup.exe",
+            "target/release/fsdiff.exe",
+            "target/release/metainspect.exe",
+            "target/release/vdbench.exe"
+          ) | Where-Object { Test-Path $_ }
+          Compress-Archive -Path $files -DestinationPath "fpt-$tag-windows-amd64.zip"
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-amd64
-          path: fpt-${{ github.ref_name }}-windows-amd64.zip
+          path: fpt-*-windows-amd64.zip
 
   release:
     needs: [build-linux, build-windows]
@@ -78,11 +83,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            fpt-*.tar.gz
-            fpt-*.zip
+            *.tar.gz
+            *.zip
+            *.deb
+            *.rpm
+            SHA256SUMS
+            *.asc

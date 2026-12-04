@@ -130,7 +130,25 @@ FSM still requires host capabilities and `/dev/nbd*`; the compose file supplies
 them explicitly. For kernel NFS export, running FSM directly on the host with
 systemd is recommended over containers.
 
-## 7. CI
+## 7. Packaging and upgrades
+
+Build release artifacts:
+
+```bash
+packaging/build.sh
+```
+
+This creates a tarball, `SHA256SUMS`, and Debian/RPM packages when `nfpm` is
+installed. See [packaging/README.md](../packaging/README.md) for package
+contents, upgrade commands, and APT/RPM repository publishing.
+
+Upgrade behavior:
+
+- `/etc/fpt` files are packaged as configuration files and preserved;
+- package `postinstall` reloads systemd and restarts only active services;
+- data under `/srv/fpt` and `/var/lib/fpt` is not removed by package scripts.
+
+## 8. CI
 
 `.github/workflows/ci.yml` runs:
 

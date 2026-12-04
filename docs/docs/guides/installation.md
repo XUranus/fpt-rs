@@ -142,3 +142,14 @@ cargo build --release --bin fptserver
 ```
 
 The server accepts scan, backup, and restore requests via an RPC API and manages worker processes. See the `fptserver` source for API details.
+
+
+## Production Packaging
+
+See the repository's `deploy/` and `packaging/` directories for:
+
+- systemd units and hardened service configuration;
+- certificate generation, expiry checks, and SIGHUP rotation;
+- production Docker image and Compose example;
+- tarball, Debian, and RPM packaging;
+- APT/RPM repository publishing and upgrade procedures.
