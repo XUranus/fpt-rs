@@ -5,6 +5,7 @@ on:
     branches: ["**"]
   pull_request:
     branches: [master]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -12,6 +13,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
 
 jobs:
   build:
@@ -34,11 +36,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install libnfs (Linux)
+      - name: Install native dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libnfs-dev libacl1-dev
+          sudo apt-get install -y libnfs-dev libacl1-dev cmake clang pkg-config libssl-dev
 
       - name: Build (all features)
         run: cargo build --features sqlite,nfs,smb --bins
@@ -48,3 +50,52 @@ jobs:
 
       - name: Run unit tests
         run: cargo test --features sqlite,nfs,smb --lib
+
+  smoke:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake clang pkg-config libssl-dev openssl python3 python3-pip
+      - name: Build service binaries
+        run: cargo build --features sqlite,nfs,smb --bins
+      - name: Install pytest
+        run: python3 -m pip install --user pytest
+      - name: Service smoke tests
+        env:
+          FPT_BIN_DIR: ${{ github.workspace }}/target/debug
+          FPT_DATA_ROOT: /tmp/fpt-ci-data
+        run: |
+          mkdir -p "$FPT_DATA_ROOT"
+          python3 -m pytest -q \
+            tests/smoke/test_config_file.py \
+            tests/smoke/test_agent_daemon.py \
+            tests/smoke/test_agent_mtls.py \
+            tests/smoke/test_agent_cancel.py \
+            tests/smoke/test_service_split.py \
+            tests/smoke/test_service_mtls.py \
+            tests/smoke/test_service_rbac.py \
+            tests/smoke/test_pm_server.py \
+            tests/smoke/test_server_fsm.py
+
+  docker-build:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang pkg-config libssl-dev
+      - name: Build release binaries
+        run: cargo +1.89.0 build --release --features nfs,smb --bins
+      - name: Build production image
+        run: docker build -f deploy/docker/Dockerfile.prod -t fpt-prod:ci .

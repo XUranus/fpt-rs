@@ -1,0 +1,39 @@
+[Unit]
+Description=Fpt Filesystem Manager (FSM)
+After=network-online.target nfs-server.service smbd.service
+Wants=network-online.target nfs-server.service smbd.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/fpt-fsm --config /etc/fpt/fsm.json
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=1048576
+EnvironmentFile=-/etc/fpt/fsm.env
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/srv/fpt /var/lib/fpt /var/log/fpt /etc/exports.d /var/lib/samba
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_MKNOD CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+DeviceAllow=/dev/nbd0 rwm
+DeviceAllow=/dev/nbd1 rwm
+DeviceAllow=/dev/nbd2 rwm
+DeviceAllow=/dev/nbd3 rwm
+DeviceAllow=/dev/nbd4 rwm
+DeviceAllow=/dev/nbd5 rwm
+DeviceAllow=/dev/nbd6 rwm
+DeviceAllow=/dev/nbd7 rwm
+DeviceAllow=/dev/nbd8 rwm
+DeviceAllow=/dev/nbd9 rwm
+DeviceAllow=/dev/nbd10 rwm
+DeviceAllow=/dev/nbd11 rwm
+DeviceAllow=/dev/nbd12 rwm
+DeviceAllow=/dev/nbd13 rwm
+DeviceAllow=/dev/nbd14 rwm
+DeviceAllow=/dev/nbd15 rwm
+
+[Install]
+WantedBy=multi-user.target

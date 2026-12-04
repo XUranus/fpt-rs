@@ -1,0 +1,66 @@
+services:
+  fsm:
+    image: fpt-prod:latest
+    network_mode: host
+    user: root
+    entrypoint: ["/opt/fpt/fpt-fsm"]
+    command: ["--config", "/etc/fpt/fsm.json"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp", "/run"]
+    volumes:
+      - ./config:/etc/fpt:ro
+      - /srv/fpt:/srv/fpt
+      - /var/lib/fpt:/var/lib/fpt
+      - /var/log/fpt:/var/log/fpt
+      - /etc/exports.d:/etc/exports.d
+      - /var/lib/samba:/var/lib/samba
+      - /lib/modules:/lib/modules:ro
+    cap_add: [SYS_ADMIN, MKNOD, DAC_READ_SEARCH, DAC_OVERRIDE, FOWNER, CHOWN]
+    devices:
+      - /dev/nbd0:/dev/nbd0
+
+  server:
+    image: fpt-prod:latest
+    network_mode: host
+    user: fpt
+    entrypoint: ["/opt/fpt/fptserver"]
+    command: ["--config", "/etc/fpt/server.json"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp", "/run"]
+    volumes:
+      - ./config:/etc/fpt:ro
+      - /var/lib/fpt/server:/var/lib/fpt/server
+      - /var/log/fpt:/var/log/fpt
+    cap_drop: [ALL]
+
+  manager:
+    image: fpt-prod:latest
+    network_mode: host
+    user: fpt
+    entrypoint: ["/opt/fpt/fpt-manager"]
+    command: ["--config", "/etc/fpt/manager.json"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp", "/run"]
+    volumes:
+      - ./config:/etc/fpt:ro
+      - /var/lib/fpt:/var/lib/fpt
+      - /var/log/fpt:/var/log/fpt
+    cap_drop: [ALL]
+
+  agent:
+    image: fpt-prod:latest
+    network_mode: host
+    user: root
+    entrypoint: ["/opt/fpt/fpt-agent"]
+    command: ["serve", "--config", "/etc/fpt/agent.json"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp", "/run"]
+    volumes:
+      - ./config:/etc/fpt:ro
+      - /var/lib/fpt-agent:/var/lib/fpt-agent
+      - /var/log/fpt:/var/log/fpt
+    cap_add: [SYS_ADMIN, DAC_READ_SEARCH, DAC_OVERRIDE, FOWNER, CHOWN]

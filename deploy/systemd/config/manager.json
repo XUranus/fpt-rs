@@ -1,0 +1,12 @@
+{
+  "host": "0.0.0.0",
+  "port": 3920,
+  "pm_db": "/var/lib/fpt/pm.sqlite",
+  "tokens_file": "/etc/fpt/tokens.json",
+  "protect_server_url": "https://10.0.0.10:3000",
+  "protect_server_ca": "/etc/fpt/tls/ca.crt",
+  "protect_server_cert": "/etc/fpt/tls/manager-client.crt",
+  "protect_server_key": "/etc/fpt/tls/manager-client.key",
+  "sla_tick_secs": 5,
+  "audit_log": "/var/log/fpt/manager-audit.jsonl"
+}

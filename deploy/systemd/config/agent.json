@@ -1,0 +1,11 @@
+{
+  "host": "0.0.0.0",
+  "port": 3900,
+  "runtime_dir": "/var/lib/fpt-agent",
+  "max_scanners": 2,
+  "max_subtasks": 4,
+  "tls_cert": "/etc/fpt/tls/agent.crt",
+  "tls_key": "/etc/fpt/tls/agent.key",
+  "tls_client_ca": "/etc/fpt/tls/ca.crt",
+  "worker_exe": "/usr/local/bin/fpt-agent"
+}

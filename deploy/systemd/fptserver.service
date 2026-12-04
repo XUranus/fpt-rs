@@ -1,0 +1,25 @@
+[Unit]
+Description=Fpt ProtectServer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fpt
+Group=fpt
+ExecStart=/usr/local/bin/fptserver --config /etc/fpt/server.json
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=1048576
+EnvironmentFile=-/etc/fpt/server.env
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+StateDirectory=fpt
+StateDirectoryMode=0750
+ReadWritePaths=/var/lib/fpt /var/log/fpt
+
+[Install]
+WantedBy=multi-user.target

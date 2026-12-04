@@ -1,0 +1,25 @@
+[Unit]
+Description=Fpt ProtectAgent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/fpt-agent serve --config /etc/fpt/agent.json
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=1048576
+EnvironmentFile=-/etc/fpt/agent.env
+ProtectSystem=full
+ProtectHome=false
+PrivateTmp=true
+NoNewPrivileges=true
+RuntimeDirectory=fpt-agent
+RuntimeDirectoryMode=0750
+ReadWritePaths=/var/lib/fpt-agent /var/log/fpt /run/fpt-agent
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+
+[Install]
+WantedBy=multi-user.target

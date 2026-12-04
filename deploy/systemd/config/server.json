@@ -1,0 +1,20 @@
+{
+  "host": "0.0.0.0",
+  "port": 3000,
+  "runtime_dir": "/var/lib/fpt/server",
+  "agent_url": "https://10.0.0.20:3900",
+  "agent_ca": "/etc/fpt/tls/ca.crt",
+  "agent_cert": "/etc/fpt/tls/server-client.crt",
+  "agent_key": "/etc/fpt/tls/server-client.key",
+  "fsm_url": "https://10.0.0.10:3910",
+  "fsm_ca": "/etc/fpt/tls/ca.crt",
+  "fsm_cert": "/etc/fpt/tls/server-client.crt",
+  "fsm_key": "/etc/fpt/tls/server-client.key",
+  "rpc_tokens_file": "/etc/fpt/tokens.json",
+  "tls_cert": "/etc/fpt/tls/server.crt",
+  "tls_key": "/etc/fpt/tls/server.key",
+  "tls_client_ca": "/etc/fpt/tls/ca.crt",
+  "audit_log": "/var/log/fpt/server-audit.jsonl",
+  "gc_interval_secs": 0,
+  "pm_db": null
+}
