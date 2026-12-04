@@ -107,6 +107,31 @@ when tasks finish.
 - Manager REST endpoints should use `--token` and/or a trusted reverse proxy.
 - Tokens can be combined with mTLS: TLS authenticates the service, the token
   adds an application-level authorization check.
+
+### Role Tokens
+
+`fpt-fsm` and `fpt-manager` accept `--tokens-file <FILE>`:
+
+```json
+{
+  "tokens": [
+    { "token": "viewer-token", "role": "viewer" },
+    { "token": "operator-token", "role": "operator" },
+    { "token": "admin-token", "role": "admin" }
+  ]
+}
+```
+
+Method mapping:
+
+| HTTP method | Required role |
+|---|---|
+| GET / HEAD / OPTIONS | viewer |
+| POST / PUT / PATCH | operator |
+| DELETE | admin |
+
+`--token` is a legacy admin token. ProtectServer `/rpc` accepts
+`--rpc-tokens-file` with the same format.`)
 - `fpt-fsm`, `fptserver`, and `fpt-agent serve` reload their certificate/key and
   client CA on `SIGHUP`:
 

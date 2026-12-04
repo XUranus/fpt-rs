@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod auth;
 pub mod backup;
 pub mod cancel;
 pub mod failure;

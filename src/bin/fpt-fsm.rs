@@ -1,11 +1,4 @@
-use axum::{
-    extract::Request,
-    http::StatusCode,
-    middleware::{self, Next},
-    response::Response,
-    routing::get,
-    Json, Router,
-};
+use axum::{middleware, routing::get, Json, Router};
 use clap::{Parser, ValueEnum};
 use fpt::fsm::{
     DirBackend, FsManager, ManagedBackend, NfsExportBackend, NfsExportConfig, Qcow2Access,
@@ -26,6 +19,8 @@ struct Cli {
     /// Bearer token required for all /fsm endpoints.
     #[arg(long)]
     token: Option<String>,
+    #[arg(long)]
+    tokens_file: Option<PathBuf>,
     #[arg(long)]
     tls_cert: Option<PathBuf>,
     #[arg(long)]
@@ -125,8 +120,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut fsm_routes = fpt::fsm::http::router(fsm.clone());
-    if let Some(token) = cli.token.clone() {
-        fsm_routes = fsm_routes.layer(middleware::from_fn_with_state(token, require_token));
+    if let Some(auth) = fpt::auth::Auth::from_sources(
+        cli.token.clone(),
+        cli.tokens_file.as_deref(),
+    )?
+    .map(std::sync::Arc::new)
+    {
+        fsm_routes = fsm_routes.layer(middleware::from_fn_with_state(
+            auth,
+            fpt::auth::Auth::middleware,
+        ));
     }
     let app = Router::new()
         .route("/health", get(health))
@@ -164,30 +167,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
-}
-
-async fn require_token(
-    axum::extract::State(token): axum::extract::State<String>,
-    request: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    let authorized = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value == format!("Bearer {token}"))
-        .unwrap_or(false)
-        || request
-            .headers()
-            .get("x-fpt-token")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value == token)
-            .unwrap_or(false);
-    if authorized {
-        Ok(next.run(request).await)
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
-    }
 }
 
 fn build_backend(cli: &Cli) -> Result<ManagedBackend, Box<dyn std::error::Error>> {

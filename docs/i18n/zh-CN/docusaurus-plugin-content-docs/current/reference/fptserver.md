@@ -29,7 +29,8 @@ description: fptserver RPC 和 REST API 服务器的完整参考
 | `--fsm-ca <FILE>` | 系统根证书 | FSM TLS CA |
 | `--fsm-cert <FILE>` | — | FSM mTLS 客户端证书 |
 | `--fsm-key <FILE>` | — | FSM mTLS 客户端私钥 |
-| `--rpc-token <TOKEN>` | 关闭 | `/rpc` 接口 Bearer Token |
+| `--rpc-token <TOKEN>` | 关闭 | `/rpc` 旧版 admin Bearer Token |
+| `--rpc-tokens-file <FILE>` | 关闭 | `/rpc` 角色 Token 文件 |
 | `--tls-cert <FILE>` | — | ProtectServer TLS 证书 |
 | `--tls-key <FILE>` | — | ProtectServer TLS 私钥 |
 | `--tls-client-ca <FILE>` | — | ProtectServer 客户端证书 CA |

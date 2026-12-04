@@ -81,7 +81,8 @@ pub(crate) struct Cli {
 | `--fsm-ca <FILE>`          | system roots     | CA used to verify the FSM TLS certificate |
 | `--fsm-cert <FILE>`        | —                | Client certificate for FSM mTLS |
 | `--fsm-key <FILE>`         | —                | Client private key for FSM mTLS |
-| `--rpc-token <TOKEN>`      | disabled         | Require Bearer token for `/rpc` |
+| `--rpc-token <TOKEN>`      | disabled         | Legacy admin Bearer token for `/rpc` |
+| `--rpc-tokens-file <FILE>` | disabled         | Role tokens for `/rpc` |
 | `--tls-cert <FILE>`        | —                | TLS certificate for the ProtectServer HTTP server |
 | `--tls-key <FILE>`         | —                | TLS private key for the ProtectServer HTTP server |
 | `--tls-client-ca <FILE>`   | —                | Require client certificates on ProtectServer |

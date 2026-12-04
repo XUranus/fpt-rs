@@ -1,8 +1,7 @@
 use axum::{
-    extract::{Path, Request, State},
+    extract::{Path, State},
     http::StatusCode,
-    middleware::{self, Next},
-    response::Response,
+    middleware,
     routing::{get, post, put},
     Json, Router,
 };
@@ -29,6 +28,8 @@ struct Cli {
     pm_db: PathBuf,
     #[arg(long)]
     token: Option<String>,
+    #[arg(long)]
+    tokens_file: Option<PathBuf>,
     #[arg(long, default_value = "http://127.0.0.1:3000")]
     protect_server_url: String,
     #[arg(long)]
@@ -46,7 +47,6 @@ struct Cli {
 #[derive(Clone)]
 struct AppState {
     store: PmStore,
-    token: Option<String>,
     protect_server_url: String,
     protect_server_token: Option<String>,
     http: reqwest::Client,
@@ -81,9 +81,10 @@ struct CreatedTask {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     fpt::logging::init(0);
+    let auth = fpt::auth::Auth::from_sources(cli.token.clone(), cli.tokens_file.as_deref())?
+        .map(Arc::new);
     let state = Arc::new(AppState {
         store: PmStore::open(&cli.pm_db)?,
-        token: cli.token.clone(),
         protect_server_url: cli.protect_server_url.trim_end_matches('/').to_string(),
         protect_server_token: cli.protect_server_token.clone(),
         http: fpt::tls::client_builder(
@@ -111,8 +112,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/pm/slas/:id", put(update_sla).delete(delete_sla))
         .route("/pm/jobs", get(list_jobs))
         .route("/pm/jobs/:id", get(get_job));
-    if let Some(token) = state.token.clone() {
-        routes = routes.layer(middleware::from_fn_with_state(token, require_token));
+    if let Some(auth) = auth {
+        routes = routes.layer(middleware::from_fn_with_state(auth, fpt::auth::Auth::middleware));
     }
     let app = Router::new()
         .route("/health", get(health))
@@ -165,30 +166,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
-}
-
-async fn require_token(
-    State(token): State<String>,
-    request: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    let header = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v == format!("Bearer {token}"))
-        .unwrap_or(false)
-        || request
-            .headers()
-            .get("x-fpt-token")
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v == token)
-            .unwrap_or(false);
-    if header {
-        Ok(next.run(request).await)
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
-    }
 }
 
 async fn create_host(

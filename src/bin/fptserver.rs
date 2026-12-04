@@ -289,10 +289,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut rpc_router = Router::new().route("/rpc", post(handle_rpc));
-    if let Some(token) = cli.rpc_token.clone() {
+    if let Some(auth) = fpt::auth::Auth::from_sources(
+        cli.rpc_token.clone(),
+        cli.rpc_tokens_file.as_deref(),
+    )?
+    .map(Arc::new)
+    {
         rpc_router = rpc_router.layer(middleware::from_fn_with_state(
-            token,
-            require_service_token,
+            auth,
+            fpt::auth::Auth::middleware,
         ));
     }
 
@@ -518,30 +523,6 @@ fn start_sla_scheduler(state: AppState, tick_secs: u64) {
             }
         }
     });
-}
-
-async fn require_service_token(
-    State(token): State<String>,
-    request: Request,
-    next: Next,
-) -> Result<Response, axum::http::StatusCode> {
-    let authorized = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value == format!("Bearer {token}"))
-        .unwrap_or(false)
-        || request
-            .headers()
-            .get("x-fpt-token")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value == token)
-            .unwrap_or(false);
-    if authorized {
-        Ok(next.run(request).await)
-    } else {
-        Err(axum::http::StatusCode::UNAUTHORIZED)
-    }
 }
 
 #[cfg(feature = "sqlite")]

@@ -77,6 +77,10 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) rpc_token: Option<String>,
 
+    /// Token file with roles for the /rpc task API.
+    #[arg(long)]
+    pub(crate) rpc_tokens_file: Option<PathBuf>,
+
     /// Enable embedded FSM-managed local repositories rooted at this directory.
     #[arg(long)]
     pub(crate) fsm_root: Option<PathBuf>,
