@@ -6,6 +6,7 @@ import json
 import socket
 import subprocess
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -21,12 +22,15 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _request(port: int, method: str, path: str, body: dict | None = None):
+def _request(port: int, method: str, path: str, body: dict | None = None, token: str | None = None):
     data = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method=method,
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
@@ -68,6 +72,7 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
     (fpt.source_dir / "sub" / "b.txt").write_text("world")
 
     port = _free_port()
+    token = "test-pm-token"
     runtime = fpt.work_dir / "pm_runtime"
     fsm_root = fpt.work_dir / "pm_fsm"
     pm_db = fpt.work_dir / "pm.sqlite"
@@ -79,6 +84,7 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
             "--runtime-dir", str(runtime),
             "--fsm-root", str(fsm_root),
             "--pm-db", str(pm_db),
+            "--pm-token", token,
             "--gc-interval-secs", "0",
             "--sla-tick-secs", "1",
         ],
@@ -98,11 +104,18 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
         else:
             raise AssertionError("server did not start")
 
+        try:
+            _request(port, "GET", "/pm/hosts")
+            raise AssertionError("PM endpoint was accessible without a token")
+        except urllib.error.HTTPError as err:
+            assert err.code == 401, err
+
         host = _request(
             port,
             "POST",
             "/pm/hosts",
             {"name": "agent-1", "address": "127.0.0.1", "agent_url": ""},
+            token=token,
         )
         protection = _request(
             port,
@@ -116,15 +129,21 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
                 "format": "common",
                 "retention_secs": 0,
             },
+            token=token,
         )
-        assert _request(port, "GET", "/pm/protections")[0]["id"] == protection["id"]
+        assert _request(port, "GET", "/pm/protections", token=token)[0]["id"] == protection["id"]
 
-        manual = _request(port, "POST", f"/pm/protections/{protection['id']}/backup")
+        manual = _request(
+            port,
+            "POST",
+            f"/pm/protections/{protection['id']}/backup",
+            token=token,
+        )
         manual_id = manual["uuid"]
         _wait_task(port, manual_id)
 
         for _ in range(100):
-            jobs = _request(port, "GET", "/pm/jobs")
+            jobs = _request(port, "GET", "/pm/jobs", token=token)
             manual_jobs = [job for job in jobs if job["id"] == manual_id]
             if manual_jobs and manual_jobs[0]["state"] == "completed":
                 break
@@ -132,7 +151,7 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
         else:
             raise AssertionError(f"PM job not completed: {jobs}")
 
-        _request(
+        sla = _request(
             port,
             "POST",
             "/pm/slas",
@@ -142,9 +161,10 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
                 "enabled": True,
                 "start_immediately": True,
             },
+            token=token,
         )
         for _ in range(400):
-            jobs = _request(port, "GET", "/pm/jobs")
+            jobs = _request(port, "GET", "/pm/jobs", token=token)
             completed = [
                 job for job in jobs
                 if job["protection_id"] == protection["id"] and job["state"] == "completed"
@@ -154,6 +174,15 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
             time.sleep(0.05)
         else:
             raise AssertionError(f"SLA did not run a second backup: {jobs}")
+
+        updated = _request(
+            port,
+            "PUT",
+            f"/pm/slas/{sla['id']}",
+            {"interval_secs": 7200, "enabled": True},
+            token=token,
+        )
+        assert updated["interval_secs"] == 7200
 
         copies = list((fsm_root / "repos" / protection["id"]).glob("COPY_COMMON_FULL_*"))
         assert len(copies) == 2, copies

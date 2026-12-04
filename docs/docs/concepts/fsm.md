@@ -177,6 +177,29 @@ docker run --rm --network host --user 1000:1000 \
 # Real kernel NFS export management (exportfs) smoke test.
 docker run --rm --privileged -v /lib/modules:/lib/modules:ro \
   --entrypoint /opt/fpt/nfs_export_smoke.sh fpt-server-test
+
+# qcow2 crash recovery: SIGKILL, restart, verify mount/NBD cleanup.
+docker run --rm --privileged -v /lib/modules:/lib/modules:ro \
+  -v $PWD/target/debug/fptserver:/opt/fpt/fptserver:ro \
+  -v $PWD/target/debug/fpt-agent:/opt/fpt/fpt-agent:ro \
+  -v $PWD/docker/server/fsm_crash_smoke.py:/opt/fpt/fsm_crash_smoke.py:ro \
+  fpt-server-test python3 /opt/fpt/fsm_crash_smoke.py
+```
+
+## Repository Lifecycle
+
+- `detach_repo(repo_id)` — removes runtime resources (mount/export/share/NBD)
+  but keeps copies and leases. Active leases are rejected.
+- `destroy_repo(repo_id)` — detaches then deletes all copies and lease records.
+  Active leases are rejected.
+- `prepare` checks `capacity_hint` against backend available bytes and returns
+  `InsufficientCapacity` before allocating.
+
+REST:
+
+```text
+POST   /fsm/repos/:repo_id/detach
+DELETE /fsm/repos/:repo_id
 ```
 
 ## Restore Leases

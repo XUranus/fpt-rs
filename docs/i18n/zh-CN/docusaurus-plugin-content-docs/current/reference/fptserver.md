@@ -46,6 +46,7 @@ description: fptserver RPC 和 REST API 服务器的完整参考
 | `--fsm-smb-force-user <USER>` | — | Samba `force user` |
 | `--pm-db <PATH>` | 关闭 | 启用 ProtectManager SQLite 数据库 |
 | `--sla-tick-secs <N>` | `5` | SLA 调度器 tick 间隔 |
+| `--pm-token <TOKEN>` | 关闭 | `/pm` 接口 Bearer Token 认证 |
 
 ## REST API
 

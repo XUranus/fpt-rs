@@ -99,6 +99,7 @@ pub(crate) struct Cli {
 | `--fsm-smb-force-user <USER>` | —             | Samba `force user` for share writes |
 | `--pm-db <PATH>`           | disabled         | Enable ProtectManager SQLite database |
 | `--sla-tick-secs <N>`      | `5`              | SLA scheduler tick interval |
+| `--pm-token <TOKEN>`       | disabled         | Require Bearer token for all `/pm` endpoints |
 
 ## FSM Resource Orchestration
 
@@ -250,10 +251,20 @@ Enabled by `--pm-db`:
 |---|---|---|
 | `/pm/hosts` | GET / POST | List / register hosts |
 | `/pm/protections` | GET / POST | List / create protections |
+| `/pm/protections/:id` | PUT / DELETE | Update / delete a protection |
 | `/pm/protections/:id/backup` | POST | Trigger a backup now |
 | `/pm/slas` | GET / POST | List / create SLAs |
+| `/pm/slas/:id` | PUT / DELETE | Update / delete an SLA |
 | `/pm/jobs` | GET | List job records |
 | `/pm/jobs/:id` | GET | Get one job record |
+
+`--pm-token` enables Bearer-token authentication:
+
+```http
+Authorization: Bearer <token>
+```
+
+or `X-FPT-Token: <token>`. Unauthenticated `/pm` requests return `401`.
 
 See [ProtectManager](../concepts/protect-manager.md) for the data model and SLA
 flow.
@@ -268,6 +279,8 @@ flow.
 | `/fsm/leases/:lease_id` | DELETE | Destroy the copy (only released/failed/orphaned) |
 | `/fsm/leases/:lease_id/retention` | POST | Set retention deadline |
 | `/fsm/gc` | POST | Run an expiration scan now |
+| `/fsm/repos/:repo_id/detach` | POST | Detach repo runtime resources |
+| `/fsm/repos/:repo_id` | DELETE | Destroy repo and all copies |
 
 Set retention with either an absolute deadline or a duration:
 

@@ -4,6 +4,7 @@ mod model;
 mod store;
 
 pub use model::{
-    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla,
+    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateProtection,
+    UpdateSla,
 };
 pub use store::{PmError, PmStore};

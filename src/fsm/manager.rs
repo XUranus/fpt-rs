@@ -92,6 +92,15 @@ impl<B: StorageBackend> FsManager<B> {
     pub fn prepare(&self, request: PrepareRequest) -> Result<ResourceLease, FsmError> {
         validate_id("job_id", &request.job_id)?;
         validate_id("protection_id", &request.protection_id)?;
+        if let Some(requested) = request.capacity_hint {
+            let usage = self.backend.usage(None)?;
+            if requested > usage.available_bytes {
+                return Err(FsmError::InsufficientCapacity {
+                    requested,
+                    available: usage.available_bytes,
+                });
+            }
+        }
 
         let mut inner = self.lock();
         if let Some(lease_id) = inner.jobs.get(&request.job_id) {
@@ -488,6 +497,52 @@ impl<B: StorageBackend> FsManager<B> {
         leases
     }
 
+    /// Detach a repository's runtime resources without deleting data.
+    pub fn detach_repo(&self, repo_id: &str) -> Result<(), FsmError> {
+        let inner = self.lock();
+        if inner
+            .leases
+            .values()
+            .any(|record| record.lease.repo_id == repo_id && record.lease.state.is_active())
+        {
+            return Err(FsmError::InvalidArgument(format!(
+                "repository {repo_id} has active leases"
+            )));
+        }
+        drop(inner);
+        self.backend.detach_repo(repo_id)
+    }
+
+    /// Destroy a repository and all retained copies/leases.
+    pub fn destroy_repo(&self, repo_id: &str) -> Result<usize, FsmError> {
+        let mut inner = self.lock();
+        if inner
+            .leases
+            .values()
+            .any(|record| record.lease.repo_id == repo_id && record.lease.state.is_active())
+        {
+            return Err(FsmError::InvalidArgument(format!(
+                "repository {repo_id} has active leases"
+            )));
+        }
+        self.backend.destroy_repo(repo_id)?;
+        let lease_ids: Vec<String> = inner
+            .leases
+            .values()
+            .filter(|record| record.lease.repo_id == repo_id)
+            .map(|record| record.lease.lease_id.clone())
+            .collect();
+        for lease_id in &lease_ids {
+            if let Some(record) = inner.leases.remove(lease_id) {
+                inner.jobs.remove(&record.lease.job_id);
+            }
+            if let Err(err) = self.store.remove(lease_id) {
+                log::warn!("failed to remove lease {lease_id} from store: {err}");
+            }
+        }
+        Ok(lease_ids.len())
+    }
+
     /// Release process-wide backend resources (mounts, NBD connections) without
     /// deleting lease data. Call during graceful server shutdown.
     pub fn shutdown(&self) -> Result<(), FsmError> {
@@ -778,6 +833,47 @@ mod tests {
             .prepare_restore(RestoreReference::default(), restore_request)
             .unwrap_err();
         assert!(matches!(err, FsmError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn detach_and_destroy_repository() {
+        let (_tmp, fsm) = manager();
+        let first = fsm.prepare(request("job-1")).unwrap();
+        let second = fsm.prepare(request("job-2")).unwrap();
+        fsm.release(&first.lease_id).unwrap();
+        fsm.release(&second.lease_id).unwrap();
+        let repo_root = {
+            let inner = fsm.lock();
+            inner.leases[&first.lease_id]
+                .resource
+                .copy_root
+                .parent()
+                .unwrap()
+                .to_path_buf()
+        };
+        assert!(repo_root.exists());
+        fsm.detach_repo(&first.repo_id).unwrap();
+        assert!(repo_root.exists());
+        assert_eq!(fsm.destroy_repo(&first.repo_id).unwrap(), 2);
+        assert!(!repo_root.exists());
+        assert!(fsm.list().is_empty());
+    }
+
+    #[test]
+    fn active_repository_cannot_be_destroyed() {
+        let (_tmp, fsm) = manager();
+        let lease = fsm.prepare(request("job-1")).unwrap();
+        assert!(fsm.detach_repo(&lease.repo_id).is_err());
+        assert!(fsm.destroy_repo(&lease.repo_id).is_err());
+    }
+
+    #[test]
+    fn capacity_hint_is_checked() {
+        let (_tmp, fsm) = manager();
+        let mut req = request("job-1");
+        req.capacity_hint = Some(u64::MAX);
+        let err = fsm.prepare(req).unwrap_err();
+        assert!(matches!(err, FsmError::InsufficientCapacity { .. }));
     }
 
     #[test]

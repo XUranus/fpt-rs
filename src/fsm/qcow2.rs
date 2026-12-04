@@ -374,6 +374,67 @@ impl StorageBackend for Qcow2Backend {
         }
     }
 
+    fn detach_repo(&self, repo_id: &str) -> Result<(), FsmError> {
+        validate_component("repo_id", repo_id)?;
+        let volume = self
+            .volumes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(repo_id);
+        let runtime = self
+            .runtime_volumes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(repo_id);
+        if let Some(nfs) = &self.nfs {
+            nfs.remove(repo_id)?;
+        }
+        if let Some(smb) = &self.smb {
+            smb.remove(repo_id)?;
+        }
+        let (mount, device) = match volume {
+            Some(volume) => (Some(volume.mount), volume.device),
+            None => (
+                runtime.as_ref().map(|runtime| runtime.mount.clone()),
+                runtime.and_then(|runtime| runtime.device),
+            ),
+        };
+        if self.config.manage_volumes {
+            if let Some(mount) = mount {
+                self.runner
+                    .run("umount", &[mount.to_string_lossy().into_owned()])?;
+            }
+            if let Some(device) = device {
+                self.runner.run(
+                    "qemu-nbd",
+                    &[
+                        "--disconnect".to_string(),
+                        device.to_string_lossy().into_owned(),
+                    ],
+                )?;
+            }
+        }
+        let runtime = self
+            .runtime_volumes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        save_runtime_state(&self.runtime_state, &runtime)?;
+        Ok(())
+    }
+
+    fn destroy_repo(&self, repo_id: &str) -> Result<(), FsmError> {
+        validate_component("repo_id", repo_id)?;
+        let image = self
+            .root
+            .join("images")
+            .join(format!("{repo_id}.{}", self.config.image_format));
+        self.detach_repo(repo_id)?;
+        if image.exists() {
+            fs::remove_file(image)?;
+        }
+        Ok(())
+    }
+
     fn reconcile_runtime(
         &self,
         active_repos: &std::collections::HashSet<String>,

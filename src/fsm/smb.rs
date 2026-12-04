@@ -313,6 +313,14 @@ impl StorageBackend for SmbShareBackend {
         Ok(attached)
     }
 
+    fn detach_repo(&self, repo_id: &str) -> Result<(), FsmError> {
+        self.inner.detach_repo(repo_id)
+    }
+
+    fn destroy_repo(&self, repo_id: &str) -> Result<(), FsmError> {
+        self.inner.destroy_repo(repo_id)
+    }
+
     fn release(&self, resource: &PreparedResource) -> Result<(), FsmError> {
         self.inner.release(resource)
     }

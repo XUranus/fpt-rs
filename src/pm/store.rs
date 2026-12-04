@@ -9,7 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::pm::model::{
-    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla,
+    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateProtection,
+    UpdateSla,
 };
 
 #[derive(Debug)]
@@ -266,6 +267,62 @@ impl PmStore {
         .ok_or_else(|| PmError::NotFound(format!("protection {id}")))
     }
 
+    pub fn update_protection(
+        &self,
+        id: &str,
+        request: UpdateProtection,
+    ) -> Result<Protection, PmError> {
+        let mut protection = self.get_protection(id)?;
+        if let Some(name) = request.name {
+            if name.trim().is_empty() {
+                return Err(PmError::Invalid("protection name is required".into()));
+            }
+            protection.name = name;
+        }
+        if let Some(source) = request.source {
+            if source.trim().is_empty() {
+                return Err(PmError::Invalid("protection source is required".into()));
+            }
+            protection.source = source;
+        }
+        if let Some(target) = request.target {
+            protection.target = target;
+        }
+        if let Some(format) = request.format {
+            protection.format = format;
+        }
+        if let Some(retention) = request.retention_secs {
+            protection.retention_secs = retention;
+        }
+        if let Some(enabled) = request.enabled {
+            protection.enabled = enabled;
+        }
+        self.lock().execute(
+            "UPDATE protections SET name=?2, source=?3, target=?4, format=?5,
+             retention_secs=?6, enabled=?7 WHERE id=?1",
+            params![
+                id,
+                protection.name,
+                protection.source,
+                protection.target,
+                protection.format,
+                protection.retention_secs.map(|v| v as i64),
+                protection.enabled as i64,
+            ],
+        )?;
+        Ok(protection)
+    }
+
+    pub fn delete_protection(&self, id: &str) -> Result<(), PmError> {
+        let conn = self.lock();
+        let changed = conn.execute("DELETE FROM protections WHERE id=?1", params![id])?;
+        if changed == 0 {
+            return Err(PmError::NotFound(format!("protection {id}")));
+        }
+        conn.execute("DELETE FROM slas WHERE protection_id=?1", params![id])?;
+        Ok(())
+    }
+
     pub fn create_sla(&self, request: CreateSla) -> Result<Sla, PmError> {
         if request.interval_secs == 0 {
             return Err(PmError::Invalid("sla interval must be > 0".into()));
@@ -300,6 +357,50 @@ impl PmStore {
             ],
         )?;
         Ok(sla)
+    }
+
+    pub fn update_sla(&self, id: &str, request: UpdateSla) -> Result<Sla, PmError> {
+        let conn = self.lock();
+        let mut sla = conn
+            .query_row(
+                "SELECT id,protection_id,interval_secs,enabled,last_run_unix,next_run_unix,created_at_unix
+                 FROM slas WHERE id=?1",
+                params![id],
+                map_sla,
+            )
+            .optional()?
+            .ok_or_else(|| PmError::NotFound(format!("sla {id}")))?;
+        if let Some(interval) = request.interval_secs {
+            if interval == 0 {
+                return Err(PmError::Invalid("sla interval must be > 0".into()));
+            }
+            sla.interval_secs = interval;
+        }
+        if let Some(enabled) = request.enabled {
+            sla.enabled = enabled;
+        }
+        let now = now_unix();
+        sla.next_run_unix = now.saturating_add(sla.interval_secs);
+        conn.execute(
+            "UPDATE slas SET interval_secs=?2, enabled=?3, next_run_unix=?4 WHERE id=?1",
+            params![
+                id,
+                sla.interval_secs as i64,
+                sla.enabled as i64,
+                sla.next_run_unix as i64
+            ],
+        )?;
+        Ok(sla)
+    }
+
+    pub fn delete_sla(&self, id: &str) -> Result<(), PmError> {
+        let changed = self
+            .lock()
+            .execute("DELETE FROM slas WHERE id=?1", params![id])?;
+        if changed == 0 {
+            return Err(PmError::NotFound(format!("sla {id}")));
+        }
+        Ok(())
     }
 
     pub fn list_slas(&self) -> Result<Vec<Sla>, PmError> {
@@ -344,13 +445,19 @@ impl PmStore {
         Ok(())
     }
 
-    pub fn record_job(&self, id: &str, protection_id: &str, state: &str) -> Result<(), PmError> {
+    pub fn record_job(
+        &self,
+        id: &str,
+        protection_id: &str,
+        kind: &str,
+        state: &str,
+    ) -> Result<(), PmError> {
         let now = now_unix();
         self.lock().execute(
             "INSERT INTO jobs (id,protection_id,kind,state,message,created_at_unix,updated_at_unix)
-             VALUES (?1,?2,'backup',?3,'',?4,?4)
+             VALUES (?1,?2,?3,?4,'',?5,?5)
              ON CONFLICT(id) DO UPDATE SET state=excluded.state, updated_at_unix=excluded.updated_at_unix",
-            params![id, protection_id, state, now as i64],
+            params![id, protection_id, kind, state, now as i64],
         )?;
         Ok(())
     }
@@ -478,11 +585,79 @@ mod tests {
     #[test]
     fn job_state_updates() {
         let pm = store();
-        pm.record_job("job-1", "prot-1", "starting").unwrap();
+        pm.record_job("job-1", "prot-1", "backup", "starting").unwrap();
         pm.update_job("job-1", "completed", "done").unwrap();
         let job = pm.get_job("job-1").unwrap();
         assert_eq!(job.state, "completed");
         assert_eq!(job.message, "done");
+    }
+
+    #[test]
+    fn update_and_delete_protection_and_sla() {
+        let pm = store();
+        let host = pm
+            .create_host(CreateHost {
+                name: "agent-1".into(),
+                address: String::new(),
+                agent_url: String::new(),
+            })
+            .unwrap();
+        let protection = pm
+            .create_protection(CreateProtection {
+                host_id: host.id,
+                name: "data".into(),
+                source: "/data".into(),
+                target: "/backup".into(),
+                format: "common".into(),
+                retention_secs: Some(10),
+                enabled: true,
+            })
+            .unwrap();
+        let updated = pm
+            .update_protection(
+                &protection.id,
+                UpdateProtection {
+                    name: Some("data-2".into()),
+                    enabled: Some(false),
+                    retention_secs: Some(Some(20)),
+                    ..UpdateProtection {
+                        name: None,
+                        source: None,
+                        target: None,
+                        format: None,
+                        retention_secs: None,
+                        enabled: None,
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.name, "data-2");
+        assert!(!updated.enabled);
+        assert_eq!(updated.retention_secs, Some(20));
+
+        let sla = pm
+            .create_sla(CreateSla {
+                protection_id: protection.id.clone(),
+                interval_secs: 10,
+                enabled: true,
+                start_immediately: false,
+            })
+            .unwrap();
+        let sla = pm
+            .update_sla(
+                &sla.id,
+                UpdateSla {
+                    interval_secs: Some(20),
+                    enabled: Some(false),
+                },
+            )
+            .unwrap();
+        assert_eq!(sla.interval_secs, 20);
+        assert!(!sla.enabled);
+        pm.delete_sla(&sla.id).unwrap();
+        assert!(pm.list_slas().unwrap().is_empty());
+        pm.delete_protection(&protection.id).unwrap();
+        assert!(pm.list_protections().unwrap().is_empty());
     }
 
     #[test]

@@ -5,7 +5,10 @@ use axum::{
     Json,
 };
 use fpt::agent::{BackupFormatArg, BackupTaskSpec, TaskRequest};
-use fpt::pm::{CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla};
+use fpt::pm::{
+    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla,
+    UpdateProtection, UpdateSla,
+};
 
 use super::{spawn_task, ApiError, AppState, CreateTaskResponse};
 
@@ -67,6 +70,48 @@ pub(super) async fn list_protections(
         .list_protections()
         .map(Json)
         .map_err(ApiError::server)
+}
+
+pub(super) async fn update_protection(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<UpdateProtection>,
+) -> Result<Json<Protection>, ApiError> {
+    pm(&state)?
+        .update_protection(&id, request)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn delete_protection(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    pm(&state)?
+        .delete_protection(&id)
+        .map_err(ApiError::server)?;
+    Ok(Json(serde_json::json!({ "deleted": id })))
+}
+
+pub(super) async fn update_sla(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<UpdateSla>,
+) -> Result<Json<Sla>, ApiError> {
+    pm(&state)?
+        .update_sla(&id, request)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn delete_sla(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    pm(&state)?
+        .delete_sla(&id)
+        .map_err(ApiError::server)?;
+    Ok(Json(serde_json::json!({ "deleted": id })))
 }
 
 pub(super) async fn create_sla(

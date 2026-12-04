@@ -65,6 +65,18 @@ pub trait StorageBackend: Send + Sync {
     /// Report capacity for the backend or a specific copy.
     fn usage(&self, resource: Option<&PreparedResource>) -> Result<Usage, FsmError>;
 
+    /// Detach a repository's runtime resources (mount/export/share) without
+    /// deleting data. The caller must ensure no active leases use the repo.
+    fn detach_repo(&self, _repo_id: &str) -> Result<(), FsmError> {
+        Ok(())
+    }
+
+    /// Destroy a repository and all its copies. The caller must ensure no
+    /// active leases use the repo.
+    fn destroy_repo(&self, _repo_id: &str) -> Result<(), FsmError> {
+        Ok(())
+    }
+
     /// Reconcile process-wide runtime resources after a restart.
     ///
     /// `active_repos` contains repository IDs that still have live/orphaned

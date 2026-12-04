@@ -214,6 +214,7 @@ pub enum FsmError {
         operation: &'static str,
     },
     Backend(String),
+    InsufficientCapacity { requested: u64, available: u64 },
 }
 
 impl fmt::Display for FsmError {
@@ -228,6 +229,13 @@ impl fmt::Display for FsmError {
                 operation,
             } => write!(f, "cannot {operation} lease {lease_id} in state {state}"),
             FsmError::Backend(s) => write!(f, "storage backend error: {s}"),
+            FsmError::InsufficientCapacity {
+                requested,
+                available,
+            } => write!(
+                f,
+                "insufficient storage capacity: requested {requested} bytes, available {available}"
+            ),
         }
     }
 }

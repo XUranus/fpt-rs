@@ -1,6 +1,8 @@
 use axum::{
-    extract::{Path, State},
-    routing::{delete, get, post},
+    extract::{Path, Request, State},
+    middleware::{self, Next},
+    response::Response,
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use chrono::Utc;
@@ -55,6 +57,8 @@ struct ServerConfig {
     fsm: Option<FsManager<ManagedBackend>>,
     #[cfg(feature = "sqlite")]
     pm: Option<fpt::pm::PmStore>,
+    #[cfg(feature = "sqlite")]
+    pm_token: Option<String>,
     max_scanners_count: usize,
     max_subtasks_count: usize,
 }
@@ -246,6 +250,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             fsm,
             #[cfg(feature = "sqlite")]
             pm,
+            #[cfg(feature = "sqlite")]
+            pm_token: cli.pm_token.clone(),
             max_scanners_count: cli.max_scanners_count.max(1),
             max_subtasks_count: cli.max_subtasks_count.max(1),
         }),
@@ -264,11 +270,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/fsm/leases/:lease_id", delete(destroy_fsm_lease))
         .route("/fsm/leases/:lease_id/release", post(release_fsm_lease))
         .route("/fsm/leases/:lease_id/retention", post(set_fsm_retention))
-        .route("/fsm/gc", post(run_fsm_gc));
+        .route("/fsm/gc", post(run_fsm_gc))
+        .route("/fsm/repos/:repo_id/detach", post(detach_fsm_repo))
+        .route("/fsm/repos/:repo_id", delete(destroy_fsm_repo));
 
     #[cfg(feature = "sqlite")]
     if state.config.pm.is_some() {
-        app = app
+        let mut pm_routes = Router::new()
             .route(
                 "/pm/hosts",
                 get(pm_api::list_hosts).post(pm_api::create_host),
@@ -278,12 +286,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 get(pm_api::list_protections).post(pm_api::create_protection),
             )
             .route(
+                "/pm/protections/:id",
+                put(pm_api::update_protection).delete(pm_api::delete_protection),
+            )
+            .route(
                 "/pm/protections/:id/backup",
                 post(pm_api::trigger_protection),
             )
-            .route("/pm/slas", get(pm_api::list_slas).post(pm_api::create_sla))
+            .route(
+                "/pm/slas",
+                get(pm_api::list_slas).post(pm_api::create_sla),
+            )
+            .route(
+                "/pm/slas/:id",
+                put(pm_api::update_sla).delete(pm_api::delete_sla),
+            )
             .route("/pm/jobs", get(pm_api::list_jobs))
             .route("/pm/jobs/:id", get(pm_api::get_job));
+        if let Some(token) = state.config.pm_token.clone() {
+            pm_routes = pm_routes.layer(middleware::from_fn_with_state(
+                token,
+                require_pm_token,
+            ));
+        }
+        app = app.merge(pm_routes);
     }
 
     let app = app.with_state(state.clone());
@@ -333,13 +359,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(feature = "sqlite")]
 fn record_task_job(state: &AppState, snapshot: &TaskStatusSnapshot) {
-    let (Some(pm), TaskRequest::Backup(spec)) = (state.config.pm.as_ref(), &snapshot.request) else {
+    let Some(pm) = state.config.pm.as_ref() else {
         return;
     };
-    let protection_id = spec.protection_id.clone().unwrap_or_default();
+    let (kind, protection_id) = match &snapshot.request {
+        TaskRequest::Backup(spec) => ("backup", spec.protection_id.clone().unwrap_or_default()),
+        TaskRequest::Restore(spec) => ("restore", spec.protection_id.clone().unwrap_or_default()),
+        TaskRequest::Scan(_) => return,
+    };
     if let Err(err) = pm.record_job(
         &snapshot.uuid,
         &protection_id,
+        kind,
         task_state_name(snapshot.state),
     ) {
         log::warn!("failed to record PM job {}: {err}", snapshot.uuid);
@@ -419,6 +450,31 @@ fn start_sla_scheduler(state: AppState, tick_secs: u64) {
             }
         }
     });
+}
+
+#[cfg(feature = "sqlite")]
+async fn require_pm_token(
+    State(token): State<String>,
+    request: Request,
+    next: Next,
+) -> Result<Response, axum::http::StatusCode> {
+    let authorized = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value == format!("Bearer {token}"))
+        .unwrap_or(false)
+        || request
+            .headers()
+            .get("x-fpt-token")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value == token)
+            .unwrap_or(false);
+    if authorized {
+        Ok(next.run(request).await)
+    } else {
+        Err(axum::http::StatusCode::UNAUTHORIZED)
+    }
 }
 
 async fn shutdown_signal() {
@@ -590,6 +646,24 @@ async fn set_fsm_retention(
     fsm.set_retention(&lease_id, until)
         .map(Json)
         .map_err(ApiError::server)
+}
+
+async fn detach_fsm_repo(
+    State(state): State<AppState>,
+    Path(repo_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let fsm = require_fsm(&state)?;
+    fsm.detach_repo(&repo_id).map_err(ApiError::server)?;
+    Ok(Json(json!({ "detached": repo_id })))
+}
+
+async fn destroy_fsm_repo(
+    State(state): State<AppState>,
+    Path(repo_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let fsm = require_fsm(&state)?;
+    let removed = fsm.destroy_repo(&repo_id).map_err(ApiError::server)?;
+    Ok(Json(json!({ "destroyed": repo_id, "leases": removed })))
 }
 
 async fn run_fsm_gc(State(state): State<AppState>) -> Result<Json<GcReport>, ApiError> {

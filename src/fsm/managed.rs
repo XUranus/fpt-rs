@@ -75,6 +75,24 @@ impl StorageBackend for ManagedBackend {
         }
     }
 
+    fn detach_repo(&self, repo_id: &str) -> Result<(), FsmError> {
+        match self {
+            Self::Dir(backend) => backend.detach_repo(repo_id),
+            Self::Nfs(backend) => backend.detach_repo(repo_id),
+            Self::Smb(backend) => backend.detach_repo(repo_id),
+            Self::Qcow2(backend) => backend.detach_repo(repo_id),
+        }
+    }
+
+    fn destroy_repo(&self, repo_id: &str) -> Result<(), FsmError> {
+        match self {
+            Self::Dir(backend) => backend.destroy_repo(repo_id),
+            Self::Nfs(backend) => backend.destroy_repo(repo_id),
+            Self::Smb(backend) => backend.destroy_repo(repo_id),
+            Self::Qcow2(backend) => backend.destroy_repo(repo_id),
+        }
+    }
+
     fn reconcile_runtime(
         &self,
         active_repos: &std::collections::HashSet<String>,

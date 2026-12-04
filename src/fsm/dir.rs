@@ -110,6 +110,24 @@ impl StorageBackend for DirBackend {
         result
     }
 
+    fn detach_repo(&self, _repo_id: &str) -> Result<(), FsmError> {
+        Ok(())
+    }
+
+    fn destroy_repo(&self, repo_id: &str) -> Result<(), FsmError> {
+        let repo_root = self.repo_root(repo_id)?;
+        if !repo_root.starts_with(&self.root) {
+            return Err(FsmError::InvalidArgument(format!(
+                "repo path escapes backend root: {}",
+                repo_root.display()
+            )));
+        }
+        if repo_root.exists() {
+            fs::remove_dir_all(&repo_root)?;
+        }
+        Ok(())
+    }
+
     fn release(&self, _resource: &PreparedResource) -> Result<(), FsmError> {
         Ok(())
     }

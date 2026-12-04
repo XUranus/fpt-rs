@@ -132,6 +132,10 @@ pub(crate) struct Cli {
     /// SLA scheduler tick in seconds (default 5).
     #[arg(long, default_value_t = 5)]
     pub(crate) sla_tick_secs: u64,
+
+    /// Optional bearer token required for all /pm endpoints.
+    #[arg(long)]
+    pub(crate) pm_token: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
