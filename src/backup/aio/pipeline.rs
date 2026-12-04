@@ -46,11 +46,13 @@ pub async fn run_copy_pipeline<S, T>(
         return;
     }
 
+    let cancel = crate::cancel::global();
     let task_sem = Arc::new(Semaphore::new(max_concurrent_tasks.max(1)));
     let (entry_tx, mut entry_rx) = mpsc::channel::<CopyPlanEntry>(256);
 
     let producer_handle = {
         let entry_tx = entry_tx.clone();
+        let producer_cancel = cancel.clone();
         tokio::task::spawn_blocking(move || {
             produce_copy_plan(
                 control_file,
@@ -58,7 +60,10 @@ pub async fn run_copy_pipeline<S, T>(
                 mapping,
                 log_prefix,
                 |_| false,
-                |entry| entry_tx.blocking_send(entry).is_ok(),
+                |entry| {
+                    !producer_cancel.is_cancelled()
+                        && entry_tx.blocking_send(entry).is_ok()
+                },
             );
         })
     };
@@ -67,6 +72,9 @@ pub async fn run_copy_pipeline<S, T>(
     let mut task_handles = Vec::new();
 
     while let Some(item) = entry_rx.recv().await {
+        if cancel.is_cancelled() {
+            break;
+        }
         match item {
             CopyPlanEntry::Directory { dst_path, .. } => {
                 let target2 = target.clone();

@@ -93,6 +93,8 @@ pub struct BackupOption {
     /// (e.g. `COPY_COMMON_FULL_xxx/D_REPO`). Computed at the frame layer.
     target_prefix: Option<String>,
 
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
     /// Number of SMB client connections per SMB endpoint.
     #[cfg(feature = "smb")]
     pub smb_connection_count: usize,
@@ -174,6 +176,7 @@ impl BackupOption {
             phase_flags: PhaseFlags::default(),
             aggregate_config: AggregateConfig::default(),
             target_prefix: None,
+            cancel: crate::cancel::CancelToken::default(),
             #[cfg(feature = "smb")]
             smb_connection_count: crate::backup::aio::DEFAULT_SMB_POOL_SIZE,
             #[cfg(feature = "smb")]
@@ -250,6 +253,11 @@ impl BackupOption {
     /// Set the retry policy for I/O operations (copy, stat, mkdir).
     pub fn retry_policy(mut self, policy: RetryPolicy) -> Self {
         self.retry_policy = policy;
+        self
+    }
+
+    pub fn cancel(mut self, token: crate::cancel::CancelToken) -> Self {
+        self.cancel = token;
         self
     }
 
@@ -349,6 +357,7 @@ impl BackupTask {
                 failure_recorder: failure_recorder.clone(),
                 stats: Arc::clone(&stats),
                 phase_flags,
+                cancel: self.option.cancel.clone(),
                 #[cfg(feature = "smb")]
                 smb_connection_count,
                 #[cfg(feature = "smb")]
@@ -384,6 +393,7 @@ impl BackupTask {
             Arc::clone(&shared_state),
             Arc::clone(&stats),
             Arc::clone(&terminate_indicator),
+            self.option.cancel.clone(),
         );
 
         Ok(Self::running_backup(
@@ -557,6 +567,8 @@ pub struct RestoreOption {
     pub restore_hardlinks: bool,
     /// Whether to restore mtime attributes
     pub restore_mtime: bool,
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
 }
 
 impl RestoreOption {
@@ -584,6 +596,7 @@ impl RestoreOption {
             remote_copy_chain: Vec::new(),
             restore_hardlinks: false,
             restore_mtime: true,
+            cancel: crate::cancel::CancelToken::default(),
         }
     }
 
@@ -628,6 +641,11 @@ impl RestoreOption {
     /// Enables or disables mtime restoration.
     pub fn restore_mtime(mut self, enable: bool) -> Self {
         self.restore_mtime = enable;
+        self
+    }
+
+    pub fn cancel(mut self, token: crate::cancel::CancelToken) -> Self {
+        self.cancel = token;
         self
     }
 }
@@ -914,6 +932,7 @@ fn run_restore_copy_phase(
                     stats,
                     "restore-copy-nfs",
                     option.worker_count,
+                    option.cancel.clone(),
                 )
                 .await;
                 Ok::<(), RestoreError>(())
@@ -952,6 +971,7 @@ fn run_restore_copy_phase(
                     stats,
                     "restore-copy-smb",
                     option.worker_count,
+                    option.cancel.clone(),
                 )
                 .await;
                 Ok::<(), RestoreError>(())
@@ -977,6 +997,7 @@ fn run_restore_copy_phase(
             stats,
             "restore-copy-local",
             option.worker_count,
+            option.cancel.clone(),
         )
         .await;
     });

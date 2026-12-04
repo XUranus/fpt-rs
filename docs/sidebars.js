@@ -30,6 +30,8 @@ const sidebars = {
         'concepts/aggregation',
         'concepts/hardlinks',
         'concepts/control-files',
+        'concepts/fsm',
+        'concepts/protect-manager',
         'concepts/metadata-format',
         'concepts/format-versioning',
         'concepts/verification',
@@ -66,6 +68,7 @@ const sidebars = {
       items: [
         'reference/fptcli',
         'reference/fptserver',
+        'reference/fpt-agent',
         'reference/fsscan',
         'reference/fsdiff',
         'reference/metainspect',

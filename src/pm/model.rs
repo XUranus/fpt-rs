@@ -1,0 +1,91 @@
+//! ProtectManager domain types.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Host {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub agent_url: String,
+    pub status: String,
+    pub created_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateHost {
+    pub name: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub agent_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Protection {
+    pub id: String,
+    pub host_id: String,
+    pub name: String,
+    pub source: String,
+    pub target: String,
+    pub format: String,
+    pub retention_secs: Option<u64>,
+    pub enabled: bool,
+    pub created_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateProtection {
+    pub host_id: String,
+    pub name: String,
+    pub source: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default = "default_format")]
+    pub format: String,
+    #[serde(default)]
+    pub retention_secs: Option<u64>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sla {
+    pub id: String,
+    pub protection_id: String,
+    pub interval_secs: u64,
+    pub enabled: bool,
+    pub last_run_unix: Option<u64>,
+    pub next_run_unix: u64,
+    pub created_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateSla {
+    pub protection_id: String,
+    pub interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Start one interval from now (default) or make it immediately due.
+    #[serde(default)]
+    pub start_immediately: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRecord {
+    pub id: String,
+    pub protection_id: String,
+    pub kind: String,
+    pub state: String,
+    pub message: String,
+    pub created_at_unix: u64,
+    pub updated_at_unix: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_format() -> String {
+    "common".to_string()
+}

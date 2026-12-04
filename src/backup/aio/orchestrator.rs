@@ -36,6 +36,7 @@ pub struct BackupPipelineParams {
     pub failure_recorder: Option<FailureRecorder>,
     pub stats: Arc<BackupStats>,
     pub phase_flags: PhaseFlags,
+    pub cancel: crate::cancel::CancelToken,
     #[cfg(feature = "smb")]
     pub smb_connection_count: usize,
     #[cfg(feature = "smb")]
@@ -108,8 +109,16 @@ async fn run_backup(
         target_location.display_string()
     );
 
+    if params.cancel.is_cancelled() {
+        return Err("task cancelled".to_string());
+    }
+
     // 3. Run copy pipeline
     run_copy_for_source_target(&source, &target, &params).await;
+
+    if params.cancel.is_cancelled() {
+        return Err("task cancelled".to_string());
+    }
 
     // 4. Run post-copy phases
     target

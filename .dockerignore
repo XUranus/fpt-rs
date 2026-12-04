@@ -1,0 +1,6 @@
+.git
+target/debug
+docs/node_modules
+tests/__pycache__
+**/__pycache__
+**/*.pyc

@@ -51,6 +51,8 @@ pub struct RestoreConfig {
     pub remote_copy_chain: Vec<(crate::frame::location::DataLocation, PathBuf)>,
     /// Aggregation layout/settings from the backup manifest.
     pub aggregate_config: AggregateConfig,
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
 }
 
 impl RestoreConfig {
@@ -76,6 +78,7 @@ impl RestoreConfig {
             sync_writes: false,
             remote_copy_chain: Vec::new(),
             aggregate_config: AggregateConfig::default(),
+            cancel: crate::cancel::CancelToken::default(),
         }
     }
 
@@ -113,6 +116,11 @@ impl RestoreConfig {
 
     pub fn aggregate_config(mut self, cfg: AggregateConfig) -> Self {
         self.aggregate_config = cfg;
+        self
+    }
+
+    pub fn cancel(mut self, token: crate::cancel::CancelToken) -> Self {
+        self.cancel = token;
         self
     }
 }
@@ -174,7 +182,8 @@ impl FileRestore for LocalFileRestore {
         .worker_count(cfg.worker_count)
         .sync_writes(cfg.sync_writes)
         .remote_copy_chain(cfg.remote_copy_chain.clone())
-        .aggregate_config(cfg.aggregate_config);
+        .aggregate_config(cfg.aggregate_config)
+        .cancel(cfg.cancel.clone());
 
         run_restore_task(option)
     }
@@ -226,7 +235,8 @@ mod nfs_impl {
             .worker_count(cfg.worker_count)
             .sync_writes(cfg.sync_writes)
             .remote_copy_chain(cfg.remote_copy_chain.clone())
-            .aggregate_config(cfg.aggregate_config);
+            .aggregate_config(cfg.aggregate_config)
+            .cancel(cfg.cancel.clone());
 
             run_restore_task(option)
         }
@@ -271,7 +281,8 @@ mod smb_impl {
             .worker_count(cfg.worker_count)
             .sync_writes(cfg.sync_writes)
             .remote_copy_chain(cfg.remote_copy_chain.clone())
-            .aggregate_config(cfg.aggregate_config);
+            .aggregate_config(cfg.aggregate_config)
+            .cancel(cfg.cancel.clone());
 
             run_restore_task(option)
         }

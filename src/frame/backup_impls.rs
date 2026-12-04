@@ -64,6 +64,8 @@ pub struct BackupConfig {
     pub failure_log: Option<FailureLogConfig>,
     /// Retry policy for copy operations.
     pub retry_policy: RetryPolicy,
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
 }
 
 impl BackupConfig {
@@ -94,6 +96,7 @@ impl BackupConfig {
             enable_mtime: false,
             failure_log: None,
             retry_policy: RetryPolicy::default(),
+            cancel: crate::cancel::CancelToken::default(),
         }
     }
 
@@ -145,6 +148,11 @@ impl BackupConfig {
     }
     pub fn retry_policy(mut self, policy: RetryPolicy) -> Self {
         self.retry_policy = policy;
+        self
+    }
+
+    pub fn cancel(mut self, token: crate::cancel::CancelToken) -> Self {
+        self.cancel = token;
         self
     }
 }
@@ -208,7 +216,8 @@ impl FileBackup for LocalFileBackup {
         .copy_buffer_size(cfg.copy_buffer_size)
         .worker_count(cfg.worker_count)
         .failure_log(cfg.failure_log.clone())
-        .retry_policy(cfg.retry_policy);
+        .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone());
 
         run_backup_task(option)
     }
@@ -274,6 +283,7 @@ mod nfs_impl {
             .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone())
             .target_prefix(
                 cfg.remote_target_prefix
                     .clone()
@@ -319,7 +329,8 @@ mod nfs_impl {
             .worker_count(cfg.worker_count)
             .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
-            .retry_policy(cfg.retry_policy);
+            .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone());
 
             run_backup_task(option)
         }
@@ -367,6 +378,7 @@ mod nfs_impl {
             .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone())
             .target_prefix(
                 cfg.remote_target_prefix
                     .clone()
@@ -421,6 +433,7 @@ mod mixed_impl {
             .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone())
             .smb_connection_count(cfg.smb_connection_count)
             .smb_copy_task_count(cfg.smb_copy_task_count)
             .target_prefix(
@@ -470,6 +483,7 @@ mod mixed_impl {
             .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone())
             .smb_connection_count(cfg.smb_connection_count)
             .smb_copy_task_count(cfg.smb_copy_task_count)
             .target_prefix(
@@ -524,6 +538,7 @@ mod smb_impl {
             .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone())
             .smb_connection_count(cfg.smb_connection_count)
             .smb_copy_task_count(cfg.smb_copy_task_count)
             .target_prefix(
@@ -569,6 +584,7 @@ mod smb_impl {
             .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone())
             .smb_connection_count(cfg.smb_connection_count)
             .smb_copy_task_count(cfg.smb_copy_task_count);
 
@@ -614,6 +630,7 @@ mod smb_impl {
             .sync_writes(cfg.sync_writes)
             .failure_log(cfg.failure_log.clone())
             .retry_policy(cfg.retry_policy)
+            .cancel(cfg.cancel.clone())
             .smb_connection_count(cfg.smb_connection_count)
             .smb_copy_task_count(cfg.smb_copy_task_count)
             .target_prefix(

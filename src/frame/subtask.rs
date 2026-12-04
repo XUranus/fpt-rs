@@ -76,6 +76,8 @@ pub struct SubtaskConfig {
     pub failure_log: Option<FailureLogConfig>,
     /// Retry policy for copy operations in this subtask.
     pub retry_policy: RetryPolicy,
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
     /// Direction-specific configuration (backup or restore).
     pub direction: SubtaskDirection,
 }
@@ -157,7 +159,8 @@ pub fn run_backup_subtask(
     .worker_count(config.worker_count)
     .sync_writes(config.sync_writes)
     .failure_log(config.failure_log.clone())
-    .retry_policy(config.retry_policy);
+    .retry_policy(config.retry_policy)
+    .cancel(config.cancel.clone());
 
     match (source, target) {
         (DataLocation::Local(_), DataLocation::Local(_)) => LocalFileBackup::new(backup_cfg)
@@ -534,7 +537,8 @@ pub fn run_restore_subtask(
     .worker_count(config.worker_count)
     .sync_writes(config.sync_writes)
     .remote_copy_chain(remote_copy_chain.clone())
-    .aggregate_config(config.aggregate_config);
+    .aggregate_config(config.aggregate_config)
+    .cancel(config.cancel.clone());
 
     match restore_target {
         DataLocation::Local(_) => LocalFileRestore::new(restore_cfg)

@@ -65,6 +65,25 @@ impl RepoLayout {
         Self::from_root(copy_root, uuid)
     }
 
+    /// Open an FSM-allocated copy directory by name under `base_dir`.
+    ///
+    /// The name must be a single path component (typically
+    /// `COPY_{FORMAT}_{TYPE}_{uuid}`); separators and `..` are rejected so an
+    /// untrusted task cannot escape the target repository.
+    pub fn from_name(base_dir: &Path, copy_name: &str) -> io::Result<Self> {
+        let mut components = Path::new(copy_name).components();
+        let valid = matches!(components.next(), Some(std::path::Component::Normal(_)))
+            && components.next().is_none()
+            && !copy_name.contains(['/', '\\']);
+        if !valid || copy_name == "." || copy_name == ".." {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid copy name: {copy_name:?}"),
+            ));
+        }
+        Ok(Self::from_existing(base_dir.join(copy_name)))
+    }
+
     /// Open an existing copy directory.
     pub fn from_existing(copy_root: PathBuf) -> Self {
         // Extract UUID from the folder name (last component after last '_').
@@ -191,6 +210,25 @@ impl TempRepoConfig {
     pub fn new(temp_base: impl Into<PathBuf>) -> Self {
         Self {
             temp_base: temp_base.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_name_accepts_single_component() {
+        let layout = RepoLayout::from_name(Path::new("/repo"), "COPY_COMMON_FULL_abc").unwrap();
+        assert_eq!(layout.copy_root, PathBuf::from("/repo/COPY_COMMON_FULL_abc"));
+        assert_eq!(layout.copy_uuid, "abc");
+    }
+
+    #[test]
+    fn from_name_rejects_traversal() {
+        for name in ["../escape", "a/b", "..", "."] {
+            assert!(RepoLayout::from_name(Path::new("/repo"), name).is_err(), "{name}");
         }
     }
 }

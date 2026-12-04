@@ -42,6 +42,7 @@ pub(crate) fn spawn_local_backup_pipeline(
     _shared_state: Arc<SharedState>,
     stats: Arc<BackupStats>,
     terminate_indicator: Arc<AtomicBool>,
+    cancel: crate::cancel::CancelToken,
 ) -> thread::JoinHandle<()> {
     local_copy::spawn_local_common_copy_pipeline(
         control_file,
@@ -58,5 +59,6 @@ pub(crate) fn spawn_local_backup_pipeline(
         phase_flags,
         stats,
         terminate_indicator,
+        cancel,
     )
 }

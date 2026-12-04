@@ -127,6 +127,8 @@ pub struct ScanConfig {
     pub retry_policy: RetryPolicy,
     /// Optional include/exclude filters used by the scanner.
     pub path_filters: Option<ScanPathFilterSet>,
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
 }
 
 impl Default for ScanConfig {
@@ -148,6 +150,7 @@ impl Default for ScanConfig {
             failure_log: None,
             retry_policy: RetryPolicy::default(),
             path_filters: None,
+            cancel: crate::cancel::CancelToken::default(),
         }
     }
 }
@@ -192,6 +195,7 @@ impl<'a> ScanJob<'a> {
             .failure_log(self.config.failure_log.clone())
             .retry_policy(self.config.retry_policy)
             .path_filters(self.config.path_filters.clone())
+            .cancel(self.config.cancel.clone())
     }
 
     /// Run the scan via a [`LocalFileScanner`] (blocking).

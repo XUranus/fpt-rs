@@ -318,6 +318,9 @@ fn process_dir_entry(dir_entry: DirScanEntry, context: &ScanWorkerContext) {
     match retry_scan_io(context, || fs::read_dir(&dir_entry.path)) {
         Ok((entries, _)) => {
             for entry in entries {
+                if context.scan_option.cancel.is_cancelled() {
+                    break;
+                }
                 let entry = match entry {
                     Ok(e) => e,
                     Err(e) => {
@@ -474,6 +477,9 @@ pub fn start_workers(
             let dirent_queue = &context.dirent_queue;
 
             loop {
+                if context.scan_option.cancel.is_cancelled() {
+                    break;
+                }
                 match dirent_queue.pop() {
                     Ok(Some(dir_entry)) => {
                         debug!("Worker {} processing: {:?}", i, dir_entry.path);

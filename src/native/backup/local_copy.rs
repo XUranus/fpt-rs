@@ -31,6 +31,7 @@ pub(crate) fn spawn_local_common_copy_pipeline(
     phase_flags: PhaseFlags,
     stats: Arc<BackupStats>,
     terminate_indicator: Arc<AtomicBool>,
+    cancel: crate::cancel::CancelToken,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let aggregate_state = if aggregate_config.enabled {
@@ -59,9 +60,13 @@ pub(crate) fn spawn_local_common_copy_pipeline(
             let stats = Arc::clone(&stats);
             let aggregate_state = aggregate_state.clone();
             let worker_failure_recorder = failure_recorder.clone();
+            let worker_cancel = cancel.clone();
             workers.push(thread::spawn(move || {
                 let mut buffer = vec![0_u8; copy_buffer_size.clamp(256 * 1024, 4 * 1024 * 1024)];
                 loop {
+                    if worker_cancel.is_cancelled() {
+                        break;
+                    }
                     let recv_result = {
                         let rx = rx.lock().unwrap();
                         rx.recv()
@@ -96,8 +101,11 @@ pub(crate) fn spawn_local_common_copy_pipeline(
             retry_policy,
             failure_recorder.as_ref(),
             aggregate_state.as_ref(),
+            &cancel,
         ) {
-            error!("Local copy producer failed: {}", e);
+            if !cancel.is_cancelled() {
+                error!("Local copy producer failed: {}", e);
+            }
         }
         drop(job_tx);
 
@@ -105,6 +113,11 @@ pub(crate) fn spawn_local_common_copy_pipeline(
             if let Err(e) = handle.join() {
                 error!("Local copy worker join failed: {:?}", e);
             }
+        }
+
+        if cancel.is_cancelled() {
+            terminate_indicator.store(true, Ordering::Relaxed);
+            return;
         }
 
         if let Some(agg_state) = aggregate_state {
@@ -146,6 +159,7 @@ fn produce_local_copy_jobs(
     retry_policy: RetryPolicy,
     failure_recorder: Option<&FailureRecorder>,
     aggregate_state: Option<&Arc<LocalAggregateState>>,
+    cancel: &crate::cancel::CancelToken,
 ) -> io::Result<()> {
     let mut send_error = None;
 
@@ -162,12 +176,16 @@ fn produce_local_copy_jobs(
                 })
                 .unwrap_or(false)
         },
-        |entry| match execute_local_plan_entry(entry, stats, job_tx, retry_policy, failure_recorder)
-        {
-            Ok(keep_going) => keep_going,
-            Err(e) => {
-                send_error = Some(e);
-                false
+        |entry| {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            match execute_local_plan_entry(entry, stats, job_tx, retry_policy, failure_recorder) {
+                Ok(keep_going) => keep_going,
+                Err(e) => {
+                    send_error = Some(e);
+                    false
+                }
             }
         },
     );

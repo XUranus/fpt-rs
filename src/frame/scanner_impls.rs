@@ -62,6 +62,8 @@ pub struct ScannerConfig {
     pub retry_policy: RetryPolicy,
     /// Optional compiled path filters.
     pub path_filters: Option<ScanPathFilterSet>,
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
 }
 
 impl Default for ScannerConfig {
@@ -86,6 +88,7 @@ impl Default for ScannerConfig {
             failure_log: None,
             retry_policy: RetryPolicy::default(),
             path_filters: None,
+            cancel: crate::cancel::CancelToken::default(),
         }
     }
 }
@@ -167,6 +170,10 @@ impl ScannerConfig {
         self.path_filters = filters;
         self
     }
+    pub fn cancel(mut self, token: crate::cancel::CancelToken) -> Self {
+        self.cancel = token;
+        self
+    }
 
     /// Build a [`ScanOption`] from this config.
     pub(crate) fn to_scan_option(
@@ -192,7 +199,8 @@ impl ScannerConfig {
             .aggregate_file_threshold(self.aggregate_file_threshold)
             .failure_log(self.failure_log.clone())
             .retry_policy(self.retry_policy)
-            .path_filters(self.path_filters.clone());
+            .path_filters(self.path_filters.clone())
+            .cancel(self.cancel.clone());
         if let Some(ref prev) = self.prev_meta_dir {
             opt = opt.prev_meta_dir(Some(prev.clone()));
         }

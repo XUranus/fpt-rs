@@ -166,7 +166,7 @@ impl Scanner {
                 }
             }
 
-            if !scan_option.stats_only {
+            if !scan_option.stats_only && !scan_option.cancel.is_cancelled() {
                 if let Err(e) = engine::generate_control_files(&scan_option) {
                     error!("Failed to generate control files: {}", e);
                 }

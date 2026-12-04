@@ -510,6 +510,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
     stats: Arc<Mutex<RestoreStats>>,
     log_prefix: &'static str,
     max_concurrent_tasks: usize,
+    cancel: crate::cancel::CancelToken,
 ) where
     T: TargetWriter,
     R: RestoreOps + Clone + Send + Sync + 'static,
@@ -536,6 +537,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
         let entry_tx = entry_tx.clone();
         let _ = original_source_base;
         let mapping = EntryMapping::remote_to_local();
+        let producer_cancel = cancel.clone();
         tokio::task::spawn_blocking(move || {
             produce_copy_plan(
                 control_file,
@@ -543,7 +545,10 @@ pub async fn run_restore_copy_pipeline<T, R>(
                 mapping,
                 log_prefix,
                 |_| false,
-                |entry| entry_tx.blocking_send(entry).is_ok(),
+                |entry| {
+                    !producer_cancel.is_cancelled()
+                        && entry_tx.blocking_send(entry).is_ok()
+                },
             );
         })
     };
@@ -552,6 +557,9 @@ pub async fn run_restore_copy_pipeline<T, R>(
     let mut task_handles = Vec::new();
 
     while let Some(item) = entry_rx.recv().await {
+        if cancel.is_cancelled() {
+            break;
+        }
         match item {
             CopyPlanEntry::Directory { dst_path, .. } => {
                 let target2 = target.clone();
@@ -642,6 +650,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
                 let task_sem2 = Arc::clone(&task_sem);
                 let local_target_base2 = target_local_base.clone();
                 let restore_ops2 = restore_ops.clone();
+                let cancel2 = cancel.clone();
 
                 let permit = task_sem2.acquire_owned().await.unwrap();
                 let h = tokio::spawn(async move {
@@ -673,6 +682,9 @@ pub async fn run_restore_copy_pipeline<T, R>(
                         is_last: file_size == 0,
                     };
                     loop {
+                        if cancel2.is_cancelled() {
+                            return;
+                        }
                         block = match source2.read_block(block).await {
                             Ok(block) => block,
                             Err((failed_block, msg)) => {

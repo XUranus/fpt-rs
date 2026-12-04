@@ -57,6 +57,8 @@ pub struct RestoreJobConfig {
     pub max_concurrent_subtasks: usize,
     /// Optional fine-grained restore request paths.
     pub fine_grain_paths: Vec<String>,
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
 }
 
 impl Default for RestoreJobConfig {
@@ -73,6 +75,7 @@ impl Default for RestoreJobConfig {
             temp_config: TempRepoConfig::default(),
             max_concurrent_subtasks: 4,
             fine_grain_paths: Vec::new(),
+            cancel: crate::cancel::CancelToken::default(),
         }
     }
 }
@@ -324,6 +327,10 @@ impl BackupRestoreJob for FileRestoreJob {
         let phase_order = ["copy", "delete", "hardlink", "mtime"];
 
         for phase in phase_order {
+            if cfg.cancel.is_cancelled() {
+                log::warn!("restore cancelled before phase={phase}");
+                break;
+            }
             let phase_ctrls: Vec<PathBuf> = ctrl_files
                 .iter()
                 .filter(|(_, tag)| *tag == phase)
@@ -352,6 +359,7 @@ impl BackupRestoreJob for FileRestoreJob {
                     target_prefix: String::new(),
                     failure_log: None,
                     retry_policy: RetryPolicy::default(),
+                    cancel: cfg.cancel.clone(),
                     direction: crate::frame::subtask::SubtaskDirection::Restore {
                         restore_target: restore_target_for_subtasks.clone(),
                         source_base: restore_source_base.clone(),
@@ -392,6 +400,10 @@ impl BackupRestoreJob for FileRestoreJob {
                     }
                 }
             }
+        }
+
+        if cfg.cancel.is_cancelled() {
+            return Err(RestoreJobError::Io(std::io::Error::other("task cancelled")));
         }
 
         if cfg.verify {
@@ -665,6 +677,7 @@ fn run_restore_control_phase(
                 target_prefix: String::new(),
                 failure_log: None,
                 retry_policy: RetryPolicy::default(),
+                cancel: cfg.cancel.clone(),
                 direction: crate::frame::subtask::SubtaskDirection::Restore {
                     restore_target: restore_target.clone(),
                     source_base: source_base.clone(),

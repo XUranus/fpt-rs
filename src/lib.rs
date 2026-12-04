@@ -1,8 +1,13 @@
+pub mod agent;
 pub mod backup;
+pub mod cancel;
 pub mod failure;
 pub mod frame;
+pub mod fsm;
 pub mod logging;
 pub mod native;
+#[cfg(feature = "sqlite")]
+pub mod pm;
 pub use utility::path_util;
 pub mod scanner;
 pub mod utility;

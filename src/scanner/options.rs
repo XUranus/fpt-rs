@@ -89,6 +89,9 @@ pub struct ScanOption {
 
     /// Retry policy for scan operations.
     pub retry_policy: RetryPolicy,
+
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
 }
 
 /// Output directory configuration.
@@ -262,6 +265,7 @@ impl Default for ScanOption {
             stats_only: false,
             failure_log: None,
             retry_policy: RetryPolicy::default(),
+            cancel: crate::cancel::CancelToken::default(),
         }
     }
 }
@@ -273,6 +277,12 @@ impl ScanOption {
         opts.target_dir.ctrl_dir = ctrl_dir;
         opts.target_dir.meta_dir = meta_dir;
         opts
+    }
+
+    /// Sets the cancellation token.
+    pub fn cancel(mut self, token: crate::cancel::CancelToken) -> Self {
+        self.cancel = token;
+        self
     }
 
     /// Sets the control file output directory.

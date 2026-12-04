@@ -80,7 +80,11 @@ pub(crate) async fn execute_async_file_plan<S, T>(
         is_last: false,
     };
 
+    let cancel = crate::cancel::global();
     loop {
+        if cancel.is_cancelled() {
+            return;
+        }
         block = match retry_read_block(&source, block, retry_policy).await {
             Ok(block) => block,
             Err((block, msg, attempts)) => {

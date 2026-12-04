@@ -167,6 +167,7 @@ pub fn start_meta_writers(
         let dcache_dir = target_dir.meta_dir.clone();
         let fcache_dir = target_dir.meta_dir.clone();
         let hardlink_index = hardlink_index.clone();
+        let cancel = context.scan_option.cancel.clone();
 
         let handle = std::thread::spawn(move || {
             // writer thread logic here
@@ -179,6 +180,9 @@ pub fn start_meta_writers(
                 .expect("failed to create file cache writer");
             info!("Writer thread {} started", i);
             loop {
+                if cancel.is_cancelled() {
+                    break;
+                }
                 // pop path from output meta queue and process
                 if let Some(dir_scan_result) = output_queue.pop() {
                     // process the path, open the directory, read entries, etc.

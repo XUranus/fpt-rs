@@ -568,6 +568,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         failure_log: None,
         retry_policy,
         path_filters: scan_filters.compile()?,
+        cancel: Default::default(),
     };
 
     let config = BackupJobConfig {
@@ -592,6 +593,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         sync_writes: sync,
         verify,
         resume_copy: resume,
+        copy_name: None,
         #[cfg(feature = "smb")]
         smb_connection_count: smb_connections.max(1),
         #[cfg(feature = "smb")]
@@ -601,6 +603,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         retry_policy,
         incremental_base,
         verbose,
+        cancel: Default::default(),
     };
 
     println!(
@@ -722,6 +725,7 @@ fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         },
         max_concurrent_subtasks: jobs,
         fine_grain_paths: paths,
+        cancel: Default::default(),
     };
 
     let job = RestoreJob::new(config);

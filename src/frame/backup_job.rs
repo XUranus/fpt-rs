@@ -65,6 +65,8 @@ pub struct BackupJobConfig {
     pub verify: bool,
     /// Resume an existing copy directory instead of creating a new one.
     pub resume_copy: Option<PathBuf>,
+    /// FSM-allocated copy folder name under the target (without the base path).
+    pub copy_name: Option<String>,
     #[cfg(feature = "smb")]
     pub smb_connection_count: usize,
     #[cfg(feature = "smb")]
@@ -79,6 +81,9 @@ pub struct BackupJobConfig {
     // ── Logging ──────────────────────────────────────────────────────────────
     /// Verbosity level (0=INFO, 1=DEBUG, >=2=TRACE).
     pub verbose: u8,
+
+    /// Cooperative cancellation token.
+    pub cancel: crate::cancel::CancelToken,
 }
 
 impl Default for BackupJobConfig {
@@ -99,6 +104,7 @@ impl Default for BackupJobConfig {
             sync_writes: false,
             verify: false,
             resume_copy: None,
+            copy_name: None,
             #[cfg(feature = "smb")]
             smb_connection_count: 4,
             #[cfg(feature = "smb")]
@@ -108,6 +114,7 @@ impl Default for BackupJobConfig {
             retry_policy: RetryPolicy::default(),
             incremental_base: None,
             verbose: 0,
+            cancel: crate::cancel::CancelToken::default(),
         }
     }
 }
@@ -187,6 +194,8 @@ impl BackupRestoreJob for FileBackupJob {
 
         let repo = if let Some(existing) = &cfg.resume_copy {
             RepoLayout::from_existing(existing.clone())
+        } else if let Some(copy_name) = &cfg.copy_name {
+            RepoLayout::from_name(&repo_base, copy_name).map_err(BackupJobError::Io)?
         } else {
             RepoLayout::new(&repo_base, &cfg.format_tag, &cfg.type_tag)
         };
@@ -623,6 +632,10 @@ fn run_backup_phases(
     let concurrency = cfg.max_concurrent_subtasks.max(1);
 
     for phase in &phases {
+        if cfg.cancel.is_cancelled() {
+            log::warn!("backup cancelled before phase={}", phase.tag());
+            break;
+        }
         let phase_controls: Vec<&std::path::PathBuf> = controls
             .iter()
             .filter(|(_, tag)| *tag == phase.tag())
@@ -702,6 +715,7 @@ fn run_backup_phases(
                         )
                     }),
                     retry_policy: cfg.retry_policy,
+                    cancel: cfg.cancel.clone(),
                     direction: crate::frame::subtask::SubtaskDirection::Backup {
                         source: cfg.source.clone(),
                         target: cfg.target.clone(),

@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, ValueEnum};
 
 #[derive(Parser, Debug)]
-#[command(author, version, about = "Fpt task RPC server", long_about = None)]
+#[command(author, version, about = "Fpt ProtectServer", long_about = None)]
 pub(crate) struct Cli {
     #[arg(long, default_value = "127.0.0.1")]
     pub(crate) host: String,
@@ -20,21 +20,131 @@ pub(crate) struct Cli {
     #[arg(long, default_value_t = 4)]
     pub(crate) max_subtasks_count: usize,
 
-    #[command(subcommand)]
-    pub(crate) command: Option<CommandMode>,
+    /// Long-lived ProtectAgent JSON-RPC URL. When set, tasks are submitted to
+    /// the agent daemon instead of spawning a worker process per task.
+    #[arg(long)]
+    pub(crate) agent_url: Option<String>,
+
+    /// CA used to verify the agent's TLS certificate.
+    #[arg(long)]
+    pub(crate) agent_ca: Option<PathBuf>,
+
+    /// Client certificate presented to the agent (mTLS).
+    #[arg(long)]
+    pub(crate) agent_cert: Option<PathBuf>,
+
+    /// Client private key presented to the agent (mTLS).
+    #[arg(long)]
+    pub(crate) agent_key: Option<PathBuf>,
+
+    /// Path to the ProtectAgent executable (local spawn fallback).
+    #[arg(long)]
+    pub(crate) agent_bin: Option<PathBuf>,
+
+    /// Enable FSM-managed local repositories rooted at this directory.
+    #[arg(long)]
+    pub(crate) fsm_root: Option<PathBuf>,
+
+    /// Directory for durable FSM lease state (default: `<fsm-root>/.fsm`).
+    #[arg(long)]
+    pub(crate) fsm_state_dir: Option<PathBuf>,
+
+    /// Periodic FSM GC interval in seconds (0 disables; default 3600).
+    #[arg(long, default_value_t = 3600)]
+    pub(crate) gc_interval_secs: u64,
+
+    /// FSM storage backend.
+    #[arg(long, value_enum, default_value_t = FsmBackendArg::Dir)]
+    pub(crate) fsm_backend: FsmBackendArg,
+
+    /// Advertised NFS server host for the NFS backend.
+    #[arg(long)]
+    pub(crate) fsm_nfs_host: Option<String>,
+
+    /// NFS client restriction, e.g. `10.0.0.0/24` or `*`.
+    #[arg(long, default_value = "*")]
+    pub(crate) fsm_nfs_clients: String,
+
+    /// NFS export options.
+    #[arg(long, default_value = "rw,sync,no_subtree_check,insecure,root_squash")]
+    pub(crate) fsm_nfs_options: String,
+
+    /// Managed NFS exports file.
+    #[arg(long, default_value = "/etc/exports.d/fpt-managed.exports")]
+    pub(crate) fsm_exports_file: PathBuf,
+
+    /// Skip writing /etc/exports.d and running exportfs.
+    #[arg(long)]
+    pub(crate) fsm_nfs_no_manage_exports: bool,
+
+    /// Advertised SMB server host for the SMB backend.
+    #[arg(long)]
+    pub(crate) fsm_smb_host: Option<String>,
+
+    /// SMB share name managed by the SMB backend.
+    #[arg(long, default_value = "fpt")]
+    pub(crate) fsm_smb_share: String,
+
+    /// SMB username used by agents.
+    #[arg(long)]
+    pub(crate) fsm_smb_user: Option<String>,
+
+    /// Optional Samba `force user` for share writes.
+    #[arg(long)]
+    pub(crate) fsm_smb_force_user: Option<String>,
+
+    /// Secret reference for the SMB password: `env:NAME`, `file:PATH`, or literal.
+    #[arg(long, default_value = "env:FPT_SMB_PASSWORD")]
+    pub(crate) fsm_smb_password_ref: String,
+
+    /// Skip `net conf`/`smbcontrol` share management.
+    #[arg(long)]
+    pub(crate) fsm_smb_no_manage_share: bool,
+
+    /// Virtual size for new qcow2 volumes, in GiB.
+    #[arg(long, default_value_t = 10)]
+    pub(crate) fsm_image_size_gb: u64,
+
+    /// Filesystem used for qcow2 volumes (xfs or ext4).
+    #[arg(long, default_value = "xfs")]
+    pub(crate) fsm_image_fs: String,
+
+    /// Image container format passed to qemu-img/qemu-nbd.
+    #[arg(long, default_value = "qcow2")]
+    pub(crate) fsm_image_format: String,
+
+    /// Mount options for qcow2 volumes (empty disables -o).
+    #[arg(long, default_value = "noatime")]
+    pub(crate) fsm_image_mount_options: String,
+
+    /// Treat image mount directories as pre-provisioned (skip qemu-nbd/mount).
+    #[arg(long)]
+    pub(crate) fsm_image_no_manage: bool,
+
+    /// Access method for qcow2 volumes: local, nfs, or smb.
+    #[arg(long, value_enum, default_value_t = ImageAccessArg::Local)]
+    pub(crate) fsm_image_access: ImageAccessArg,
+
+    /// Enable ProtectManager with a SQLite database at this path.
+    #[arg(long)]
+    pub(crate) pm_db: Option<PathBuf>,
+
+    /// SLA scheduler tick in seconds (default 5).
+    #[arg(long, default_value_t = 5)]
+    pub(crate) sla_tick_secs: u64,
 }
 
-#[derive(Subcommand, Debug)]
-pub(crate) enum CommandMode {
-    #[command(hide = true)]
-    Worker(WorkerArgs),
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum FsmBackendArg {
+    Dir,
+    Nfs,
+    Smb,
+    Qcow2,
 }
 
-#[derive(Parser, Debug)]
-pub(crate) struct WorkerArgs {
-    #[arg(long)]
-    pub(crate) task_file: PathBuf,
-
-    #[arg(long)]
-    pub(crate) status_file: PathBuf,
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum ImageAccessArg {
+    Local,
+    Nfs,
+    Smb,
 }

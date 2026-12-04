@@ -1,30 +1,29 @@
 use axum::{
     extract::{Path, State},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use chrono::Utc;
-use clap::{Parser, ValueEnum};
-use fpt::backup::{
-    aggregate::{AggregateConfig, AggregateLayout},
-    RestorePolicy,
+use clap::Parser;
+use fpt::agent::io::{open_log_file, read_json_file, write_json_file, write_status_file};
+use fpt::agent::AgentClient;
+use fpt::agent::{
+    BackupTaskSpec, RestoreTaskSpec, ScanTaskSpec, TaskEnvelope, TaskKind, TaskRequest, TaskState,
+    TaskStats, TaskStatusSnapshot,
 };
-use fpt::failure::{failure_file_path, FailureLogConfig, FailureLogFormat, RetryPolicy};
-use fpt::frame::{
-    BackupJobConfig, BackupRestoreJob, DataLocation, FileBackupJob, FileRestoreJob,
-    RestoreJobConfig, ScanConfig, TempRepoConfig,
+use fpt::fsm::{
+    AccessMode, DataAccess, FsManager, GcReport, ManagedBackend, NfsExportBackend,
+    NfsExportConfig, Operation, PrepareRequest, Qcow2Access, Qcow2Backend, Qcow2Config,
+    ResourceLease, RestoreReference, SmbShareBackend, SmbShareConfig,
 };
-use fpt::native::Scanner;
-use fpt::scanner::{ScanOption, ScanPathFilterSet};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Path as FsPath, PathBuf};
+use std::fs;
+use std::io;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -33,402 +32,29 @@ use uuid::Uuid;
 mod fptserver_api;
 #[path = "fptserver/cli.rs"]
 mod fptserver_cli;
+#[cfg(feature = "sqlite")]
+#[path = "fptserver/pm.rs"]
+mod pm_api;
 
 use fptserver_api::ApiError;
-use fptserver_cli::{Cli, CommandMode, WorkerArgs};
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum TaskKind {
-    Scan,
-    Backup,
-    Restore,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum TaskState {
-    Created,
-    Starting,
-    Running,
-    Stopping,
-    Stopped,
-    Completed,
-    Failed,
-    Killed,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
-enum FailureLogFormatArg {
-    Csv,
-    Json,
-    Xml,
-}
-
-impl From<FailureLogFormatArg> for FailureLogFormat {
-    fn from(value: FailureLogFormatArg) -> Self {
-        match value {
-            FailureLogFormatArg::Csv => FailureLogFormat::Csv,
-            FailureLogFormatArg::Json => FailureLogFormat::Json,
-            FailureLogFormatArg::Xml => FailureLogFormat::Xml,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
-enum AggregateLayoutArg {
-    DirLevel,
-    Shard,
-}
-
-impl From<AggregateLayoutArg> for AggregateLayout {
-    fn from(value: AggregateLayoutArg) -> Self {
-        match value {
-            AggregateLayoutArg::DirLevel => AggregateLayout::DirLevel,
-            AggregateLayoutArg::Shard => AggregateLayout::Shard,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
-enum BackupFormatArg {
-    Common,
-    Aggregated,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
-enum RestorePolicyArg {
-    Skip,
-    Replace,
-}
-
-impl From<RestorePolicyArg> for RestorePolicy {
-    fn from(value: RestorePolicyArg) -> Self {
-        match value {
-            RestorePolicyArg::Skip => RestorePolicy::Skip,
-            RestorePolicyArg::Replace => RestorePolicy::Replace,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RetryPolicySpec {
-    #[serde(default = "default_operation_retries")]
-    operation_retries: u32,
-    #[serde(default = "default_retry_delay_ms")]
-    retry_delay_ms: u64,
-    #[serde(default = "default_retry_backoff")]
-    retry_backoff: f64,
-    #[serde(default = "default_retry_max_delay_ms")]
-    retry_max_delay_ms: u64,
-    #[serde(default)]
-    retry_jitter: f64,
-}
-
-impl Default for RetryPolicySpec {
-    fn default() -> Self {
-        Self {
-            operation_retries: default_operation_retries(),
-            retry_delay_ms: default_retry_delay_ms(),
-            retry_backoff: default_retry_backoff(),
-            retry_max_delay_ms: default_retry_max_delay_ms(),
-            retry_jitter: 0.0,
-        }
-    }
-}
-
-impl RetryPolicySpec {
-    fn build(&self) -> RetryPolicy {
-        RetryPolicy::new(
-            self.operation_retries,
-            Duration::from_millis(self.retry_delay_ms),
-        )
-        .with_backoff(
-            self.retry_backoff,
-            Duration::from_millis(self.retry_max_delay_ms),
-        )
-        .with_jitter(self.retry_jitter)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ScanTaskSpec {
-    source: String,
-    ctrl_dir: PathBuf,
-    meta_dir: PathBuf,
-    #[serde(default = "default_scan_temp_dir")]
-    temp_dir: PathBuf,
-    #[serde(default = "default_scan_workers")]
-    workers: usize,
-    #[serde(default = "default_scan_writers")]
-    writers: usize,
-    #[serde(default)]
-    follow_symlinks: bool,
-    #[serde(default)]
-    scan_hidden: bool,
-    #[serde(default)]
-    max_depth: Option<usize>,
-    #[serde(default)]
-    scan_acl: bool,
-    #[serde(default)]
-    scan_xattrs: bool,
-    #[serde(default)]
-    scan_hardlinks: bool,
-    #[serde(default = "default_skip_block_devices")]
-    skip_block_devices: bool,
-    #[serde(default)]
-    skip: Vec<String>,
-    #[serde(default)]
-    filters: ScanPathFilterSpec,
-    #[serde(default)]
-    prev_meta_dir: Option<PathBuf>,
-    #[serde(default)]
-    shard: bool,
-    #[serde(default = "default_shard_num")]
-    shard_num: usize,
-    #[serde(default)]
-    shard_max_entries_copy: Option<usize>,
-    #[serde(default)]
-    shard_max_entries_other: Option<usize>,
-    #[serde(default)]
-    shard_max_size: Option<u64>,
-    #[serde(default = "default_smb_query_buffer_mb")]
-    smb_query_buffer_mb: u32,
-    #[serde(default = "default_nfs_connections")]
-    nfs_connections: usize,
-    #[serde(default)]
-    nfs_uid: Option<u32>,
-    #[serde(default)]
-    nfs_gid: Option<u32>,
-    #[serde(default)]
-    stats_only: bool,
-    #[serde(default)]
-    failure_log_format: Option<FailureLogFormatArg>,
-    #[serde(default)]
-    retry: RetryPolicySpec,
-    #[serde(default)]
-    verbose: u8,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AggregateOptionsSpec {
-    #[serde(default)]
-    enabled: bool,
-    #[serde(default = "default_aggregate_layout")]
-    layout: AggregateLayoutArg,
-    #[serde(default = "default_blob_size_mb")]
-    blob_size_mb: u64,
-    #[serde(default = "default_threshold_kb")]
-    threshold_kb: u64,
-    #[serde(default = "default_aggregate_shards")]
-    shard_count: u16,
-}
-
-impl Default for AggregateOptionsSpec {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            layout: default_aggregate_layout(),
-            blob_size_mb: default_blob_size_mb(),
-            threshold_kb: default_threshold_kb(),
-            shard_count: default_aggregate_shards(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct BackupTaskSpec {
-    source: String,
-    target: String,
-    #[serde(default = "default_backup_format")]
-    format: BackupFormatArg,
-    #[serde(default)]
-    incremental_base: Option<PathBuf>,
-    #[serde(default = "default_backup_temp_dir")]
-    temp_dir: PathBuf,
-    #[serde(default = "default_scan_workers")]
-    scan_workers: usize,
-    #[serde(default = "default_scan_writers")]
-    scan_writers: usize,
-    #[serde(default = "default_job_count")]
-    jobs: usize,
-    #[serde(default = "default_worker_count")]
-    workers: usize,
-    #[serde(default)]
-    aggregate: AggregateOptionsSpec,
-    #[serde(default)]
-    hardlink: bool,
-    #[serde(default)]
-    delete: bool,
-    #[serde(default)]
-    mtime: bool,
-    #[serde(default)]
-    sync: bool,
-    #[serde(default)]
-    verify: bool,
-    #[serde(default)]
-    resume: Option<PathBuf>,
-    #[serde(default)]
-    scan_filters: ScanPathFilterSpec,
-    #[serde(default = "default_nfs_connections")]
-    nfs_connections: usize,
-    #[serde(default)]
-    nfs_uid: Option<u32>,
-    #[serde(default)]
-    nfs_gid: Option<u32>,
-    #[serde(default = "default_smb_connections")]
-    smb_connections: usize,
-    #[serde(default)]
-    smb_copy_tasks: usize,
-    #[serde(default = "default_buffer_size_kb")]
-    buffer_size_kb: usize,
-    #[serde(default)]
-    failure_log_format: Option<FailureLogFormatArg>,
-    #[serde(default)]
-    retry: RetryPolicySpec,
-    #[serde(default)]
-    verbose: u8,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ScanPathFilterSpec {
-    #[serde(default)]
-    include_dir_patterns: Vec<String>,
-    #[serde(default)]
-    include_file_patterns: Vec<String>,
-    #[serde(default)]
-    exclude_dir_patterns: Vec<String>,
-    #[serde(default)]
-    exclude_file_patterns: Vec<String>,
-}
-
-impl ScanPathFilterSpec {
-    fn compile(&self) -> Result<Option<ScanPathFilterSet>, io::Error> {
-        ScanPathFilterSet::compile(
-            self.include_dir_patterns.clone(),
-            self.include_file_patterns.clone(),
-            self.exclude_dir_patterns.clone(),
-            self.exclude_file_patterns.clone(),
-        )
-        .map_err(io::Error::other)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RestoreTaskSpec {
-    copy_source: String,
-    target: String,
-    #[serde(default = "default_restore_policy")]
-    policy: RestorePolicyArg,
-    #[serde(default = "default_backup_temp_dir")]
-    temp_dir: PathBuf,
-    #[serde(default = "default_job_count")]
-    jobs: usize,
-    #[serde(default = "default_worker_count")]
-    workers: usize,
-    #[serde(default)]
-    hardlinks: bool,
-    #[serde(default = "default_true")]
-    mtime: bool,
-    #[serde(default)]
-    sync: bool,
-    #[serde(default)]
-    verify: bool,
-    #[serde(default)]
-    paths: Vec<String>,
-    #[serde(default = "default_nfs_connections")]
-    nfs_connections: usize,
-    #[serde(default)]
-    nfs_uid: Option<u32>,
-    #[serde(default)]
-    nfs_gid: Option<u32>,
-    #[serde(default)]
-    verbose: u8,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum TaskRequest {
-    Scan(ScanTaskSpec),
-    Backup(BackupTaskSpec),
-    Restore(RestoreTaskSpec),
-}
-
-impl TaskRequest {
-    fn kind(&self) -> TaskKind {
-        match self {
-            Self::Scan(_) => TaskKind::Scan,
-            Self::Backup(_) => TaskKind::Backup,
-            Self::Restore(_) => TaskKind::Restore,
-        }
-    }
-
-    fn verbose(&self) -> u8 {
-        match self {
-            Self::Scan(spec) => spec.verbose,
-            Self::Backup(spec) => spec.verbose,
-            Self::Restore(spec) => spec.verbose,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TaskEnvelope {
-    uuid: String,
-    request: TaskRequest,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum TaskStats {
-    None,
-    Scan {
-        total_files: u64,
-        total_dirs: u64,
-        total_size_bytes: u64,
-        failed_files: u64,
-        failed_dirs: u64,
-    },
-    Transfer {
-        total_files: u64,
-        total_dirs: u64,
-        total_bytes: u64,
-        failed_files: u64,
-        failed_dirs: u64,
-        subtasks_ok: usize,
-        subtasks_failed: usize,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TaskStatusSnapshot {
-    uuid: String,
-    kind: TaskKind,
-    state: TaskState,
-    pid: Option<u32>,
-    created_at: String,
-    started_at: Option<String>,
-    finished_at: Option<String>,
-    message: Option<String>,
-    exit_code: Option<i32>,
-    stats: TaskStats,
-    request: TaskRequest,
-}
+use fptserver_cli::{Cli, FsmBackendArg, ImageAccessArg};
 
 #[derive(Debug, Clone)]
 struct ManagedTask {
     snapshot: TaskStatusSnapshot,
     status_file: PathBuf,
     log_file: PathBuf,
+    lease_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct ServerConfig {
     runtime_dir: PathBuf,
+    agent_bin: PathBuf,
+    agent: Option<AgentClient>,
+    fsm: Option<FsManager<ManagedBackend>>,
+    #[cfg(feature = "sqlite")]
+    pm: Option<fpt::pm::PmStore>,
     max_scanners_count: usize,
     max_subtasks_count: usize,
 }
@@ -486,89 +112,355 @@ struct TaskIdParams {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
-    if let Some(CommandMode::Worker(args)) = cli.command {
-        return run_worker(args);
-    }
-
     fs::create_dir_all(&cli.runtime_dir)?;
     fpt::logging::init(0);
+
+    let agent_bin = match cli
+        .agent_bin
+        .clone()
+        .or_else(|| std::env::var_os("FPT_AGENT_BIN").map(PathBuf::from))
+    {
+        Some(path) => path,
+        None => default_agent_binary()?,
+    };
+    let agent = match cli.agent_url.clone() {
+        Some(url) => {
+            let client = match (&cli.agent_ca, &cli.agent_cert, &cli.agent_key) {
+                (Some(ca), Some(cert), Some(key)) => AgentClient::with_tls(url, ca, cert, key)?,
+                (Some(ca), None, None) => AgentClient::with_ca(url, ca)?,
+                (None, None, None) => AgentClient::new(url)?,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "--agent-cert and --agent-key must be provided together",
+                    )
+                    .into())
+                }
+            };
+            Some(client)
+        }
+        None => None,
+    };
+
+    let fsm = match &cli.fsm_root {
+        Some(root) => {
+            let backend = match cli.fsm_backend {
+                FsmBackendArg::Dir => ManagedBackend::Dir(fpt::fsm::DirBackend::new(root)?),
+                FsmBackendArg::Nfs => {
+                    let host = cli.fsm_nfs_host.clone().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "--fsm-nfs-host is required for --fsm-backend nfs",
+                        )
+                    })?;
+                    let mut config = NfsExportConfig::new(host);
+                    config.clients = cli.fsm_nfs_clients.clone();
+                    config.options = cli.fsm_nfs_options.clone();
+                    config.exports_file = cli.fsm_exports_file.clone();
+                    config.manage_exports = !cli.fsm_nfs_no_manage_exports;
+                    ManagedBackend::Nfs(NfsExportBackend::new(root, config)?)
+                }
+                FsmBackendArg::Smb => {
+                    let host = cli.fsm_smb_host.clone().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "--fsm-smb-host is required for --fsm-backend smb",
+                        )
+                    })?;
+                    let mut config = SmbShareConfig::new(host);
+                    config.share = cli.fsm_smb_share.clone();
+                    config.username = cli.fsm_smb_user.clone();
+                    config.force_user = cli.fsm_smb_force_user.clone();
+                    config.password_ref = cli.fsm_smb_password_ref.clone();
+                    config.manage_share = !cli.fsm_smb_no_manage_share;
+                    ManagedBackend::Smb(SmbShareBackend::new(root, config)?)
+                }
+                FsmBackendArg::Qcow2 => {
+                    let access = match cli.fsm_image_access {
+                        ImageAccessArg::Local => Qcow2Access::Local,
+                        ImageAccessArg::Nfs => {
+                            let host = cli.fsm_nfs_host.clone().ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "--fsm-nfs-host is required for --fsm-image-access nfs",
+                                )
+                            })?;
+                            let mut nfs = NfsExportConfig::new(host);
+                            nfs.clients = cli.fsm_nfs_clients.clone();
+                            nfs.options = cli.fsm_nfs_options.clone();
+                            nfs.exports_file = cli.fsm_exports_file.clone();
+                            nfs.manage_exports = !cli.fsm_nfs_no_manage_exports;
+                            Qcow2Access::Nfs(nfs)
+                        }
+                        ImageAccessArg::Smb => {
+                            let host = cli.fsm_smb_host.clone().ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "--fsm-smb-host is required for --fsm-image-access smb",
+                                )
+                            })?;
+                            let mut smb = SmbShareConfig::new(host);
+                            smb.share = cli.fsm_smb_share.clone();
+                            smb.username = cli.fsm_smb_user.clone();
+                            smb.force_user = cli.fsm_smb_force_user.clone();
+                            smb.password_ref = cli.fsm_smb_password_ref.clone();
+                            smb.manage_share = !cli.fsm_smb_no_manage_share;
+                            Qcow2Access::Smb(smb)
+                        }
+                    };
+                    let config = Qcow2Config {
+                        image_format: cli.fsm_image_format.clone(),
+                        virtual_size_bytes: cli
+                            .fsm_image_size_gb
+                            .max(1)
+                            .saturating_mul(1024 * 1024 * 1024),
+                        fs_type: cli.fsm_image_fs.clone(),
+                        mount_options: cli.fsm_image_mount_options.clone(),
+                        manage_volumes: !cli.fsm_image_no_manage,
+                        nbd_device: None,
+                        access,
+                    };
+                    ManagedBackend::Qcow2(Qcow2Backend::new(root, config)?)
+                }
+            };
+            let state_dir = cli
+                .fsm_state_dir
+                .clone()
+                .unwrap_or_else(|| root.join(".fsm"));
+            Some(FsManager::persistent(backend, state_dir)?)
+        }
+        None => None,
+    };
+
+    #[cfg(feature = "sqlite")]
+    let pm = match &cli.pm_db {
+        Some(path) => Some(fpt::pm::PmStore::open(path)?),
+        None => None,
+    };
 
     let state = AppState {
         config: Arc::new(ServerConfig {
             runtime_dir: cli.runtime_dir.clone(),
+            agent_bin,
+            agent,
+            fsm,
+            #[cfg(feature = "sqlite")]
+            pm,
             max_scanners_count: cli.max_scanners_count.max(1),
             max_subtasks_count: cli.max_subtasks_count.max(1),
         }),
         tasks: Arc::new(RwLock::new(HashMap::new())),
     };
 
-    let app = Router::new()
+    let mut app = Router::new()
         .route("/rpc", post(handle_rpc))
         .route("/health", get(get_health))
         .route("/tasks", get(get_tasks))
         .route("/tasks/:uuid", get(get_task))
         .route("/tasks/:uuid/status", get(get_task_status))
         .route("/tasks/:uuid/logs", get(get_task_logs))
-        .with_state(state.clone());
+        .route("/fsm/leases", get(get_fsm_leases))
+        .route("/fsm/leases/:lease_id", get(get_fsm_lease))
+        .route("/fsm/leases/:lease_id", delete(destroy_fsm_lease))
+        .route("/fsm/leases/:lease_id/release", post(release_fsm_lease))
+        .route("/fsm/leases/:lease_id/retention", post(set_fsm_retention))
+        .route("/fsm/gc", post(run_fsm_gc));
+
+    #[cfg(feature = "sqlite")]
+    if state.config.pm.is_some() {
+        app = app
+            .route(
+                "/pm/hosts",
+                get(pm_api::list_hosts).post(pm_api::create_host),
+            )
+            .route(
+                "/pm/protections",
+                get(pm_api::list_protections).post(pm_api::create_protection),
+            )
+            .route(
+                "/pm/protections/:id/backup",
+                post(pm_api::trigger_protection),
+            )
+            .route("/pm/slas", get(pm_api::list_slas).post(pm_api::create_sla))
+            .route("/pm/jobs", get(pm_api::list_jobs))
+            .route("/pm/jobs/:id", get(pm_api::get_job));
+    }
+
+    let app = app.with_state(state.clone());
+
+    #[cfg(feature = "sqlite")]
+    if state.config.pm.is_some() && cli.sla_tick_secs > 0 {
+        start_sla_scheduler(state.clone(), cli.sla_tick_secs);
+    }
+
+    if let Some(fsm) = state.config.fsm.clone() {
+        if cli.gc_interval_secs > 0 {
+            let interval = std::time::Duration::from_secs(cli.gc_interval_secs);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(interval).await;
+                    let now = Utc::now().timestamp().max(0) as u64;
+                    match fsm.gc(now) {
+                        Ok(report) if !report.destroyed.is_empty() || !report.failures.is_empty() => {
+                            log::info!(
+                                "FSM GC: destroyed={} failures={} skipped_not_due={}",
+                                report.destroyed.len(),
+                                report.failures.len(),
+                                report.skipped_not_due
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => log::warn!("FSM GC failed: {err}"),
+                    }
+                }
+            });
+        }
+    }
 
     let bind_addr = format!("{}:{}", cli.host, cli.port);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     println!("fptserver listening on http://{bind_addr}");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    if let Some(fsm) = state.config.fsm.as_ref() {
+        if let Err(err) = fsm.shutdown() {
+            log::warn!("FSM shutdown failed: {err}");
+        }
+    }
     Ok(())
 }
 
-fn run_worker(args: WorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let envelope: TaskEnvelope = read_json_file(&args.task_file)?;
-    let pid = std::process::id();
-    let created_at = Utc::now().to_rfc3339();
-
-    let mut snapshot = TaskStatusSnapshot {
-        uuid: envelope.uuid.clone(),
-        kind: envelope.request.kind(),
-        state: TaskState::Starting,
-        pid: Some(pid),
-        created_at: created_at.clone(),
-        started_at: Some(created_at),
-        finished_at: None,
-        message: Some("worker starting".to_string()),
-        exit_code: None,
-        stats: TaskStats::None,
-        request: envelope.request.clone(),
+#[cfg(feature = "sqlite")]
+fn record_task_job(state: &AppState, snapshot: &TaskStatusSnapshot) {
+    let (Some(pm), TaskRequest::Backup(spec)) = (state.config.pm.as_ref(), &snapshot.request) else {
+        return;
     };
-    write_status_file(&args.status_file, &snapshot)?;
+    let protection_id = spec.protection_id.clone().unwrap_or_default();
+    if let Err(err) = pm.record_job(
+        &snapshot.uuid,
+        &protection_id,
+        task_state_name(snapshot.state),
+    ) {
+        log::warn!("failed to record PM job {}: {err}", snapshot.uuid);
+    }
+}
 
-    fpt::logging::init(envelope.request.verbose());
+#[cfg(not(feature = "sqlite"))]
+fn record_task_job(_state: &AppState, _snapshot: &TaskStatusSnapshot) {}
 
-    snapshot.state = TaskState::Running;
-    snapshot.message = Some("task running".to_string());
-    write_status_file(&args.status_file, &snapshot)?;
-
-    let result = match &envelope.request {
-        TaskRequest::Scan(spec) => run_scan_task(spec),
-        TaskRequest::Backup(spec) => run_backup_task(spec),
-        TaskRequest::Restore(spec) => run_restore_task(spec),
+#[cfg(feature = "sqlite")]
+fn update_task_job(
+    state: &AppState,
+    task_id: &str,
+    task_state: TaskState,
+    message: &str,
+) {
+    let Some(pm) = state.config.pm.as_ref() else {
+        return;
     };
+    if let Err(err) = pm.update_job(task_id, task_state_name(task_state), message) {
+        log::warn!("failed to update PM job {task_id}: {err}");
+    }
+}
 
-    match result {
-        Ok(stats) => {
-            snapshot.state = TaskState::Completed;
-            snapshot.finished_at = Some(Utc::now().to_rfc3339());
-            snapshot.message = Some("task completed".to_string());
-            snapshot.stats = stats;
-            snapshot.exit_code = Some(0);
-            write_status_file(&args.status_file, &snapshot)?;
-            Ok(())
+#[cfg(not(feature = "sqlite"))]
+fn update_task_job(_state: &AppState, _task_id: &str, _task_state: TaskState, _message: &str) {}
+
+fn task_state_name(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Created => "created",
+        TaskState::Starting => "starting",
+        TaskState::Running => "running",
+        TaskState::Stopping => "stopping",
+        TaskState::Stopped => "stopped",
+        TaskState::Completed => "completed",
+        TaskState::Failed => "failed",
+        TaskState::Killed => "killed",
+    }
+}
+
+#[cfg(feature = "sqlite")]
+fn start_sla_scheduler(state: AppState, tick_secs: u64) {
+    tokio::spawn(async move {
+        let interval = std::time::Duration::from_secs(tick_secs.max(1));
+        loop {
+            tokio::time::sleep(interval).await;
+            let now = Utc::now().timestamp().max(0) as u64;
+            let Some(pm) = state.config.pm.as_ref() else {
+                return;
+            };
+            let due = match pm.due_slas(now) {
+                Ok(due) => due,
+                Err(err) => {
+                    log::warn!("failed to query due SLAs: {err}");
+                    continue;
+                }
+            };
+            for sla in due {
+                if let Err(err) = pm.mark_sla_run(&sla.id, now) {
+                    log::warn!("failed to advance SLA {}: {err}", sla.id);
+                    continue;
+                }
+                let protection = match pm.get_protection(&sla.protection_id) {
+                    Ok(protection) if protection.enabled => protection,
+                    Ok(_) => continue,
+                    Err(err) => {
+                        log::warn!("SLA {} references missing protection: {err}", sla.id);
+                        continue;
+                    }
+                };
+                let spec = pm_api::spec_for_protection(&protection);
+                if let Err((code, message)) =
+                    spawn_task(state.clone(), TaskRequest::Backup(spec)).await
+                {
+                    log::warn!("SLA {} failed to spawn task ({code}): {message}", sla.id);
+                }
+            }
         }
-        Err(err) => {
-            snapshot.state = TaskState::Failed;
-            snapshot.finished_at = Some(Utc::now().to_rfc3339());
-            snapshot.message = Some(err.to_string());
-            snapshot.exit_code = Some(1);
-            write_status_file(&args.status_file, &snapshot)?;
-            Err(err)
+    });
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            log::warn!("failed to install Ctrl-C handler: {err}");
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => log::warn!("failed to install SIGTERM handler: {err}"),
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}
+
+/// Locate the ProtectAgent executable, preferring a sibling binary of the
+/// running server. `FPT_AGENT_BIN`/`--agent-bin` override this.
+fn default_agent_binary() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if let Some(dir) = exe.parent() {
+        let name = format!("fpt-agent{}", std::env::consts::EXE_SUFFIX);
+        let candidate = dir.join(&name);
+        if candidate.is_file() {
+            return Ok(candidate);
         }
     }
+    Ok(PathBuf::from(format!(
+        "fpt-agent{}",
+        std::env::consts::EXE_SUFFIX
+    )))
 }
 
 async fn handle_rpc(
@@ -634,10 +526,93 @@ async fn dispatch_rpc(state: AppState, request: &RpcRequest) -> Result<Value, (i
     }
 }
 
+async fn get_fsm_leases(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ResourceLease>>, ApiError> {
+    match &state.config.fsm {
+        Some(fsm) => Ok(Json(fsm.list())),
+        None => Ok(Json(Vec::new())),
+    }
+}
+
+async fn get_fsm_lease(
+    State(state): State<AppState>,
+    Path(lease_id): Path<String>,
+) -> Result<Json<ResourceLease>, ApiError> {
+    let fsm = state
+        .config
+        .fsm
+        .as_ref()
+        .ok_or_else(|| ApiError::server("FSM is not enabled"))?;
+    fsm.get(&lease_id)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+#[derive(Debug, Deserialize)]
+struct RetentionRequest {
+    #[serde(default)]
+    retention_until_unix: Option<u64>,
+    #[serde(default)]
+    retention_secs: Option<u64>,
+}
+
+async fn release_fsm_lease(
+    State(state): State<AppState>,
+    Path(lease_id): Path<String>,
+) -> Result<Json<ResourceLease>, ApiError> {
+    let fsm = require_fsm(&state)?;
+    fsm.release(&lease_id).map(Json).map_err(ApiError::server)
+}
+
+async fn destroy_fsm_lease(
+    State(state): State<AppState>,
+    Path(lease_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let fsm = require_fsm(&state)?;
+    fsm.destroy_copy(&lease_id).map_err(ApiError::server)?;
+    Ok(Json(json!({ "destroyed": lease_id })))
+}
+
+async fn set_fsm_retention(
+    State(state): State<AppState>,
+    Path(lease_id): Path<String>,
+    Json(request): Json<RetentionRequest>,
+) -> Result<Json<ResourceLease>, ApiError> {
+    let fsm = require_fsm(&state)?;
+    let until = match request.retention_until_unix {
+        Some(until) => Some(until),
+        None => request.retention_secs.map(|secs| {
+            let now = Utc::now().timestamp().max(0) as u64;
+            now.saturating_add(secs)
+        }),
+    };
+    fsm.set_retention(&lease_id, until)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+async fn run_fsm_gc(State(state): State<AppState>) -> Result<Json<GcReport>, ApiError> {
+    let fsm = require_fsm(&state)?;
+    let now = Utc::now().timestamp().max(0) as u64;
+    fsm.gc(now).map(Json).map_err(ApiError::server)
+}
+
+fn require_fsm(state: &AppState) -> Result<&FsManager<ManagedBackend>, ApiError> {
+    state
+        .config
+        .fsm
+        .as_ref()
+        .ok_or_else(|| ApiError::server("FSM is not enabled"))
+}
+
 async fn get_health(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "status": "ok",
         "runtime_dir": state.config.runtime_dir,
+        "agent_bin": state.config.agent_bin,
+        "agent_url": state.config.agent.as_ref().map(|agent| agent.base_url()),
+        "fsm_enabled": state.config.fsm.is_some(),
         "max_scanners_count": state.config.max_scanners_count,
         "max_subtasks_count": state.config.max_subtasks_count,
     }))
@@ -677,6 +652,9 @@ async fn get_task_logs(
     State(state): State<AppState>,
     Path(uuid): Path<String>,
 ) -> Result<String, ApiError> {
+    if let Some(agent) = state.config.agent.as_ref() {
+        return agent.logs(&uuid).await.map_err(ApiError::server);
+    }
     let tasks = state.tasks.read().await;
     let task = tasks
         .get(&uuid)
@@ -686,7 +664,7 @@ async fn get_task_logs(
 
 async fn spawn_task(
     state: AppState,
-    request: TaskRequest,
+    mut request: TaskRequest,
 ) -> Result<TaskStatusSnapshot, (i64, String)> {
     enforce_limits(&state, request.kind())
         .await
@@ -699,6 +677,49 @@ async fn spawn_task(
     let request_file = task_dir.join("request.json");
     let status_file = task_dir.join("status.json");
     let log_file = task_dir.join("worker.log");
+
+    // FSM-managed tasks receive resource access from the server. The guard
+    // aborts/deletes newly allocated backup copies if the worker cannot spawn;
+    // restore leases only release the read-only attachment.
+    let mut lease_guard: Option<LeaseGuard<'_>> = None;
+    match (state.config.fsm.as_ref(), &mut request) {
+        (Some(fsm), TaskRequest::Backup(spec))
+            if spec.copy_name.is_none() && spec.resume.is_none() =>
+        {
+            let lease = prepare_backup_lease(fsm, &task_id, spec).map_err(|e| (-32002, e))?;
+            let guard = LeaseGuard {
+                fsm,
+                lease_id: lease.lease_id.clone(),
+                armed: true,
+                delete_on_abort: true,
+            };
+            let target = access_target(&lease).map_err(|e| (-32002, e))?;
+            spec.target = target;
+            spec.copy_name = Some(lease.copy_name.clone());
+            lease_guard = Some(guard);
+        }
+        (Some(fsm), TaskRequest::Restore(spec))
+            if spec.copy_id.is_some() || spec.copy_name.is_some() =>
+        {
+            let reference = RestoreReference {
+                protection_id: spec.protection_id.clone(),
+                copy_id: spec.copy_id.clone(),
+                copy_name: spec.copy_name.clone(),
+                path: None,
+            };
+            let lease = prepare_restore_lease(fsm, &task_id, spec, reference)
+                .map_err(|e| (-32002, e))?;
+            let guard = LeaseGuard {
+                fsm,
+                lease_id: lease.lease_id.clone(),
+                armed: true,
+                delete_on_abort: false,
+            };
+            spec.copy_source = restore_access_target(&lease).map_err(|e| (-32002, e))?;
+            lease_guard = Some(guard);
+        }
+        _ => {}
+    }
 
     let envelope = TaskEnvelope {
         uuid: task_id.clone(),
@@ -721,11 +742,38 @@ async fn spawn_task(
     };
     write_status_file(&status_file, &snapshot).map_err(io_to_rpc)?;
 
-    let exe = std::env::current_exe().map_err(io_to_rpc)?;
+    if let Some(agent) = state.config.agent.clone() {
+        let submitted = agent.submit(&envelope).await.map_err(|e| (-32003, e))?;
+        let lease_id = lease_guard.as_mut().map(|guard| guard.disarm());
+        if let (Some(fsm), Some(id)) = (state.config.fsm.as_ref(), lease_id.as_deref()) {
+            if let Err(err) = fsm.activate(id) {
+                log::warn!("failed to activate lease {id}: {err}");
+            }
+        }
+        snapshot = submitted;
+        write_status_file(&status_file, &snapshot).map_err(io_to_rpc)?;
+        let managed = ManagedTask {
+            snapshot: snapshot.clone(),
+            status_file,
+            log_file,
+            lease_id,
+        };
+        {
+            let mut tasks = state.tasks.write().await;
+            tasks.insert(task_id.clone(), managed);
+        }
+        record_task_job(&state, &snapshot);
+        let monitor_state = state.clone();
+        tokio::spawn(async move {
+            monitor_remote_task(monitor_state, agent, task_id).await;
+        });
+        return Ok(snapshot);
+    }
+
     let stdout = open_log_file(&log_file).map_err(io_to_rpc)?;
     let stderr = stdout.try_clone().map_err(io_to_rpc)?;
 
-    let mut child = Command::new(exe)
+    let mut child = Command::new(&state.config.agent_bin)
         .arg("worker")
         .arg("--task-file")
         .arg(&request_file)
@@ -735,6 +783,15 @@ async fn spawn_task(
         .stderr(Stdio::from(stderr))
         .spawn()
         .map_err(io_to_rpc)?;
+
+    let lease_id = lease_guard
+        .as_mut()
+        .map(|guard| guard.disarm());
+    if let (Some(fsm), Some(id)) = (state.config.fsm.as_ref(), lease_id.as_deref()) {
+        if let Err(err) = fsm.activate(id) {
+            log::warn!("failed to activate lease {id}: {err}");
+        }
+    }
 
     snapshot.pid = child.id();
     snapshot.state = TaskState::Starting;
@@ -746,12 +803,14 @@ async fn spawn_task(
         snapshot: snapshot.clone(),
         status_file: status_file.clone(),
         log_file,
+        lease_id,
     };
 
     {
         let mut tasks = state.tasks.write().await;
         tasks.insert(task_id.clone(), managed);
     }
+    record_task_job(&state, &snapshot);
 
     let state_for_wait = state.clone();
     tokio::spawn(async move {
@@ -761,6 +820,273 @@ async fn spawn_task(
         }
     });
 
+    Ok(snapshot)
+}
+
+struct LeaseGuard<'a> {
+    fsm: &'a FsManager<ManagedBackend>,
+    lease_id: String,
+    armed: bool,
+    delete_on_abort: bool,
+}
+
+impl LeaseGuard<'_> {
+    fn disarm(&mut self) -> String {
+        self.armed = false;
+        self.lease_id.clone()
+    }
+}
+
+impl Drop for LeaseGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Err(err) = self.fsm.abort(&self.lease_id, self.delete_on_abort) {
+                log::warn!("failed to abort lease {}: {err}", self.lease_id);
+            }
+        }
+    }
+}
+
+fn prepare_backup_lease(
+    fsm: &FsManager<ManagedBackend>,
+    job_id: &str,
+    spec: &BackupTaskSpec,
+) -> Result<ResourceLease, String> {
+    let format_tag = match spec.format {
+        fpt::agent::BackupFormatArg::Common => "COMMON",
+        fpt::agent::BackupFormatArg::Aggregated => "AGGR",
+    };
+    let type_tag = if spec.incremental_base.is_some() {
+        "INC"
+    } else {
+        "FULL"
+    };
+    let protection_id = spec
+        .protection_id
+        .clone()
+        .unwrap_or_else(|| "default".to_string());
+    fsm.prepare(PrepareRequest {
+        job_id: job_id.to_string(),
+        protection_id,
+        operation: Operation::Backup,
+        format_tag: format_tag.to_string(),
+        type_tag: type_tag.to_string(),
+        access: vec![AccessMode::Local],
+        capacity_hint: spec.capacity_hint,
+        read_only: false,
+        client: None,
+        lease_ttl_secs: None,
+        retention_secs: spec.retention_secs,
+    })
+    .map_err(|err| err.to_string())
+}
+
+fn prepare_restore_lease(
+    fsm: &FsManager<ManagedBackend>,
+    job_id: &str,
+    spec: &RestoreTaskSpec,
+    reference: RestoreReference,
+) -> Result<ResourceLease, String> {
+    fsm.prepare_restore(
+        reference,
+        PrepareRequest {
+            job_id: job_id.to_string(),
+            protection_id: spec
+                .protection_id
+                .clone()
+                .unwrap_or_else(|| "restore".to_string()),
+            operation: Operation::Restore,
+            format_tag: "RESTORE".to_string(),
+            type_tag: "RO".to_string(),
+            access: Vec::new(),
+            capacity_hint: None,
+            read_only: true,
+            client: None,
+            lease_ttl_secs: None,
+            retention_secs: None,
+        },
+    )
+    .map_err(|err| err.to_string())
+}
+
+fn access_target(lease: &ResourceLease) -> Result<String, String> {
+    access_target_inner(lease, false)
+}
+
+fn restore_access_target(lease: &ResourceLease) -> Result<String, String> {
+    access_target_inner(lease, true)
+}
+
+fn access_target_inner(lease: &ResourceLease, local_is_copy: bool) -> Result<String, String> {
+    let access = lease
+        .access
+        .first()
+        .ok_or_else(|| "FSM lease has no access endpoint".to_string())?;
+    match access {
+        DataAccess::Local { path } => {
+            if local_is_copy {
+                return Ok(path.to_string_lossy().into_owned());
+            }
+            let target = path
+                .parent()
+                .ok_or_else(|| "FSM copy path has no parent".to_string())?;
+            Ok(target.to_string_lossy().into_owned())
+        }
+        DataAccess::Nfs {
+            host,
+            export,
+            sub_path,
+            ..
+        } => {
+            let sub_path = sub_path.trim_start_matches('/');
+            if sub_path.is_empty() {
+                Ok(format!("nfs://{host}{export}"))
+            } else {
+                Ok(format!("nfs://{host}{export}?sub={sub_path}"))
+            }
+        }
+        DataAccess::Smb {
+            host,
+            share,
+            sub_path,
+            username,
+            secret_ref,
+        } => {
+            let mut url = format!("smb://{host}/{share}");
+            let sub_path = sub_path.trim_start_matches('/');
+            if !sub_path.is_empty() {
+                url.push('/');
+                url.push_str(sub_path);
+            }
+            let mut query = Vec::new();
+            if !username.is_empty() {
+                query.push(format!("username={username}"));
+                let password = resolve_secret(secret_ref)?;
+                if !password.is_empty() {
+                    query.push(format!("password={password}"));
+                }
+            }
+            if !query.is_empty() {
+                url.push('?');
+                url.push_str(&query.join("&"));
+            }
+            Ok(url)
+        }
+        DataAccess::KernelMount { .. } => {
+            Err("kernel mount access is not supported by the server yet".to_string())
+        }
+    }
+}
+
+fn resolve_secret(reference: &str) -> Result<String, String> {
+    if let Some(name) = reference.strip_prefix("env:") {
+        return std::env::var(name)
+            .map_err(|_| format!("SMB secret environment variable is not set: {name}"));
+    }
+    if let Some(path) = reference.strip_prefix("file:") {
+        return std::fs::read_to_string(path)
+            .map(|value| value.trim_end_matches(['\n', '\r']).to_string())
+            .map_err(|err| format!("failed to read SMB secret file {path}: {err}"));
+    }
+    Ok(reference.to_string())
+}
+
+fn release_lease_after_task(state: &AppState, lease_id: &Option<String>, success: bool) {
+    let (Some(fsm), Some(lease_id)) = (state.config.fsm.as_ref(), lease_id.as_deref()) else {
+        return;
+    };
+    if success {
+        if let Err(err) = fsm.finalize(lease_id) {
+            log::warn!("failed to finalize lease {lease_id}: {err}");
+        }
+    }
+    if let Err(err) = fsm.release(lease_id) {
+        log::warn!("failed to release lease {lease_id}: {err}");
+    } else {
+        log::info!("released FSM lease {lease_id} (copy retained)");
+    }
+}
+
+async fn monitor_remote_task(state: AppState, agent: AgentClient, task_id: String) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
+    let mut errors = 0u32;
+    loop {
+        interval.tick().await;
+        match agent.get(&task_id).await {
+            Ok(snapshot) => {
+                errors = 0;
+                let terminal = matches!(
+                    snapshot.state,
+                    TaskState::Completed
+                        | TaskState::Failed
+                        | TaskState::Killed
+                        | TaskState::Stopped
+                );
+                let success = snapshot.state == TaskState::Completed;
+                let lease_id = {
+                    let mut tasks = state.tasks.write().await;
+                    let Some(task) = tasks.get_mut(&task_id) else {
+                        return;
+                    };
+                    task.snapshot = snapshot.clone();
+                    let _ = write_status_file(&task.status_file, &snapshot);
+                    task.lease_id.clone()
+                };
+                if terminal {
+                    update_task_job(
+                        &state,
+                        &task_id,
+                        snapshot.state,
+                        snapshot.message.as_deref().unwrap_or(""),
+                    );
+                    release_lease_after_task(&state, &lease_id, success);
+                    return;
+                }
+            }
+            Err(err) => {
+                errors += 1;
+                if errors == 1 || errors % 50 == 0 {
+                    log::warn!("failed to poll agent task {task_id}: {err}");
+                }
+                if errors >= 300 {
+                    let message = format!("agent unreachable: {err}");
+                    let lease_id = {
+                        let mut tasks = state.tasks.write().await;
+                        let Some(task) = tasks.get_mut(&task_id) else {
+                            return;
+                        };
+                        task.snapshot.state = TaskState::Failed;
+                        task.snapshot.finished_at = Some(Utc::now().to_rfc3339());
+                        task.snapshot.message = Some(message.clone());
+                        let _ = write_status_file(&task.status_file, &task.snapshot);
+                        task.lease_id.clone()
+                    };
+                    update_task_job(&state, &task_id, TaskState::Failed, &message);
+                    release_lease_after_task(&state, &lease_id, false);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn cancel_remote_task(
+    state: AppState,
+    task_id: &str,
+) -> Result<TaskStatusSnapshot, (i64, String)> {
+    let agent = state
+        .config
+        .agent
+        .clone()
+        .ok_or_else(|| (-32003, "agent URL is not configured".to_string()))?;
+    let snapshot = agent.cancel(task_id).await.map_err(|e| (-32003, e))?;
+    {
+        let mut tasks = state.tasks.write().await;
+        if let Some(task) = tasks.get_mut(task_id) {
+            task.snapshot = snapshot.clone();
+            let _ = write_status_file(&task.status_file, &snapshot);
+        }
+    }
     Ok(snapshot)
 }
 
@@ -808,50 +1134,70 @@ async fn reconcile_task_exit(
     if let Ok(latest) = read_json_file::<TaskStatusSnapshot>(&task.status_file) {
         task.snapshot = latest;
     }
-    if matches!(
+
+    let mut terminal = matches!(
         task.snapshot.state,
         TaskState::Completed | TaskState::Failed | TaskState::Killed | TaskState::Stopped
-    ) {
-        return Ok(());
-    }
+    );
+    let mut success = task.snapshot.state == TaskState::Completed;
 
-    match exit {
-        Ok(status) => {
-            task.snapshot.finished_at = Some(Utc::now().to_rfc3339());
-            task.snapshot.exit_code = status.code();
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::ExitStatusExt;
-                if let Some(signal) = status.signal() {
-                    task.snapshot.state = if signal == libc::SIGKILL {
-                        TaskState::Killed
+    if !terminal {
+        match exit {
+            Ok(status) => {
+                task.snapshot.finished_at = Some(Utc::now().to_rfc3339());
+                task.snapshot.exit_code = status.code();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    if let Some(signal) = status.signal() {
+                        task.snapshot.state = if signal == libc::SIGKILL {
+                            TaskState::Killed
+                        } else {
+                            TaskState::Stopped
+                        };
+                        task.snapshot.message = Some(format!("worker exited by signal {signal}"));
+                        terminal = true;
+                        success = false;
+                    }
+                }
+                if !terminal {
+                    if status.success() {
+                        task.snapshot.state = TaskState::Completed;
+                        task.snapshot.message = Some("worker exited successfully".to_string());
                     } else {
-                        TaskState::Stopped
-                    };
-                    task.snapshot.message = Some(format!("worker exited by signal {signal}"));
-                    write_status_file(&task.status_file, &task.snapshot)?;
-                    return Ok(());
+                        task.snapshot.state = TaskState::Failed;
+                        task.snapshot.message = Some(format!("worker exited with status {status}"));
+                    }
+                    terminal = true;
+                    success = status.success();
                 }
             }
-            if status.success() {
-                task.snapshot.state = TaskState::Completed;
-                task.snapshot.message = Some("worker exited successfully".to_string());
-            } else {
+            Err(err) => {
+                task.snapshot.finished_at = Some(Utc::now().to_rfc3339());
                 task.snapshot.state = TaskState::Failed;
-                task.snapshot.message = Some(format!("worker exited with status {status}"));
+                task.snapshot.message = Some(format!("failed waiting for worker: {err}"));
+                terminal = true;
+                success = false;
             }
         }
-        Err(err) => {
-            task.snapshot.finished_at = Some(Utc::now().to_rfc3339());
-            task.snapshot.state = TaskState::Failed;
-            task.snapshot.message = Some(format!("failed waiting for worker: {err}"));
-        }
+        write_status_file(&task.status_file, &task.snapshot)?;
     }
-    write_status_file(&task.status_file, &task.snapshot)?;
+
+    let lease_id = task.lease_id.clone();
+    let terminal_state = task.snapshot.state;
+    let terminal_message = task.snapshot.message.clone().unwrap_or_default();
+    drop(tasks);
+    if terminal {
+        update_task_job(&state, task_id, terminal_state, &terminal_message);
+        release_lease_after_task(&state, &lease_id, success);
+    }
     Ok(())
 }
 
 async fn stop_task(state: AppState, task_id: &str) -> Result<TaskStatusSnapshot, (i64, String)> {
+    if state.config.agent.is_some() {
+        return cancel_remote_task(state, task_id).await;
+    }
     signal_task(
         state,
         task_id,
@@ -863,6 +1209,9 @@ async fn stop_task(state: AppState, task_id: &str) -> Result<TaskStatusSnapshot,
 }
 
 async fn kill_task(state: AppState, task_id: &str) -> Result<TaskStatusSnapshot, (i64, String)> {
+    if state.config.agent.is_some() {
+        return cancel_remote_task(state, task_id).await;
+    }
     #[cfg(unix)]
     {
         signal_task(
@@ -996,326 +1345,6 @@ fn json_to_rpc(err: serde_json::Error) -> (i64, String) {
     (-32603, err.to_string())
 }
 
-fn run_scan_task(spec: &ScanTaskSpec) -> Result<TaskStats, Box<dyn std::error::Error>> {
-    let location = parse_data_location(
-        &spec.source,
-        spec.nfs_connections,
-        spec.nfs_uid,
-        spec.nfs_gid,
-    )?;
-    let retry_policy = spec.retry.build();
-    let mut scan_option = ScanOption::new(spec.ctrl_dir.clone(), spec.meta_dir.clone())
-        .worker_count(spec.workers)
-        .writer_count(spec.writers)
-        .temp_dir(spec.temp_dir.clone())
-        .follow_symlinks(spec.follow_symlinks)
-        .scan_hidden(spec.scan_hidden)
-        .max_depth(spec.max_depth)
-        .scan_acl(spec.scan_acl)
-        .scan_xattrs(spec.scan_xattrs)
-        .scan_hardlinks(spec.scan_hardlinks)
-        .skip_block_devices(spec.skip_block_devices)
-        .skip_entries(spec.skip.clone())
-        .prev_meta_dir(spec.prev_meta_dir.clone())
-        .enable_sharding(spec.shard)
-        .shard_num(spec.shard_num)
-        .control_path(
-            location.control_path_base(),
-            location.logical_source_root(),
-            location.kind_name().to_string(),
-        )
-        .path_filters(spec.filters.compile()?)
-        .retry_policy(retry_policy)
-        .stats_only(spec.stats_only);
-    if let Some(max_entries) = spec.shard_max_entries_copy {
-        scan_option = scan_option.shard_max_entries_copy(max_entries);
-    }
-    if let Some(max_entries) = spec.shard_max_entries_other {
-        scan_option = scan_option.shard_max_entries_other(max_entries);
-    }
-    if let Some(max_size) = spec.shard_max_size {
-        scan_option = scan_option.shard_max_size(max_size);
-    }
-    if let Some(format) = spec.failure_log_format {
-        let format: FailureLogFormat = format.into();
-        let path = failure_file_path(&spec.ctrl_dir, "SCAN_FAILURE", format);
-        scan_option = scan_option.failure_log(Some(FailureLogConfig::new(path, format)));
-    }
-
-    match location {
-        DataLocation::Local(path) => {
-            if !path.exists() {
-                return Err(format!("source path does not exist: {}", path.display()).into());
-            }
-            if !path.is_dir() {
-                return Err(format!("source path is not a directory: {}", path.display()).into());
-            }
-            let mut scanner = Scanner::new(scan_option);
-            scanner.enqueue_path(path)?;
-            let running = scanner.start()?;
-            while !running.complete() {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            let snap = running.stats();
-            running.wait();
-            Ok(TaskStats::Scan {
-                total_files: snap.tot_files,
-                total_dirs: snap.tot_dirs,
-                total_size_bytes: snap.tot_size,
-                failed_files: snap.failed_files,
-                failed_dirs: snap.failed_dirs,
-            })
-        }
-        #[cfg(feature = "nfs")]
-        DataLocation::Nfs(loc) => {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_name("fpt-fptserver-scan-nfs")
-                .build()?;
-            let (total_files, total_dirs, total_size_bytes, failed_files, failed_dirs) =
-                rt.block_on(fpt::nfs::scanner::run_nfs_scan(&loc, scan_option))?;
-            Ok(TaskStats::Scan {
-                total_files,
-                total_dirs,
-                total_size_bytes,
-                failed_files,
-                failed_dirs,
-            })
-        }
-        #[cfg(feature = "smb")]
-        DataLocation::Smb(loc) => {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_name("fpt-fptserver-scan-smb")
-                .build()?;
-            let (total_files, total_dirs, total_size_bytes, failed_files, failed_dirs) =
-                rt.block_on(fpt::smb::scanner::run_smb_scan(&loc, scan_option))?;
-            Ok(TaskStats::Scan {
-                total_files,
-                total_dirs,
-                total_size_bytes,
-                failed_files,
-                failed_dirs,
-            })
-        }
-    }
-}
-
-fn run_backup_task(spec: &BackupTaskSpec) -> Result<TaskStats, Box<dyn std::error::Error>> {
-    let source = parse_data_location(
-        &spec.source,
-        spec.nfs_connections,
-        spec.nfs_uid,
-        spec.nfs_gid,
-    )?;
-    let target = parse_data_location(
-        &spec.target,
-        spec.nfs_connections,
-        spec.nfs_uid,
-        spec.nfs_gid,
-    )?;
-    let retry_policy = spec.retry.build();
-    let aggregate_enabled =
-        matches!(spec.format, BackupFormatArg::Aggregated) || spec.aggregate.enabled;
-    let permanent_incremental = spec.incremental_base.is_some() && !aggregate_enabled;
-    if permanent_incremental && !target.is_local() {
-        return Err(
-            "permanent incremental backups currently require a local target (repoclone)".into(),
-        );
-    }
-    let aggregate_config = if aggregate_enabled {
-        AggregateConfig::enabled()
-            .layout(spec.aggregate.layout.into())
-            .max_blob_size(spec.aggregate.blob_size_mb * 1024 * 1024)
-            .file_threshold(spec.aggregate.threshold_kb * 1024)
-            .shard_count(spec.aggregate.shard_count)
-    } else {
-        AggregateConfig::default()
-    };
-    let scan_config = ScanConfig {
-        worker_count: spec.scan_workers,
-        writer_count: spec.scan_writers,
-        prev_meta_dir: None,
-        enable_aggregation: aggregate_enabled,
-        scan_hidden: false,
-        follow_symlinks: false,
-        scan_acl: true,
-        scan_xattrs: true,
-        scan_hardlinks: !aggregate_enabled,
-        skip_block_devices: true,
-        skip_entries: Vec::new(),
-        max_aggregate_blob_size: spec.aggregate.blob_size_mb * 1024 * 1024,
-        aggregate_file_threshold: spec.aggregate.threshold_kb * 1024,
-        failure_log: None,
-        retry_policy,
-        path_filters: spec.scan_filters.compile()?,
-    };
-    let config = BackupJobConfig {
-        source,
-        target,
-        format_tag: match spec.format {
-            BackupFormatArg::Common => "COMMON".to_string(),
-            BackupFormatArg::Aggregated => "AGGR".to_string(),
-        },
-        type_tag: if spec.incremental_base.is_some() {
-            "INC".to_string()
-        } else {
-            "FULL".to_string()
-        },
-        temp_config: TempRepoConfig::new(spec.temp_dir.clone()),
-        scan_config,
-        aggregate_config,
-        enable_hardlink: (spec.hardlink || permanent_incremental) && !aggregate_enabled,
-        enable_delete: (spec.delete || permanent_incremental) && !aggregate_enabled,
-        enable_mtime: (spec.mtime || permanent_incremental) && !aggregate_enabled,
-        max_concurrent_subtasks: spec.jobs,
-        worker_count: spec.workers,
-        sync_writes: spec.sync,
-        verify: spec.verify,
-        resume_copy: spec.resume.clone(),
-        #[cfg(feature = "smb")]
-        smb_connection_count: spec.smb_connections.max(1),
-        #[cfg(feature = "smb")]
-        smb_copy_task_count: spec.smb_copy_tasks,
-        copy_buffer_size: (spec.buffer_size_kb * 1024).clamp(256 * 1024, 4 * 1024 * 1024),
-        failure_log_format: spec.failure_log_format.map(Into::into),
-        retry_policy,
-        incremental_base: spec.incremental_base.clone(),
-        verbose: spec.verbose,
-    };
-    let result = FileBackupJob::new(config).run()?;
-    Ok(TaskStats::Transfer {
-        total_files: result.total_files,
-        total_dirs: result.total_dirs,
-        total_bytes: result.total_bytes,
-        failed_files: 0,
-        failed_dirs: 0,
-        subtasks_ok: result.subtasks_ok,
-        subtasks_failed: result.subtasks_failed,
-    })
-}
-
-fn run_restore_task(spec: &RestoreTaskSpec) -> Result<TaskStats, Box<dyn std::error::Error>> {
-    let copy_source = parse_data_location(
-        &spec.copy_source,
-        spec.nfs_connections,
-        spec.nfs_uid,
-        spec.nfs_gid,
-    )?;
-    let restore_target = parse_data_location(
-        &spec.target,
-        spec.nfs_connections,
-        spec.nfs_uid,
-        spec.nfs_gid,
-    )?;
-    let config = RestoreJobConfig {
-        copy_source,
-        restore_target,
-        policy: spec.policy.into(),
-        restore_hardlinks: spec.hardlinks,
-        restore_mtime: spec.mtime,
-        sync_writes: spec.sync,
-        verify: spec.verify,
-        worker_count: spec.workers,
-        temp_config: TempRepoConfig::new(spec.temp_dir.clone()),
-        max_concurrent_subtasks: spec.jobs,
-        fine_grain_paths: spec.paths.clone(),
-    };
-    let result = FileRestoreJob::new(config).run()?;
-    Ok(TaskStats::Transfer {
-        total_files: result.total_files,
-        total_dirs: result.total_dirs,
-        total_bytes: result.total_bytes,
-        failed_files: 0,
-        failed_dirs: 0,
-        subtasks_ok: result.subtasks_ok,
-        subtasks_failed: result.subtasks_failed,
-    })
-}
-
-fn parse_data_location(
-    spec: &str,
-    connections: usize,
-    uid: Option<u32>,
-    gid: Option<u32>,
-) -> Result<DataLocation, Box<dyn std::error::Error>> {
-    if spec.starts_with("nfs://") {
-        #[cfg(feature = "nfs")]
-        {
-            let mut loc = fpt::nfs::NfsLocation::from_url(spec)?.connection_count(connections);
-            let default_uid = if loc.uid == 0 {
-                #[cfg(unix)]
-                {
-                    unsafe { libc::geteuid() as u32 }
-                }
-                #[cfg(not(unix))]
-                {
-                    0u32
-                }
-            } else {
-                loc.uid
-            };
-            let default_gid = if loc.gid == 0 {
-                #[cfg(unix)]
-                {
-                    unsafe { libc::getegid() as u32 }
-                }
-                #[cfg(not(unix))]
-                {
-                    0u32
-                }
-            } else {
-                loc.gid
-            };
-            loc = loc.credentials(uid.unwrap_or(default_uid), gid.unwrap_or(default_gid));
-            Ok(DataLocation::nfs(loc))
-        }
-        #[cfg(not(feature = "nfs"))]
-        {
-            let _ = (connections, uid, gid);
-            Err("NFS support not compiled in. Rebuild with --features nfs".into())
-        }
-    } else if spec.starts_with("smb://") || spec.starts_with(r"smb:\\") {
-        #[cfg(feature = "smb")]
-        {
-            let _ = (connections, uid, gid);
-            Ok(DataLocation::smb(fpt::smb::SmbLocation::from_url(spec)?))
-        }
-        #[cfg(not(feature = "smb"))]
-        {
-            let _ = (connections, uid, gid);
-            Err("SMB support not compiled in. Rebuild with --features smb".into())
-        }
-    } else {
-        let _ = (connections, uid, gid);
-        Ok(DataLocation::local(PathBuf::from(spec)))
-    }
-}
-
-fn open_log_file(path: &FsPath) -> io::Result<File> {
-    OpenOptions::new().create(true).append(true).open(path)
-}
-
-fn write_status_file(path: &FsPath, snapshot: &TaskStatusSnapshot) -> io::Result<()> {
-    write_json_file(path, snapshot)
-}
-
-fn write_json_file<T: Serialize>(path: &FsPath, value: &T) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut file = File::create(path)?;
-    serde_json::to_writer_pretty(&mut file, value)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    file.write_all(b"\n")?;
-    Ok(())
-}
-
-fn read_json_file<T: DeserializeOwned>(path: &FsPath) -> io::Result<T> {
-    let file = File::open(path)?;
-    serde_json::from_reader(file).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
 fn is_active_state(state: TaskState) -> bool {
     matches!(
         state,
@@ -1323,94 +1352,75 @@ fn is_active_state(state: TaskState) -> bool {
     )
 }
 
-fn default_operation_retries() -> u32 {
-    3
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpt::fsm::LeaseState;
 
-fn default_retry_delay_ms() -> u64 {
-    1000
-}
+    fn lease(access: DataAccess) -> ResourceLease {
+        ResourceLease {
+            lease_id: "lease".into(),
+            operation: fpt::fsm::Operation::Backup,
+            read_only: false,
+            job_id: "job".into(),
+            protection_id: "prot".into(),
+            repo_id: "prot".into(),
+            copy_id: "copy".into(),
+            copy_name: "COPY_COMMON_FULL_copy".into(),
+            state: LeaseState::Ready,
+            access: vec![access],
+            limits: Default::default(),
+            created_at_unix: 0,
+            expires_at_unix: 0,
+            retention_until_unix: None,
+        }
+    }
 
-fn default_retry_backoff() -> f64 {
-    1.0
-}
+    #[test]
+    fn local_access_target_is_copy_parent() {
+        let lease = lease(DataAccess::Local {
+            path: PathBuf::from("/srv/fpt/repos/prot/COPY_COMMON_FULL_copy"),
+        });
+        assert_eq!(access_target(&lease).unwrap(), "/srv/fpt/repos/prot");
+    }
 
-fn default_retry_max_delay_ms() -> u64 {
-    1000
-}
+    #[test]
+    fn restore_local_access_target_is_the_copy_root() {
+        let lease = lease(DataAccess::Local {
+            path: PathBuf::from("/srv/fpt/repos/prot/COPY_COMMON_FULL_copy"),
+        });
+        assert_eq!(
+            restore_access_target(&lease).unwrap(),
+            "/srv/fpt/repos/prot/COPY_COMMON_FULL_copy"
+        );
+    }
 
-fn default_scan_temp_dir() -> PathBuf {
-    PathBuf::from("/tmp/fpt/cache")
-}
+    #[test]
+    fn nfs_access_target_includes_sub_path() {
+        let lease = lease(DataAccess::Nfs {
+            host: "10.0.0.1".into(),
+            export: "/srv/fpt".into(),
+            sub_path: "repos/prot".into(),
+            version: 3,
+        });
+        assert_eq!(
+            access_target(&lease).unwrap(),
+            "nfs://10.0.0.1/srv/fpt?sub=repos/prot"
+        );
+    }
 
-fn default_backup_temp_dir() -> PathBuf {
-    PathBuf::from("/tmp/fpt")
-}
-
-fn default_scan_workers() -> usize {
-    8
-}
-
-fn default_scan_writers() -> usize {
-    1
-}
-
-fn default_skip_block_devices() -> bool {
-    true
-}
-
-fn default_shard_num() -> usize {
-    16
-}
-
-fn default_smb_query_buffer_mb() -> u32 {
-    8
-}
-
-fn default_nfs_connections() -> usize {
-    32
-}
-
-fn default_smb_connections() -> usize {
-    4
-}
-
-fn default_job_count() -> usize {
-    4
-}
-
-fn default_worker_count() -> usize {
-    8
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_buffer_size_kb() -> usize {
-    1024
-}
-
-fn default_blob_size_mb() -> u64 {
-    64
-}
-
-fn default_threshold_kb() -> u64 {
-    1024
-}
-
-fn default_aggregate_shards() -> u16 {
-    16
-}
-
-fn default_aggregate_layout() -> AggregateLayoutArg {
-    AggregateLayoutArg::Shard
-}
-
-fn default_backup_format() -> BackupFormatArg {
-    BackupFormatArg::Common
-}
-
-fn default_restore_policy() -> RestorePolicyArg {
-    RestorePolicyArg::Replace
+    #[test]
+    fn smb_access_target_includes_credentials() {
+        let lease = lease(DataAccess::Smb {
+            host: "10.0.0.1".into(),
+            share: "fpt".into(),
+            sub_path: "repos/prot".into(),
+            username: "backup".into(),
+            secret_ref: "literal-password".into(),
+        });
+        assert_eq!(
+            access_target(&lease).unwrap(),
+            "smb://10.0.0.1/fpt/repos/prot?username=backup&password=literal-password"
+        );
+    }
 }

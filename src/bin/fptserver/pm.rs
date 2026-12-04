@@ -1,0 +1,125 @@
+//! ProtectManager REST API.
+
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use fpt::agent::{BackupFormatArg, BackupTaskSpec, TaskRequest};
+use fpt::pm::{CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla};
+
+use super::{spawn_task, ApiError, AppState, CreateTaskResponse};
+
+fn pm(state: &AppState) -> Result<&fpt::pm::PmStore, ApiError> {
+    state
+        .config
+        .pm
+        .as_ref()
+        .ok_or_else(|| ApiError::server("ProtectManager is not enabled"))
+}
+
+pub(super) fn spec_for_protection(protection: &Protection) -> BackupTaskSpec {
+    BackupTaskSpec {
+        source: protection.source.clone(),
+        target: protection.target.clone(),
+        protection_id: Some(protection.id.clone()),
+        retention_secs: protection.retention_secs,
+        format: match protection.format.as_str() {
+            "aggregated" | "aggr" => BackupFormatArg::Aggregated,
+            _ => BackupFormatArg::Common,
+        },
+        ..BackupTaskSpec::default()
+    }
+}
+
+pub(super) async fn create_host(
+    State(state): State<AppState>,
+    Json(request): Json<CreateHost>,
+) -> Result<Json<Host>, ApiError> {
+    pm(&state)?
+        .create_host(request)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn list_hosts(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Host>>, ApiError> {
+    pm(&state)?
+        .list_hosts()
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn create_protection(
+    State(state): State<AppState>,
+    Json(request): Json<CreateProtection>,
+) -> Result<Json<Protection>, ApiError> {
+    pm(&state)?
+        .create_protection(request)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn list_protections(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Protection>>, ApiError> {
+    pm(&state)?
+        .list_protections()
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn create_sla(
+    State(state): State<AppState>,
+    Json(request): Json<CreateSla>,
+) -> Result<Json<Sla>, ApiError> {
+    pm(&state)?
+        .create_sla(request)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn list_slas(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Sla>>, ApiError> {
+    pm(&state)?
+        .list_slas()
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn list_jobs(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<JobRecord>>, ApiError> {
+    pm(&state)?
+        .list_jobs()
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn get_job(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<JobRecord>, ApiError> {
+    pm(&state)?
+        .get_job(&id)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn trigger_protection(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<CreateTaskResponse>, ApiError> {
+    let protection = pm(&state)?
+        .get_protection(&id)
+        .map_err(ApiError::server)?;
+    if !protection.enabled {
+        return Err(ApiError::server("protection is disabled"));
+    }
+    let spec = spec_for_protection(&protection);
+    let snapshot = spawn_task(state, TaskRequest::Backup(spec))
+        .await
+        .map_err(|(code, message)| ApiError::server(format!("{code}: {message}")))?;
+    Ok(Json(super::create_task_response(&snapshot)))
+}

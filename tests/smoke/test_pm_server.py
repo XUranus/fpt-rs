@@ -1,0 +1,166 @@
+"""Smoke test: ProtectManager REST, manual protection backup, and SLA trigger."""
+
+from __future__ import annotations
+
+import json
+import socket
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from _platform import bin_name, skip_unless_linux
+from framework import FptCli
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _request(port: int, method: str, path: str, body: dict | None = None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method=method,
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.load(resp)
+
+
+def _rpc(port: int, method: str, params: dict) -> dict:
+    return _request(
+        port,
+        "POST",
+        "/rpc",
+        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+    )
+
+
+def _wait_task(port: int, task_id: str) -> dict:
+    for _ in range(1200):
+        snap = _rpc(port, "task.get", {"uuid": task_id})
+        if "result" not in snap:
+            raise AssertionError(f"task.get failed: {snap}")
+        state = snap["result"]["state"]
+        if state in ("completed", "failed", "killed", "stopped"):
+            assert state == "completed", snap
+            return snap["result"]
+        time.sleep(0.05)
+    raise AssertionError("task timed out")
+
+
+@skip_unless_linux
+def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
+    server = fptbin / bin_name("fptserver")
+    agent = fptbin / bin_name("fpt-agent")
+    if not server.exists() or not agent.exists():
+        pytest.skip("fptserver/fpt-agent binaries not built")
+
+    fpt = tmp_workspace
+    (fpt.source_dir / "sub").mkdir(parents=True, exist_ok=True)
+    (fpt.source_dir / "a.txt").write_text("hello")
+    (fpt.source_dir / "sub" / "b.txt").write_text("world")
+
+    port = _free_port()
+    runtime = fpt.work_dir / "pm_runtime"
+    fsm_root = fpt.work_dir / "pm_fsm"
+    pm_db = fpt.work_dir / "pm.sqlite"
+    proc = subprocess.Popen(
+        [
+            str(server),
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--runtime-dir", str(runtime),
+            "--fsm-root", str(fsm_root),
+            "--pm-db", str(pm_db),
+            "--gc-interval-secs", "0",
+            "--sla-tick-secs", "1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        for _ in range(200):
+            try:
+                _request(port, "GET", "/health")
+                break
+            except Exception:
+                if proc.poll() is not None:
+                    raise
+                time.sleep(0.05)
+        else:
+            raise AssertionError("server did not start")
+
+        host = _request(
+            port,
+            "POST",
+            "/pm/hosts",
+            {"name": "agent-1", "address": "127.0.0.1", "agent_url": ""},
+        )
+        protection = _request(
+            port,
+            "POST",
+            "/pm/protections",
+            {
+                "host_id": host["id"],
+                "name": "data",
+                "source": str(fpt.source_dir),
+                "target": "/unused",
+                "format": "common",
+                "retention_secs": 0,
+            },
+        )
+        assert _request(port, "GET", "/pm/protections")[0]["id"] == protection["id"]
+
+        manual = _request(port, "POST", f"/pm/protections/{protection['id']}/backup")
+        manual_id = manual["uuid"]
+        _wait_task(port, manual_id)
+
+        for _ in range(100):
+            jobs = _request(port, "GET", "/pm/jobs")
+            manual_jobs = [job for job in jobs if job["id"] == manual_id]
+            if manual_jobs and manual_jobs[0]["state"] == "completed":
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"PM job not completed: {jobs}")
+
+        _request(
+            port,
+            "POST",
+            "/pm/slas",
+            {
+                "protection_id": protection["id"],
+                "interval_secs": 3600,
+                "enabled": True,
+                "start_immediately": True,
+            },
+        )
+        for _ in range(400):
+            jobs = _request(port, "GET", "/pm/jobs")
+            completed = [
+                job for job in jobs
+                if job["protection_id"] == protection["id"] and job["state"] == "completed"
+            ]
+            if len(completed) >= 2:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"SLA did not run a second backup: {jobs}")
+
+        copies = list((fsm_root / "repos" / protection["id"]).glob("COPY_COMMON_FULL_*"))
+        assert len(copies) == 2, copies
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
