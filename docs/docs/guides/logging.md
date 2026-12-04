@@ -192,7 +192,7 @@ Records from other modules (e.g., `fpt::nfs`, `fpt::smb`, the CLI binary itself)
 flowchart LR
     R1["fpt::scanner::engine\nfpt::scanner::metadata"] -->|prefix match| F1["scan.log"]
     R2["fpt::frame::backup_job\nfpt::frame::lifecycle"] -->|prefix match| F2["frame.log"]
-    R3["fpt::backup::aio\nfpt::native::backup"] -->|prefix match| F3["subtask_0.log"]
+    R3["fpt::backup::aio\nfpt::backup::local"] -->|prefix match| F3["subtask_0.log"]
     R4["fpt::nfs::scanner\nfpt::smb::backup"] -->|no match| STDOUT["stdout"]
     R1 & R2 & R3 & R4 -->|always| EXTRA["--log-file\n(catch-all)"]
 ```

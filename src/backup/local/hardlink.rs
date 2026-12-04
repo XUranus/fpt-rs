@@ -56,14 +56,8 @@ impl HardlinkStats {
     }
 }
 
-/// A serializable snapshot of hardlink statistics.
-#[derive(Debug, Clone, Default)]
-pub struct HardlinkStatsSnapshot {
-    pub groups_processed: u64,
-    pub hardlinks_created: u64,
-    pub hardlinks_failed: u64,
-    pub files_skipped: u64,
-}
+/// A serializable snapshot of phase statistics.
+pub type HardlinkStatsSnapshot = crate::core::stats::HardlinkPhaseStats;
 
 /// Represents a group of hardlinked files sharing the same inode.
 #[derive(Debug)]

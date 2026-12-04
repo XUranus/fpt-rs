@@ -54,14 +54,8 @@ impl MtimeStats {
     }
 }
 
-/// A serializable snapshot of mtime statistics.
-#[derive(Debug, Clone, Default)]
-pub struct MtimeStatsSnapshot {
-    pub dirs_processed: u64,
-    pub dirs_restored: u64,
-    pub dirs_failed: u64,
-    pub dirs_skipped: u64,
-}
+/// A serializable snapshot of phase statistics.
+pub type MtimeStatsSnapshot = crate::core::stats::MtimePhaseStats;
 
 /// Processes the mtime control file and restores directory timestamps.
 ///

@@ -276,7 +276,7 @@ pub fn start(self) -> Result<RunningBackup, BackupError> {
         return Ok(Self::running_backup(self.option, stats, terminate_handle, terminate_indicator));
     }
     // BIO path: local-to-local uses blocking threads
-    let terminate_handle = crate::native::backup::spawn_local_backup_pipeline(/* ... */);
+    let terminate_handle = crate::backup::local::spawn_local_backup_pipeline(/* ... */);
     Ok(Self::running_backup(self.option, stats, terminate_handle, terminate_indicator))
 }
 ```

@@ -2,19 +2,14 @@
 
 use std::path::Path;
 
-use log::{debug, error, info, warn};
+use log::{debug, error, warn};
 
-use crate::core::control_files::find_primary_control_file;
-use crate::scanner::metadata::{HardlinkControlFileReader, HardlinkEntry};
+use crate::backup::phase_runner::{run_hardlink_phase, HardlinkPhaseOps};
+use crate::core::stats::HardlinkPhaseStats;
 use crate::smb::SmbLocation;
 
-#[derive(Debug, Default, Clone)]
-pub struct SmbHardlinkStats {
-    pub groups_processed: u64,
-    pub hardlinks_created: u64,
-    pub hardlinks_failed: u64,
-    pub files_skipped: u64,
-}
+/// Phase statistics for this transport.
+pub type SmbHardlinkStats = crate::core::stats::HardlinkPhaseStats;
 
 pub async fn run_smb_hardlink_phase(
     ctrl_dir: &Path,
@@ -22,104 +17,77 @@ pub async fn run_smb_hardlink_phase(
     target_prefix: &str,
     location: &SmbLocation,
 ) -> SmbHardlinkStats {
-    let mut stats = SmbHardlinkStats::default();
-    let Some(ctrl_path) = find_primary_control_file(ctrl_dir, "hardlink") else {
-        info!("SMB hardlink phase: no hardlink control file found, skipping");
-        return stats;
-    };
-
     let client = match crate::smb::connect_client(location).await {
         Ok(client) => client,
         Err(e) => {
-            error!("SMB hardlink phase: connect failed: {e}");
-            return stats;
+            log::error!("SMB hardlink phase: connect failed: {e}");
+            return SmbHardlinkStats::default();
         }
     };
 
-    let reader = match HardlinkControlFileReader::open(&ctrl_path) {
-        Ok(r) => r,
-        Err(e) => {
-            error!("SMB hardlink phase: cannot open hardlink control file: {e}");
-            let _ = client.close().await;
-            return stats;
-        }
+    let ops = SmbHardlinkOps {
+        client: &client,
+        location,
     };
-
-    let mut current_files: Vec<String> = Vec::new();
-    for entry_result in reader {
-        let entry = match entry_result {
-            Ok(e) => e,
-            Err(e) => {
-                warn!("SMB hardlink phase: read error: {e}");
-                continue;
-            }
-        };
-
-        match entry {
-            HardlinkEntry::Inode(_) => {
-                if !current_files.is_empty() {
-                    process_group(
-                        &client,
-                        source_dir_base,
-                        target_prefix,
-                        location,
-                        &current_files,
-                        &mut stats,
-                    )
-                    .await;
-                    current_files.clear();
-                }
-                stats.groups_processed += 1;
-            }
-            HardlinkEntry::File(f) => current_files.push(f.path),
-        }
-    }
-
-    if !current_files.is_empty() {
-        process_group(
-            &client,
-            source_dir_base,
-            target_prefix,
-            location,
-            &current_files,
-            &mut stats,
-        )
-        .await;
-    }
+    let stats = run_hardlink_phase(
+        "SMB",
+        ctrl_dir,
+        source_dir_base,
+        target_prefix,
+        &ops,
+    )
+    .await;
 
     if let Err(e) = client.close().await {
         warn!("SMB hardlink phase: client close failed: {e}");
     }
-
-    info!(
-        "SMB hardlink phase complete: {} created, {} failed, {} skipped",
-        stats.hardlinks_created, stats.hardlinks_failed, stats.files_skipped
-    );
     stats
+}
+
+struct SmbHardlinkOps<'a> {
+    client: &'a smb_client::Client,
+    location: &'a SmbLocation,
+}
+
+impl HardlinkPhaseOps for SmbHardlinkOps<'_> {
+    async fn link_group(
+        &self,
+        label: &str,
+        target_paths: &[String],
+        stats: &mut HardlinkPhaseStats,
+    ) {
+        process_group(
+            self.client,
+            self.location,
+            label,
+            target_paths,
+            stats,
+        )
+        .await;
+    }
 }
 
 async fn process_group(
     client: &smb_client::Client,
-    source_dir_base: &Path,
-    target_prefix: &str,
     location: &SmbLocation,
+    label: &str,
     files: &[String],
-    stats: &mut SmbHardlinkStats,
+    stats: &mut HardlinkPhaseStats,
 ) {
     if files.is_empty() {
         return;
     }
 
-    let primary_rel = crate::smb::target_relative_path(source_dir_base, target_prefix, &files[0]);
-    let primary_unc = match crate::smb::relative_unc_path(location, &primary_rel) {
+    let primary_rel = &files[0];
+    let primary_unc = match crate::smb::relative_unc_path(location, primary_rel) {
         Ok(unc) => unc,
         Err(e) => {
-            error!("SMB hardlink: invalid primary path {}: {}", files[0], e);
+            error!("{label} hardlink: invalid primary path {primary_rel}: {e}");
             stats.hardlinks_failed += files.len().saturating_sub(1) as u64;
             return;
         }
     };
-    let primary_share_path = crate::smb::share_relative_path(location, &primary_rel);
+    let primary_share_path = crate::smb::share_relative_path(location, primary_rel);
 
     let access = smb_client::FileAccessMask::new().with_generic_all(true);
     let open_args = smb_client::FileCreateArgs::make_open_existing(access);
@@ -128,23 +96,21 @@ async fn process_group(
             smb_client::Resource::File(file) => file,
             other => {
                 let _ = crate::smb::close_resource(other).await;
-                warn!("SMB hardlink: primary {} is not a file", primary_unc);
+                warn!("{label} hardlink: primary {primary_unc} is not a file");
                 stats.hardlinks_failed += files.len().saturating_sub(1) as u64;
                 return;
             }
         },
         Err(e) => {
-            warn!("SMB hardlink: cannot open primary {}: {}", primary_unc, e);
+            warn!("{label} hardlink: cannot open primary {primary_unc}: {e}");
             stats.hardlinks_failed += files.len().saturating_sub(1) as u64;
             return;
         }
     };
     stats.files_skipped += 1;
 
-    for secondary_path in files.iter().skip(1) {
-        let secondary_rel =
-            crate::smb::target_relative_path(source_dir_base, target_prefix, secondary_path);
-        let share_path = crate::smb::share_relative_path(location, &secondary_rel);
+    for secondary_rel in files.iter().skip(1) {
+        let share_path = crate::smb::share_relative_path(location, secondary_rel);
         let link_info = smb_client::FileLinkInformation {
             replace_if_exists: false.into(),
             file_name: share_path.as_str().into(),
@@ -152,13 +118,12 @@ async fn process_group(
 
         match primary.set_info(link_info).await {
             Ok(()) => {
-                debug!("SMB hardlink {} -> {}", share_path, primary_share_path);
+                debug!("{label} hardlink {share_path} -> {primary_share_path}");
                 stats.hardlinks_created += 1;
             }
             Err(e) => {
                 error!(
-                    "SMB hardlink {} -> {}: {}",
-                    share_path, primary_share_path, e
+                    "{label} hardlink {share_path} -> {primary_share_path}: {e}"
                 );
                 stats.hardlinks_failed += 1;
             }
@@ -166,6 +131,6 @@ async fn process_group(
     }
 
     if let Err(e) = primary.close().await {
-        warn!("SMB hardlink: close primary {} failed: {}", primary_unc, e);
+        warn!("{label} hardlink: close primary {primary_unc} failed: {e}");
     }
 }

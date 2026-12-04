@@ -10,23 +10,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use log::{debug, error, info, warn};
+use log::{debug, error, warn};
 use nfs3_client::nfs3_types::nfs3::{diropargs3, filename3, nfs_fh3, LINK3args, Nfs3Result};
 
-use crate::core::control_files::find_primary_control_file;
+use crate::backup::phase_runner::{run_hardlink_phase, HardlinkPhaseOps};
 use crate::nfs::backup::reader::{resolve_path, FileHandleCache};
 use crate::nfs::backup::writer::{get_or_create_dir, DirHandleCache};
 use crate::nfs::connection::NfsConnectionPool;
-use crate::scanner::metadata::{HardlinkControlFileReader, HardlinkEntry};
+use crate::core::stats::HardlinkPhaseStats;
 
-/// Statistics for the NFS hardlink phase.
-#[derive(Debug, Default, Clone)]
-pub struct NfsHardlinkStats {
-    pub groups_processed: u64,
-    pub hardlinks_created: u64,
-    pub hardlinks_failed: u64,
-    pub files_skipped: u64,
-}
+/// Phase statistics for this transport.
+pub type NfsHardlinkStats = crate::core::stats::HardlinkPhaseStats;
 
 /// Run the NFS hardlink phase.
 ///
@@ -41,82 +35,40 @@ pub async fn run_nfs_hardlink_phase(
     src_cache: FileHandleCache,
     dst_dir_cache: DirHandleCache,
 ) -> NfsHardlinkStats {
-    let mut stats = NfsHardlinkStats::default();
-    let Some(ctrl_path) = find_primary_control_file(ctrl_dir, "hardlink") else {
-        info!("NFS hardlink phase: no hardlink control file found, skipping");
-        return stats;
+    let ops = NfsHardlinkOps {
+        root_fh: pool.root_fh(),
+        pool: &pool,
+        src_cache: &src_cache,
+        dst_dir_cache: &dst_dir_cache,
     };
+    run_hardlink_phase("NFS", ctrl_dir, source_dir_base, target_prefix, &ops).await
+}
 
-    info!("NFS hardlink phase: processing {:?}", ctrl_path);
+struct NfsHardlinkOps<'a> {
+    pool: &'a NfsConnectionPool,
+    src_cache: &'a FileHandleCache,
+    dst_dir_cache: &'a DirHandleCache,
+    root_fh: nfs_fh3,
+}
 
-    let root_fh = pool.root_fh();
-
-    let reader = match HardlinkControlFileReader::open(&ctrl_path) {
-        Ok(r) => r,
-        Err(e) => {
-            error!("NFS hardlink phase: cannot open hardlink control file: {e}");
-            return stats;
-        }
-    };
-
-    // The control file interleaves Inode and File entries.
-    // Accumulate files per inode group and process on next Inode or at end.
-    let mut current_files: Vec<String> = Vec::new();
-
-    for entry_result in reader {
-        let entry = match entry_result {
-            Ok(e) => e,
-            Err(e) => {
-                warn!("NFS hardlink phase: read error: {e}");
-                continue;
-            }
-        };
-
-        match entry {
-            HardlinkEntry::Inode(_) => {
-                // Process the previous group (if any) before starting a new one.
-                if !current_files.is_empty() {
-                    process_group(
-                        &pool,
-                        &src_cache,
-                        &dst_dir_cache,
-                        &root_fh,
-                        source_dir_base,
-                        target_prefix,
-                        &current_files,
-                        &mut stats,
-                    )
-                    .await;
-                    current_files.clear();
-                }
-                stats.groups_processed += 1;
-            }
-            HardlinkEntry::File(f) => {
-                current_files.push(f.path);
-            }
-        }
-    }
-
-    // Process the last group.
-    if !current_files.is_empty() {
+impl HardlinkPhaseOps for NfsHardlinkOps<'_> {
+    async fn link_group(
+        &self,
+        label: &str,
+        target_paths: &[String],
+        stats: &mut HardlinkPhaseStats,
+    ) {
         process_group(
-            &pool,
-            &src_cache,
-            &dst_dir_cache,
-            &root_fh,
-            source_dir_base,
-            target_prefix,
-            &current_files,
-            &mut stats,
+            self.pool,
+            self.src_cache,
+            self.dst_dir_cache,
+            &self.root_fh,
+            label,
+            target_paths,
+            stats,
         )
         .await;
     }
-
-    info!(
-        "NFS hardlink phase complete: {} created, {} failed, {} skipped",
-        stats.hardlinks_created, stats.hardlinks_failed, stats.files_skipped
-    );
-    stats
 }
 
 /// Process one inode group: resolve the primary file handle then create `link`
@@ -126,8 +78,7 @@ async fn process_group(
     src_cache: &FileHandleCache,
     dst_dir_cache: &DirHandleCache,
     root_fh: &nfs_fh3,
-    source_dir_base: &Path,
-    target_prefix: &str,
+    label: &str,
     files: &[String],
     stats: &mut NfsHardlinkStats,
 ) {
@@ -136,12 +87,11 @@ async fn process_group(
     }
 
     // The first file is the primary (already backed up in the copy phase).
-    let primary_nfs =
-        crate::path_util::target_relative_path(source_dir_base, target_prefix, &files[0]);
+    let primary_nfs = &files[0];
     let primary_fh = match resolve_path(pool, src_cache, &primary_nfs, root_fh).await {
         Ok(fh) => fh,
         Err(e) => {
-            warn!("NFS hardlink: cannot resolve primary {primary_nfs}: {e}");
+            warn!("{label} hardlink: cannot resolve primary {primary_nfs}: {e}");
             stats.hardlinks_failed += (files.len() - 1) as u64;
             stats.files_skipped += 1;
             return;
@@ -151,14 +101,13 @@ async fn process_group(
 
     // Create hard links for secondary files.
     for secondary_path in files.iter().skip(1) {
-        let nfs_path =
-            crate::path_util::target_relative_path(source_dir_base, target_prefix, secondary_path);
-        let (parent, link_name) = split_path(&nfs_path);
+        let nfs_path = secondary_path;
+        let (parent, link_name) = split_path(nfs_path);
 
         let parent_fh = match get_or_create_dir(pool, dst_dir_cache, &parent, root_fh).await {
             Ok(fh) => fh,
             Err(e) => {
-                error!("NFS hardlink: mkdir {parent}: {e}");
+                error!("{label} hardlink: mkdir {parent}: {e}");
                 stats.hardlinks_failed += 1;
                 continue;
             }
@@ -178,15 +127,15 @@ async fn process_group(
 
         match link_res {
             Ok(Nfs3Result::Ok(_)) => {
-                debug!("NFS link {nfs_path} -> {primary_nfs}");
+                debug!("{label} link {nfs_path} -> {primary_nfs}");
                 stats.hardlinks_created += 1;
             }
             Ok(Nfs3Result::Err((stat, _))) => {
-                error!("NFS link {nfs_path}: NFS error {stat}");
+                error!("{label} link {nfs_path}: NFS error {stat}");
                 stats.hardlinks_failed += 1;
             }
             Err(e) => {
-                error!("NFS link {nfs_path}: {e}");
+                error!("{label} link {nfs_path}: {e}");
                 stats.hardlinks_failed += 1;
             }
         }

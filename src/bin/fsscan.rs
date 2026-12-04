@@ -5,7 +5,7 @@ use clap::Parser;
 use fpt::cli::location::{parse_data_location, LocationParseOptions};
 use fpt::failure::{failure_file_path, FailureLogConfig, FailureLogFormat, RetryPolicy};
 use fpt::frame::DataLocation;
-use fpt::native::Scanner;
+use fpt::local::Scanner;
 use fpt::scanner::{ScanOption, ScanPathFilterSet};
 
 /// Fpt Filesystem Scanner

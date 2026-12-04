@@ -15,6 +15,8 @@ pub(crate) mod copy_block;
 pub(crate) mod copy_plan;
 pub(crate) mod fcb;
 pub(crate) mod local;
+#[cfg(any(feature = "nfs", feature = "smb"))]
+pub(crate) mod phase_runner;
 pub(crate) mod stats;
 
 // Re-export snapshot types used in RunningBackup fields

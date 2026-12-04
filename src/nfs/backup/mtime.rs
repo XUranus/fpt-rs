@@ -1,36 +1,22 @@
 //! NFS mtime phase for the AIO pipeline.
-//!
-//! Reads the same mtime control file as the BIO mtime phase and restores
-//! directory modification times on the NFS target using `setattr` RPCs with
-//! `SET_TO_CLIENT_TIME`.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use log::{debug, error, info, warn};
 use nfs3_client::nfs3_types::nfs3::{
     nfstime3, sattr3, sattrguard3, set_atime, set_gid3, set_mode3, set_mtime, set_size3, set_uid3,
     Nfs3Result, SETATTR3args,
 };
 
-use crate::core::control_files::find_primary_control_file;
+use crate::backup::phase_runner::{run_mtime_phase, MtimeOutcome, MtimePhaseOps};
 use crate::nfs::backup::reader::{resolve_path, FileHandleCache};
 use crate::nfs::connection::NfsConnectionPool;
-use crate::scanner::metadata::MtimeControlFileReader;
+use crate::scanner::metadata::MtimeDirEntry;
 
-/// Statistics for the NFS mtime phase.
-#[derive(Debug, Default, Clone)]
-pub struct NfsMtimeStats {
-    pub dirs_processed: u64,
-    pub dirs_restored: u64,
-    pub dirs_failed: u64,
-    pub dirs_skipped: u64,
-}
+/// Phase statistics for this transport.
+pub type NfsMtimeStats = crate::core::stats::MtimePhaseStats;
 
 /// Run the NFS mtime phase.
-///
-/// Reads the mtime control file from `ctrl_dir` and calls `setattr` with `SET_TO_CLIENT_TIME`
-/// on each directory's NFS target path to restore the original mtime.
 pub async fn run_nfs_mtime_phase(
     ctrl_dir: &Path,
     source_dir_base: &Path,
@@ -38,50 +24,26 @@ pub async fn run_nfs_mtime_phase(
     pool: Arc<NfsConnectionPool>,
     dir_cache: FileHandleCache,
 ) -> NfsMtimeStats {
-    let mut stats = NfsMtimeStats::default();
-    let Some(ctrl_path) = find_primary_control_file(ctrl_dir, "mtime") else {
-        info!("NFS mtime phase: no mtime control file found, skipping");
-        return stats;
+    let ops = NfsMtimeOps {
+        root_fh: pool.root_fh(),
+        pool: &pool,
+        dir_cache: &dir_cache,
     };
+    run_mtime_phase("NFS", ctrl_dir, source_dir_base, target_prefix, &ops).await
+}
 
-    info!("NFS mtime phase: processing {:?}", ctrl_path);
+struct NfsMtimeOps<'a> {
+    pool: &'a NfsConnectionPool,
+    dir_cache: &'a FileHandleCache,
+    root_fh: nfs3_client::nfs3_types::nfs3::nfs_fh3,
+}
 
-    let root_fh = pool.root_fh();
-
-    let reader = match MtimeControlFileReader::open(&ctrl_path) {
-        Ok(r) => r,
-        Err(e) => {
-            error!("NFS mtime phase: cannot open mtime control file: {e}");
-            return stats;
-        }
-    };
-
-    for entry_result in reader {
-        let entry = match entry_result {
-            Ok(e) => e,
-            Err(e) => {
-                warn!("NFS mtime phase: read error: {e}");
-                stats.dirs_failed += 1;
-                continue;
-            }
-        };
-
-        stats.dirs_processed += 1;
-        let nfs_path =
-            crate::path_util::target_relative_path(source_dir_base, target_prefix, &entry.path);
-
-        let dir_fh = match resolve_path(&pool, &dir_cache, &nfs_path, &root_fh).await {
+impl MtimePhaseOps for NfsMtimeOps<'_> {
+    async fn restore_mtime(&self, path: &str, entry: &MtimeDirEntry) -> MtimeOutcome {
+        let dir_fh = match resolve_path(self.pool, self.dir_cache, path, &self.root_fh).await {
             Ok(fh) => fh,
-            Err(e) => {
-                warn!("NFS mtime: cannot resolve {nfs_path}: {e}");
-                stats.dirs_skipped += 1;
-                continue;
-            }
+            Err(e) => return MtimeOutcome::Skipped(e.to_string()),
         };
-
-        // `MtimeDirEntry.mtime` is u64; nfstime3.seconds is u32.
-        // Truncate to u32 (year 2106 safe).
-        let mtime_secs = entry.mtime as u32;
 
         let new_attrs = sattr3 {
             mode: set_mode3::Some(entry.mode),
@@ -93,13 +55,13 @@ pub async fn run_nfs_mtime_phase(
                 nseconds: 0,
             }),
             mtime: set_mtime::SET_TO_CLIENT_TIME(nfstime3 {
-                seconds: mtime_secs,
+                seconds: entry.mtime as u32,
                 nseconds: 0,
             }),
         };
 
         let res = {
-            let mut conn = pool.acquire().await;
+            let mut conn = self.pool.acquire().await;
             conn.setattr(&SETATTR3args {
                 object: dir_fh,
                 new_attributes: new_attrs,
@@ -109,24 +71,11 @@ pub async fn run_nfs_mtime_phase(
         };
 
         match res {
-            Ok(Nfs3Result::Ok(_)) => {
-                debug!("NFS mtime restored: {nfs_path}");
-                stats.dirs_restored += 1;
-            }
+            Ok(Nfs3Result::Ok(_)) => MtimeOutcome::Restored,
             Ok(Nfs3Result::Err((stat, _))) => {
-                error!("NFS setattr mtime {nfs_path}: NFS error {stat}");
-                stats.dirs_failed += 1;
+                MtimeOutcome::Failed(format!("NFS error {stat}"))
             }
-            Err(e) => {
-                error!("NFS setattr mtime {nfs_path}: {e}");
-                stats.dirs_failed += 1;
-            }
+            Err(e) => MtimeOutcome::Failed(e.to_string()),
         }
     }
-
-    info!(
-        "NFS mtime phase complete: {} restored, {} failed, {} skipped",
-        stats.dirs_restored, stats.dirs_failed, stats.dirs_skipped
-    );
-    stats
 }

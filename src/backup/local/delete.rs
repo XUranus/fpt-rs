@@ -58,15 +58,8 @@ impl DeleteStats {
     }
 }
 
-/// A serializable snapshot of delete statistics.
-#[derive(Debug, Clone, Default)]
-pub struct DeleteStatsSnapshot {
-    pub entries_processed: u64,
-    pub files_deleted: u64,
-    pub dirs_deleted: u64,
-    pub entries_failed: u64,
-    pub entries_skipped: u64,
-}
+/// A serializable snapshot of phase statistics.
+pub type DeleteStatsSnapshot = crate::core::stats::DeletePhaseStats;
 
 /// Processes the delete control file and removes entries from target.
 ///

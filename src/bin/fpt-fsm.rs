@@ -6,6 +6,7 @@ use fpt::fsm::{
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about = "Fpt standalone Filesystem Manager")]
@@ -111,8 +112,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .state_dir
         .clone()
         .unwrap_or_else(|| cli.root.join(".fsm"));
-    let mut fsm = FsManager::persistent(backend, state_dir)?
-        .with_capacity_policy(capacity_policy(&cli));
+    let mut fsm =
+        FsManager::persistent(backend, state_dir)?.with_capacity_policy(capacity_policy(&cli));
     if let Some(mount) = &cli.project_quota_mount {
         fsm = fsm.with_project_quota(fpt::fsm::ProjectQuota::new(mount));
     }
@@ -141,11 +142,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut fsm_routes = fpt::fsm::http::router(fsm.clone());
-    if let Some(auth) = fpt::auth::Auth::from_sources(
-        cli.token.clone(),
-        cli.tokens_file.as_deref(),
-    )?
-    .map(std::sync::Arc::new)
+    if let Some(auth) =
+        fpt::auth::Auth::from_sources(cli.token.clone(), cli.tokens_file.as_deref())?
+            .map(std::sync::Arc::new)
     {
         fsm_routes = fsm_routes.layer(middleware::from_fn_with_state(
             auth,
@@ -215,7 +214,7 @@ fn capacity_policy(cli: &Cli) -> CapacityPolicy {
 fn build_backend(cli: &Cli) -> Result<ManagedBackend, Box<dyn std::error::Error>> {
     let root = &cli.root;
     Ok(match cli.backend {
-        BackendArg::Dir => ManagedBackend::Dir(DirBackend::new(root)?),
+        BackendArg::Dir => Arc::new(DirBackend::new(root)?),
         BackendArg::Nfs => {
             let host = cli
                 .nfs_host
@@ -226,7 +225,7 @@ fn build_backend(cli: &Cli) -> Result<ManagedBackend, Box<dyn std::error::Error>
             config.options = cli.nfs_options.clone();
             config.exports_file = cli.exports_file.clone();
             config.manage_exports = !cli.nfs_no_manage_exports;
-            ManagedBackend::Nfs(NfsExportBackend::new(root, config)?)
+            Arc::new(NfsExportBackend::new(root, config)?)
         }
         BackendArg::Smb => {
             let host = cli
@@ -239,7 +238,7 @@ fn build_backend(cli: &Cli) -> Result<ManagedBackend, Box<dyn std::error::Error>
             config.force_user = cli.smb_force_user.clone();
             config.password_ref = cli.smb_password_ref.clone();
             config.manage_share = !cli.smb_no_manage_share;
-            ManagedBackend::Smb(SmbShareBackend::new(root, config)?)
+            Arc::new(SmbShareBackend::new(root, config)?)
         }
         BackendArg::Qcow2 => {
             let access = match cli.image_access {
@@ -272,17 +271,14 @@ fn build_backend(cli: &Cli) -> Result<ManagedBackend, Box<dyn std::error::Error>
             };
             let config = Qcow2Config {
                 image_format: cli.image_format.clone(),
-                virtual_size_bytes: cli
-                    .image_size_gb
-                    .max(1)
-                    .saturating_mul(1024 * 1024 * 1024),
+                virtual_size_bytes: cli.image_size_gb.max(1).saturating_mul(1024 * 1024 * 1024),
                 fs_type: cli.image_fs.clone(),
                 mount_options: cli.image_mount_options.clone(),
                 manage_volumes: !cli.image_no_manage,
                 nbd_device: None,
                 access,
             };
-            ManagedBackend::Qcow2(Qcow2Backend::new(root, config)?)
+            Arc::new(Qcow2Backend::new(root, config)?)
         }
     })
 }

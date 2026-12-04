@@ -215,7 +215,7 @@ impl ScannerConfig {
 #[derive(Debug)]
 pub enum LocalScanError {
     Enqueue(String),
-    Start(crate::native::ScanError),
+    Start(crate::local::ScanError),
 }
 
 impl fmt::Display for LocalScanError {
@@ -229,8 +229,8 @@ impl fmt::Display for LocalScanError {
 
 impl std::error::Error for LocalScanError {}
 
-impl From<crate::native::ScanError> for LocalScanError {
-    fn from(e: crate::native::ScanError) -> Self {
+impl From<crate::local::ScanError> for LocalScanError {
+    fn from(e: crate::local::ScanError) -> Self {
         LocalScanError::Start(e)
     }
 }
@@ -266,7 +266,7 @@ impl FileScanner for LocalFileScanner {
         let scan_option = self
             .config
             .to_scan_option(self.source.clone(), "/", "local");
-        let mut scanner = crate::native::Scanner::new(scan_option);
+        let mut scanner = crate::local::Scanner::new(scan_option);
         scanner
             .enqueue_path(self.source.clone())
             .map_err(|e| LocalScanError::Enqueue(e.to_string()))?;

@@ -262,7 +262,7 @@ impl BackupTask {
             crate::backup::aio::orchestrator::spawn_backup(...);
         } else {
             // Use native local pipeline
-            crate::native::backup::spawn_local_backup_pipeline(...);
+            crate::backup::local::spawn_local_backup_pipeline(...);
         }
     }
 }

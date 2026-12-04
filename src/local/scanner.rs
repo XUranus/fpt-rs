@@ -25,7 +25,7 @@ use std::{
 
 use crate::{
     failure::FailureItemType,
-    native::fstat,
+    local::fstat,
     scanner::{
         engine::common::record_scan_failure,
         filter::logical_path_from_physical,

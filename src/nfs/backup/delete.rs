@@ -1,37 +1,21 @@
 //! NFS delete phase for the AIO pipeline.
-//!
-//! Reads the same delete control file as the BIO delete phase and removes
-//! the corresponding files and directories from the NFS target using `remove`
-//! and `rmdir` RPCs.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use log::{debug, error, info, warn};
 use nfs3_client::nfs3_types::nfs3::{
     diropargs3, filename3, nfs_fh3, nfsstat3, Nfs3Result, REMOVE3args, RMDIR3args,
 };
 
-use crate::core::control_files::find_primary_control_file;
+use crate::backup::phase_runner::{run_delete_phase, DeletePhaseOps};
 use crate::nfs::backup::reader::{resolve_path, FileHandleCache};
 use crate::nfs::connection::NfsConnectionPool;
 use crate::nfs::error::NfsError;
-use crate::scanner::metadata::{DeleteControlFileReader, DeleteEntryType};
 
-/// Statistics for the NFS delete phase.
-#[derive(Debug, Default, Clone)]
-pub struct NfsDeleteStats {
-    pub entries_processed: u64,
-    pub files_deleted: u64,
-    pub dirs_deleted: u64,
-    pub entries_failed: u64,
-    pub entries_skipped: u64,
-}
+/// Phase statistics for this transport.
+pub type NfsDeleteStats = crate::core::stats::DeletePhaseStats;
 
 /// Run the NFS delete phase.
-///
-/// Reads the delete control file from `ctrl_dir` and calls `remove` / `rmdir` on the NFS target
-/// for each entry whose source path (relative to `source_dir_base`) exists.
 pub async fn run_nfs_delete_phase(
     ctrl_dir: &Path,
     source_dir_base: &Path,
@@ -39,92 +23,35 @@ pub async fn run_nfs_delete_phase(
     pool: Arc<NfsConnectionPool>,
     dir_cache: FileHandleCache,
 ) -> NfsDeleteStats {
-    let mut stats = NfsDeleteStats::default();
-    let Some(delete_ctrl_path) = find_primary_control_file(ctrl_dir, "delete") else {
-        info!("NFS delete phase: no delete control file found, skipping");
-        return stats;
+    let ops = NfsDeleteOps {
+        root_fh: pool.root_fh(),
+        pool: &pool,
+        dir_cache: &dir_cache,
     };
+    run_delete_phase("NFS", ctrl_dir, source_dir_base, target_prefix, &ops).await
+}
 
-    info!("NFS delete phase: processing {:?}", delete_ctrl_path);
+struct NfsDeleteOps<'a> {
+    pool: &'a NfsConnectionPool,
+    dir_cache: &'a FileHandleCache,
+    root_fh: nfs_fh3,
+}
 
-    let root_fh = pool.root_fh();
-
-    let reader = match DeleteControlFileReader::open(&delete_ctrl_path) {
-        Ok(r) => r,
-        Err(e) => {
-            error!("NFS delete phase: failed to open delete control file: {e}");
-            return stats;
-        }
-    };
-
-    // Collect entries; delete files first, then directories deepest-first.
-    let mut file_paths: Vec<String> = Vec::new();
-    let mut dir_paths: Vec<String> = Vec::new();
-
-    for entry_result in reader {
-        let entry = match entry_result {
-            Ok(e) => e,
-            Err(e) => {
-                warn!("NFS delete phase: read error: {e}");
-                stats.entries_failed += 1;
-                continue;
-            }
-        };
-        stats.entries_processed += 1;
-        match entry.entry_type {
-            DeleteEntryType::File => file_paths.push(entry.path),
-            DeleteEntryType::Dir => dir_paths.push(entry.path),
-        }
+impl DeletePhaseOps for NfsDeleteOps<'_> {
+    async fn delete_file(&self, path: &str) -> Result<bool, String> {
+        delete_file(self.pool, self.dir_cache, &self.root_fh, path)
+            .await
+            .map_err(|e| e.to_string())
     }
 
-    // Delete files.
-    for path_str in &file_paths {
-        let nfs_path =
-            crate::path_util::target_relative_path(source_dir_base, target_prefix, path_str);
-        match delete_file(&pool, &dir_cache, &root_fh, &nfs_path).await {
-            Ok(true) => {
-                debug!("NFS deleted file {nfs_path}");
-                stats.files_deleted += 1;
-            }
-            Ok(false) => {
-                stats.entries_skipped += 1;
-            }
-            Err(e) => {
-                error!("NFS delete file {nfs_path}: {e}");
-                stats.entries_failed += 1;
-            }
-        }
+    async fn delete_dir(&self, path: &str) -> Result<bool, String> {
+        delete_dir(self.pool, self.dir_cache, &self.root_fh, path)
+            .await
+            .map_err(|e| e.to_string())
     }
-
-    // Delete directories deepest-first (reverse sort).
-    dir_paths.sort_by(|a, b| b.cmp(a));
-    for path_str in &dir_paths {
-        let nfs_path =
-            crate::path_util::target_relative_path(source_dir_base, target_prefix, path_str);
-        match delete_dir(&pool, &dir_cache, &root_fh, &nfs_path).await {
-            Ok(true) => {
-                debug!("NFS deleted dir {nfs_path}");
-                stats.dirs_deleted += 1;
-            }
-            Ok(false) => {
-                stats.entries_skipped += 1;
-            }
-            Err(e) => {
-                error!("NFS delete dir {nfs_path}: {e}");
-                stats.entries_failed += 1;
-            }
-        }
-    }
-
-    info!(
-        "NFS delete phase complete: {} files, {} dirs deleted, {} failed, {} skipped",
-        stats.files_deleted, stats.dirs_deleted, stats.entries_failed, stats.entries_skipped
-    );
-    stats
 }
 
 /// Remove a regular file via the NFS `remove` RPC.
-/// Returns `Ok(true)` if removed, `Ok(false)` if not found (NFS3ERR_NOENT).
 async fn delete_file(
     pool: &NfsConnectionPool,
     dir_cache: &FileHandleCache,
@@ -151,7 +78,6 @@ async fn delete_file(
 }
 
 /// Remove a directory via the NFS `rmdir` RPC.
-/// Returns `Ok(true)` if removed, `Ok(false)` if not found.
 async fn delete_dir(
     pool: &NfsConnectionPool,
     dir_cache: &FileHandleCache,

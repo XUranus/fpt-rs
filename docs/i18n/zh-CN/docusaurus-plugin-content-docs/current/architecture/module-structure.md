@@ -6,7 +6,7 @@ description: fpt-rs 代码库的详细模块树和职责映射，包含实际文
 
 # 模块结构
 
-本文档描述了 fpt-rs 的模块树，解释了每个模块的角色以及三个传输模块（native、NFS、SMB）如何形成对称的可插拔架构。所有行数来自实际源码。
+本文档描述了 fpt-rs 的模块树，解释了每个模块的角色以及三个传输模块（local、NFS、SMB）如何形成对称的可插拔架构。所有行数来自实际源码。
 
 ## Crate 根 (`src/lib.rs`)
 
@@ -17,7 +17,7 @@ pub mod backup;
 pub mod failure;
 pub mod frame;
 pub mod logging;
-pub mod native;
+pub mod local;
 pub use utility::path_util;
 pub mod scanner;
 pub mod utility;
@@ -29,7 +29,7 @@ pub mod nfs;
 pub mod smb;
 ```
 
-总代码库约 **32,588 行** Rust 代码。
+总代码库约 **45,725 行** Rust 代码。
 
 ## 模块树
 
@@ -59,7 +59,7 @@ graph TD
         FR_REPO["repo.rs (196 行)<br/>RepoLayout"]
     end
 
-    subgraph NATIVE["native/ (src/native.rs, 215 行)"]
+    subgraph NATIVE["local/ (src/local.rs, 215 行)"]
         NT_SCANNER["scanner.rs (511 行)<br/>LocalFileScanner"]
     end
 
@@ -123,7 +123,7 @@ graph TD
 
 ### 传输模块
 
-三个传输模块（`native/`、`nfs/`、`smb/`）在结构上是**对称的**。每个都提供：
+三个传输模块（`local/`、`nfs/`、`smb/`）在结构上是**对称的**。每个都提供：
 
 - 相同的 `scanner/` + `backup/` 内部布局。
 - 相同的 trait 实现。
@@ -131,7 +131,7 @@ graph TD
 
 | 传输 | 扫描器 | SourceReader | TargetWriter | PostCopyPhases | RestoreOps |
 |-----------|---------|-------------|-------------|----------------|------------|
-| `native/` | `LocalFileScanner` | `LocalSource` | `LocalTarget` | `LocalPostCopyPhases` | `LocalRestoreOps` |
+| `local/` | `LocalFileScanner` | `LocalSource` | `LocalTarget` | `LocalPostCopyPhases` | `LocalRestoreOps` |
 | `nfs/` | `NfsScanner` | `NfsSource` | `NfsTarget` | `NfsPostCopyPhases` | 无（默认空操作） |
 | `smb/` | `SmbScanner` | 无（从本地读取） | `SmbTarget` | `SmbPostCopyPhases` | 无（默认空操作） |
 

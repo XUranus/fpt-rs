@@ -113,8 +113,8 @@ graph TB
     end
 
     subgraph "Frame Layer"
-        BJ[BackupJob / FileBackupJob]
-        RJ[RestoreJob / FileRestoreJob]
+        BJ[FileBackupJob]
+        RJ[FileRestoreJob]
         DL[DataLocation Enum]
     end
 
@@ -250,7 +250,7 @@ Any transport can serve as source, target, or both:
 The frame layer selects the correct `FileBackup` / `FileRestore` implementation
 based on the `DataLocation` variants for source and target. For example:
 
-- `LocalFileBackup` -- local source, local target (BIO pipeline)
+- `FileBackupExecutor` -- local source, local target (BIO pipeline)
 - `NfsSourceTargetFileBackup` -- NFS source, NFS target (AIO pipeline)
 - `NfsSourceSmbTargetFileBackup` -- NFS source, SMB target (AIO pipeline)
 - `SmbSourceNfsTargetFileBackup` -- SMB source, NFS target (AIO pipeline)

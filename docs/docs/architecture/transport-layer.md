@@ -635,9 +635,9 @@ graph TD
 
     subgraph Backup Dispatch
         SUBTASK["Subtask Dispatcher"]
-        EXEC_LOCAL["native::backup<br/>LocalFileBackup"]
-        EXEC_NFS["nfs::backup<br/>NfsFileBackup"]
-        EXEC_SMB["smb::backup<br/>SmbFileBackup"]
+        EXEC_LOCAL["backup::local<br/>FileBackupExecutor"]
+        EXEC_NFS["nfs::backup<br/>FileBackupExecutor"]
+        EXEC_SMB["smb::backup<br/>FileBackupExecutor"]
     end
 
     subgraph Restore Dispatch

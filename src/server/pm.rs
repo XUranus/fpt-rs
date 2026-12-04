@@ -1,18 +1,18 @@
 //! ProtectManager REST API.
 
+use crate::agent::{BackupFormatArg, BackupTaskSpec, TaskRequest};
+use crate::pm::{
+    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateHost,
+    UpdateProtection, UpdateSla,
+};
 use axum::{
     extract::{Path, State},
     Json,
 };
-use fpt::agent::{BackupFormatArg, BackupTaskSpec, TaskRequest};
-use fpt::pm::{
-    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateHost,
-    UpdateProtection, UpdateSla,
-};
 
 use super::{spawn_task, ApiError, AppState, CreateTaskResponse};
 
-fn pm(state: &AppState) -> Result<&fpt::pm::PmStore, ApiError> {
+fn pm(state: &AppState) -> Result<&crate::pm::PmStore, ApiError> {
     state
         .config
         .pm
@@ -44,13 +44,8 @@ pub(super) async fn create_host(
         .map_err(ApiError::server)
 }
 
-pub(super) async fn list_hosts(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<Host>>, ApiError> {
-    pm(&state)?
-        .list_hosts()
-        .map(Json)
-        .map_err(ApiError::server)
+pub(super) async fn list_hosts(State(state): State<AppState>) -> Result<Json<Vec<Host>>, ApiError> {
+    pm(&state)?.list_hosts().map(Json).map_err(ApiError::server)
 }
 
 pub(super) async fn update_host(
@@ -68,9 +63,7 @@ pub(super) async fn delete_host(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    pm(&state)?
-        .delete_host(&id)
-        .map_err(ApiError::server)?;
+    pm(&state)?.delete_host(&id).map_err(ApiError::server)?;
     Ok(Json(serde_json::json!({ "deleted": id })))
 }
 
@@ -129,9 +122,7 @@ pub(super) async fn delete_sla(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    pm(&state)?
-        .delete_sla(&id)
-        .map_err(ApiError::server)?;
+    pm(&state)?.delete_sla(&id).map_err(ApiError::server)?;
     Ok(Json(serde_json::json!({ "deleted": id })))
 }
 
@@ -145,41 +136,28 @@ pub(super) async fn create_sla(
         .map_err(ApiError::server)
 }
 
-pub(super) async fn list_slas(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<Sla>>, ApiError> {
-    pm(&state)?
-        .list_slas()
-        .map(Json)
-        .map_err(ApiError::server)
+pub(super) async fn list_slas(State(state): State<AppState>) -> Result<Json<Vec<Sla>>, ApiError> {
+    pm(&state)?.list_slas().map(Json).map_err(ApiError::server)
 }
 
 pub(super) async fn list_jobs(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<JobRecord>>, ApiError> {
-    pm(&state)?
-        .list_jobs()
-        .map(Json)
-        .map_err(ApiError::server)
+    pm(&state)?.list_jobs().map(Json).map_err(ApiError::server)
 }
 
 pub(super) async fn get_job(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<JobRecord>, ApiError> {
-    pm(&state)?
-        .get_job(&id)
-        .map(Json)
-        .map_err(ApiError::server)
+    pm(&state)?.get_job(&id).map(Json).map_err(ApiError::server)
 }
 
 pub(super) async fn trigger_protection(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<CreateTaskResponse>, ApiError> {
-    let protection = pm(&state)?
-        .get_protection(&id)
-        .map_err(ApiError::server)?;
+    let protection = pm(&state)?.get_protection(&id).map_err(ApiError::server)?;
     if !protection.enabled {
         return Err(ApiError::server("protection is disabled"));
     }

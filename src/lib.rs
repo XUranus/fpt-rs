@@ -9,12 +9,13 @@ pub mod core;
 pub mod failure;
 pub mod frame;
 pub mod fsm;
+pub mod local;
 pub mod logging;
-pub mod native;
 #[cfg(feature = "sqlite")]
 pub mod pm;
 pub use utility::path_util;
 pub mod scanner;
+pub mod server;
 pub mod tls;
 pub mod utility;
 
@@ -23,3 +24,8 @@ pub mod nfs;
 
 #[cfg(feature = "smb")]
 pub mod smb;
+
+/// Backward-compatible alias for the old `native` module.
+pub mod native {
+    pub use crate::local::*;
+}

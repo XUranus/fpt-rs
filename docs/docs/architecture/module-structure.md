@@ -6,7 +6,7 @@ description: Detailed module tree and responsibility map for the fpt-rs codebase
 
 # Module Structure
 
-This document describes the module tree of fpt-rs, explaining each module's role and how the three transport modules (native, NFS, SMB) form a symmetric, pluggable architecture. All line counts are from the actual source.
+This document describes the module tree of fpt-rs, explaining each module's role and how the three transport modules (local, NFS, SMB) form a symmetric, pluggable architecture. All line counts are from the actual source.
 
 ## Crate Root (`src/lib.rs`)
 
@@ -17,7 +17,7 @@ pub mod backup;
 pub mod failure;
 pub mod frame;
 pub mod logging;
-pub mod native;
+pub mod local;
 pub use utility::path_util;
 pub mod scanner;
 pub mod utility;
@@ -29,7 +29,7 @@ pub mod nfs;
 pub mod smb;
 ```
 
-The total codebase is approximately **32,588 lines** of Rust across all modules.
+The total codebase is approximately **45,725 lines** of Rust across all modules.
 
 ## Module Tree
 
@@ -94,7 +94,7 @@ graph TD
         FR_TRAITS["traits.rs (204 lines)<br/>BackupRestoreJob trait"]
     end
 
-    subgraph NATIVE["native/ (src/native.rs, 215 lines)"]
+    subgraph NATIVE["local/ (src/local.rs, 215 lines)"]
         NT_SCANNER["scanner.rs (511 lines)<br/>LocalFileScanner"]
         NT_BACKUP["backup/ (mod.rs 60 lines)"]
         NT_LOCAL_COPY["local_copy.rs (178 lines)<br/>File copy"]
@@ -250,7 +250,7 @@ The frame layer manages the **full job lifecycle** and dispatches to the correct
 
 ### Transport Modules
 
-The three transport modules (`native/`, `nfs/`, `smb/`) are **symmetric** in structure. Each provides:
+The three transport modules (`local/`, `nfs/`, `smb/`) are **symmetric** in structure. Each provides:
 
 ```mermaid
 graph LR
@@ -263,7 +263,7 @@ graph LR
         BK_DL["delete.rs<br/>Delete phase"]
         BK_MT["mtime.rs<br/>Mtime phase"]
         BK_PH["phases_impl.rs<br/>PostCopyPhases impl"]
-        BK_RO["restore_ops.rs<br/>RestoreOps impl (native only)"]
+        BK_RO["restore_ops.rs<br/>RestoreOps impl (local only)"]
         FS["fstat.rs<br/>File stat helpers"]
         CONN["connection.rs<br/>Connection pool (NFS/SMB)"]
     end
@@ -276,7 +276,7 @@ graph LR
     BK --> BK_PH
 ```
 
-The native transport module declaration (`src/native.rs:3`):
+The local transport module declaration (`src/local.rs:3`):
 
 ```rust
 pub mod backup;
@@ -306,7 +306,7 @@ pub mod scanner;
 
 | Transport | Scanner | SourceReader | TargetWriter | PostCopyPhases | RestoreOps | Connection |
 |-----------|---------|-------------|-------------|----------------|------------|------------|
-| `native/` | `LocalFileScanner` (511 lines) | `LocalSource` (shared) | `LocalTarget` (shared) | `LocalPostCopyPhases` | `LocalRestoreOps` | N/A (direct syscalls) |
+| `local/` | `LocalFileScanner` (511 lines) | `LocalSource` (shared) | `LocalTarget` (shared) | `LocalPostCopyPhases` | `LocalRestoreOps` | N/A (direct syscalls) |
 | `nfs/` | `NfsScanner` (670 lines) | `NfsSourceReader` (234 lines) | `NfsTargetWriter` (554 lines) | `NfsPostCopyPhases` | N/A (default no-op) | `NfsConnectionPool` (245 lines) |
 | `smb/` | `SmbScanner` (538 lines) | N/A (reads from local) | `SmbTargetWriter` (523 lines) | `SmbPostCopyPhases` | N/A (default no-op) | `SmbClientPool` (84 lines) |
 
@@ -333,7 +333,7 @@ pub mod scanner;
 
 ## Symmetric Pluggable Engines
 
-The key architectural pattern is that `native/`, `nfs/`, and `smb/` are **symmetric pluggable engines**. They share:
+The key architectural pattern is that `local/`, `nfs/`, and `smb/` are **symmetric pluggable engines**. They share:
 
 - The same `scanner/` + `backup/` internal layout.
 - The same trait implementations (`AsyncDirScanner` for NFS/SMB, `PostCopyPhases` for all, `SourceReader`/`TargetWriter` for all).

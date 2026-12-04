@@ -2,112 +2,58 @@
 
 use std::path::Path;
 
-use log::{debug, error, info, warn};
+use log::warn;
 
-use crate::core::control_files::find_primary_control_file;
-use crate::scanner::metadata::{DeleteControlFileReader, DeleteEntryType};
+use crate::backup::phase_runner::{run_delete_phase, DeletePhaseOps};
 use crate::smb::SmbLocation;
 
-#[derive(Debug, Default, Clone)]
-pub struct SmbDeleteStats {
-    pub entries_processed: u64,
-    pub files_deleted: u64,
-    pub dirs_deleted: u64,
-    pub entries_failed: u64,
-    pub entries_skipped: u64,
-}
+/// Phase statistics for this transport.
+pub type SmbDeleteStats = crate::core::stats::DeletePhaseStats;
 
+/// Run the SMB delete phase.
 pub async fn run_smb_delete_phase(
     ctrl_dir: &Path,
     source_dir_base: &Path,
     target_prefix: &str,
     location: &SmbLocation,
 ) -> SmbDeleteStats {
-    let mut stats = SmbDeleteStats::default();
-    let Some(ctrl_path) = find_primary_control_file(ctrl_dir, "delete") else {
-        info!("SMB delete phase: no delete control file found, skipping");
-        return stats;
-    };
-
     let client = match crate::smb::connect_client(location).await {
         Ok(client) => client,
         Err(e) => {
-            error!("SMB delete phase: connect failed: {e}");
-            return stats;
+            log::error!("SMB delete phase: connect failed: {e}");
+            return SmbDeleteStats::default();
         }
     };
 
-    let reader = match DeleteControlFileReader::open(&ctrl_path) {
-        Ok(r) => r,
-        Err(e) => {
-            error!("SMB delete phase: cannot open delete control file: {e}");
-            let _ = client.close().await;
-            return stats;
-        }
-    };
-
-    let mut file_paths = Vec::new();
-    let mut dir_paths = Vec::new();
-    for entry_result in reader {
-        let entry = match entry_result {
-            Ok(e) => e,
-            Err(e) => {
-                warn!("SMB delete phase: read error: {e}");
-                stats.entries_failed += 1;
-                continue;
-            }
-        };
-        stats.entries_processed += 1;
-        match entry.entry_type {
-            DeleteEntryType::File => file_paths.push(entry.path),
-            DeleteEntryType::Dir => dir_paths.push(entry.path),
-        }
-    }
-
-    for path in &file_paths {
-        let rel = crate::smb::target_relative_path(source_dir_base, target_prefix, path);
-        match mark_delete_pending(&client, location, &rel, false).await {
-            Ok(true) => {
-                debug!("SMB deleted file {}", rel);
-                stats.files_deleted += 1;
-            }
-            Ok(false) => {
-                stats.entries_skipped += 1;
-            }
-            Err(e) => {
-                error!("SMB delete file {}: {}", rel, e);
-                stats.entries_failed += 1;
-            }
-        }
-    }
-
-    dir_paths.sort_by(|a, b| b.cmp(a));
-    for path in &dir_paths {
-        let rel = crate::smb::target_relative_path(source_dir_base, target_prefix, path);
-        match mark_delete_pending(&client, location, &rel, true).await {
-            Ok(true) => {
-                debug!("SMB deleted dir {}", rel);
-                stats.dirs_deleted += 1;
-            }
-            Ok(false) => {
-                stats.entries_skipped += 1;
-            }
-            Err(e) => {
-                error!("SMB delete dir {}: {}", rel, e);
-                stats.entries_failed += 1;
-            }
-        }
-    }
+    let ops = SmbDeleteOps { client: &client, location };
+    let stats = run_delete_phase(
+        "SMB",
+        ctrl_dir,
+        source_dir_base,
+        target_prefix,
+        &ops,
+    )
+    .await;
 
     if let Err(e) = client.close().await {
         warn!("SMB delete phase: client close failed: {e}");
     }
-
-    info!(
-        "SMB delete phase complete: {} files, {} dirs deleted, {} failed, {} skipped",
-        stats.files_deleted, stats.dirs_deleted, stats.entries_failed, stats.entries_skipped
-    );
     stats
+}
+
+struct SmbDeleteOps<'a> {
+    client: &'a smb_client::Client,
+    location: &'a SmbLocation,
+}
+
+impl DeletePhaseOps for SmbDeleteOps<'_> {
+    async fn delete_file(&self, path: &str) -> Result<bool, String> {
+        mark_delete_pending(self.client, self.location, path, false).await
+    }
+
+    async fn delete_dir(&self, path: &str) -> Result<bool, String> {
+        mark_delete_pending(self.client, self.location, path, true).await
+    }
 }
 
 pub(crate) async fn mark_delete_pending(

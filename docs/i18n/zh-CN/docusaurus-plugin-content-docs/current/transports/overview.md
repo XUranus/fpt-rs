@@ -38,8 +38,8 @@ graph TB
     end
 
     subgraph "框架层"
-        BJ[BackupJob / FileBackupJob]
-        RJ[RestoreJob / FileRestoreJob]
+        BJ[FileBackupJob]
+        RJ[FileRestoreJob]
         DL[DataLocation 枚举]
     end
 

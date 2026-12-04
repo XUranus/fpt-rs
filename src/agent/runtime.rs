@@ -6,14 +6,14 @@ use std::time::Duration;
 use crate::agent::spec::{
     BackupFormatArg, BackupTaskSpec, RestoreTaskSpec, ScanTaskSpec, TaskRequest, TaskStats,
 };
-use crate::cancel::CancelToken;
 use crate::backup::aggregate::AggregateConfig;
+use crate::cancel::CancelToken;
 use crate::failure::{failure_file_path, FailureLogConfig, FailureLogFormat};
 use crate::frame::{
     BackupJobConfig, BackupRestoreJob, DataLocation, FileBackupJob, FileRestoreJob,
     RestoreJobConfig, ScanConfig, TempRepoConfig,
 };
-use crate::native::Scanner;
+use crate::local::Scanner;
 use crate::scanner::ScanOption;
 
 pub fn run_request(
@@ -27,7 +27,10 @@ pub fn run_request(
     }
 }
 
-pub fn run_scan_task(spec: &ScanTaskSpec, cancel: &CancelToken) -> Result<TaskStats, Box<dyn std::error::Error>> {
+pub fn run_scan_task(
+    spec: &ScanTaskSpec,
+    cancel: &CancelToken,
+) -> Result<TaskStats, Box<dyn std::error::Error>> {
     let location = parse_data_location(
         &spec.source,
         spec.nfs_connections,
@@ -136,7 +139,10 @@ pub fn run_scan_task(spec: &ScanTaskSpec, cancel: &CancelToken) -> Result<TaskSt
     }
 }
 
-pub fn run_backup_task(spec: &BackupTaskSpec, _cancel: &CancelToken) -> Result<TaskStats, Box<dyn std::error::Error>> {
+pub fn run_backup_task(
+    spec: &BackupTaskSpec,
+    _cancel: &CancelToken,
+) -> Result<TaskStats, Box<dyn std::error::Error>> {
     let source = parse_data_location(
         &spec.source,
         spec.nfs_connections,
@@ -233,7 +239,10 @@ pub fn run_backup_task(spec: &BackupTaskSpec, _cancel: &CancelToken) -> Result<T
     })
 }
 
-pub fn run_restore_task(spec: &RestoreTaskSpec, _cancel: &CancelToken) -> Result<TaskStats, Box<dyn std::error::Error>> {
+pub fn run_restore_task(
+    spec: &RestoreTaskSpec,
+    _cancel: &CancelToken,
+) -> Result<TaskStats, Box<dyn std::error::Error>> {
     let copy_source = parse_data_location(
         &spec.copy_source,
         spec.nfs_connections,

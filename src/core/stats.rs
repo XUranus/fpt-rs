@@ -77,3 +77,31 @@ pub struct JobResult {
     pub total_dirs: u64,
     pub total_bytes: u64,
 }
+
+/// Statistics snapshot for a delete phase.
+#[derive(Debug, Clone, Default)]
+pub struct DeletePhaseStats {
+    pub entries_processed: u64,
+    pub files_deleted: u64,
+    pub dirs_deleted: u64,
+    pub entries_failed: u64,
+    pub entries_skipped: u64,
+}
+
+/// Statistics snapshot for a hardlink phase.
+#[derive(Debug, Clone, Default)]
+pub struct HardlinkPhaseStats {
+    pub groups_processed: u64,
+    pub hardlinks_created: u64,
+    pub hardlinks_failed: u64,
+    pub files_skipped: u64,
+}
+
+/// Statistics snapshot for an mtime phase.
+#[derive(Debug, Clone, Default)]
+pub struct MtimePhaseStats {
+    pub dirs_processed: u64,
+    pub dirs_restored: u64,
+    pub dirs_failed: u64,
+    pub dirs_skipped: u64,
+}
