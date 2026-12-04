@@ -30,6 +30,8 @@ struct Cli {
     token: Option<String>,
     #[arg(long)]
     tokens_file: Option<PathBuf>,
+    #[arg(long)]
+    audit_log: Option<PathBuf>,
     #[arg(long, default_value = "http://127.0.0.1:3000")]
     protect_server_url: String,
     #[arg(long)]
@@ -83,6 +85,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     fpt::logging::init(0);
     let auth = fpt::auth::Auth::from_sources(cli.token.clone(), cli.tokens_file.as_deref())?
         .map(Arc::new);
+    let audit = cli
+        .audit_log
+        .as_ref()
+        .map(|path| fpt::audit::AuditLog::new("protect-manager", path))
+        .transpose()?;
     let state = Arc::new(AppState {
         store: PmStore::open(&cli.pm_db)?,
         protect_server_url: cli.protect_server_url.trim_end_matches('/').to_string(),
@@ -114,6 +121,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/pm/jobs/:id", get(get_job));
     if let Some(auth) = auth {
         routes = routes.layer(middleware::from_fn_with_state(auth, fpt::auth::Auth::middleware));
+    }
+    if let Some(audit) = audit {
+        routes = routes.layer(middleware::from_fn_with_state(
+            audit,
+            fpt::audit::AuditLog::middleware,
+        ));
     }
     let app = Router::new()
         .route("/health", get(health))

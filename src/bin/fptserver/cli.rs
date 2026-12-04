@@ -81,6 +81,10 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) rpc_tokens_file: Option<PathBuf>,
 
+    /// JSON-lines audit log for the /rpc task API.
+    #[arg(long)]
+    pub(crate) audit_log: Option<PathBuf>,
+
     /// Enable embedded FSM-managed local repositories rooted at this directory.
     #[arg(long)]
     pub(crate) fsm_root: Option<PathBuf>,

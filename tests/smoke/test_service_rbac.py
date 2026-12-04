@@ -57,15 +57,18 @@ def test_service_role_tokens(tmp_workspace: FptCli, fptbin: Path):
         ]
     }))
     fsm_port, manager_port = _free_port(), _free_port()
+    manager_audit = fpt.work_dir / "manager-audit.log"
+    fsm_audit = fpt.work_dir / "fsm-audit.log"
     fsm_proc = subprocess.Popen([
         str(fsm_bin), "--host", "127.0.0.1", "--port", str(fsm_port),
         "--root", str(fpt.work_dir / "rbac_fsm"), "--state-dir",
         str(fpt.work_dir / "rbac_fsm_state"), "--tokens-file", str(tokens),
-        "--gc-interval-secs", "0",
+        "--audit-log", str(fsm_audit), "--gc-interval-secs", "0",
     ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     manager_proc = subprocess.Popen([
         str(manager_bin), "--host", "127.0.0.1", "--port", str(manager_port),
         "--pm-db", str(fpt.work_dir / "rbac_pm.sqlite"), "--tokens-file", str(tokens),
+        "--audit-log", str(manager_audit),
         "--protect-server-url", "http://127.0.0.1:1", "--sla-tick-secs", "0",
     ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
@@ -93,6 +96,14 @@ def test_service_role_tokens(tmp_workspace: FptCli, fptbin: Path):
 
         assert _call(fsm_port, "GET", "/fsm/leases", "viewer")[0] == 200
         assert _call(fsm_port, "POST", "/fsm/leases", "viewer", {})[0] == 403
+
+        manager_lines = manager_audit.read_text()
+        assert '"role":"viewer"' in manager_lines
+        assert '"role":"operator"' in manager_lines
+        assert '"role":"admin"' in manager_lines
+        assert '"status":403' in manager_lines
+        assert '"role":"anonymous"' in manager_lines
+        assert '"status":200' in fsm_audit.read_text()
     finally:
         for proc in (manager_proc, fsm_proc):
             proc.terminate()

@@ -89,7 +89,11 @@ impl Auth {
         if role < required {
             return Err(StatusCode::FORBIDDEN);
         }
-        Ok(next.run(request).await)
+        let mut request = request;
+        request.extensions_mut().insert(role);
+        let mut response = next.run(request).await;
+        response.extensions_mut().insert(role);
+        Ok(response)
     }
 }
 

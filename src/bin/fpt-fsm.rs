@@ -22,6 +22,8 @@ struct Cli {
     #[arg(long)]
     tokens_file: Option<PathBuf>,
     #[arg(long)]
+    audit_log: Option<PathBuf>,
+    #[arg(long)]
     tls_cert: Option<PathBuf>,
     #[arg(long)]
     tls_key: Option<PathBuf>,
@@ -129,6 +131,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         fsm_routes = fsm_routes.layer(middleware::from_fn_with_state(
             auth,
             fpt::auth::Auth::middleware,
+        ));
+    }
+    if let Some(audit) = cli
+        .audit_log
+        .as_ref()
+        .map(|path| fpt::audit::AuditLog::new("fpt-fsm", path))
+        .transpose()?
+    {
+        fsm_routes = fsm_routes.layer(middleware::from_fn_with_state(
+            audit,
+            fpt::audit::AuditLog::middleware,
         ));
     }
     let app = Router::new()

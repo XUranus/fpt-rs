@@ -122,6 +122,16 @@ when tasks finish.
 }
 ```
 
+`fpt-fsm` and `fpt-manager` also accept `--audit-log <FILE>` for JSON-lines
+audit records:
+
+```json
+{"ts":"...","service":"protect-manager","method":"POST","path":"/pm/protections","status":200,"role":"operator","elapsed_ms":2}
+```
+
+Rejected authentication/authorization requests are logged with
+`role="anonymous"` and their `401`/`403` status.
+
 Method mapping:
 
 | HTTP method | Required role |

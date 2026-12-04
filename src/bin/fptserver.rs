@@ -300,6 +300,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             fpt::auth::Auth::middleware,
         ));
     }
+    if let Some(audit) = cli
+        .audit_log
+        .as_ref()
+        .map(|path| fpt::audit::AuditLog::new("protect-server", path))
+        .transpose()?
+    {
+        rpc_router = rpc_router.layer(middleware::from_fn_with_state(
+            audit,
+            fpt::audit::AuditLog::middleware,
+        ));
+    }
 
     let mut app = Router::new()
         .merge(rpc_router)
