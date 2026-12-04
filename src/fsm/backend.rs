@@ -77,6 +77,13 @@ pub trait StorageBackend: Send + Sync {
         Ok(())
     }
 
+    /// Grow a repository by `additional_bytes`. Only image backends support
+    /// this; directory backends return `Unsupported`.
+    fn grow_repo(&self, repo_id: &str, additional_bytes: u64) -> Result<(), FsmError> {
+        let _ = (repo_id, additional_bytes);
+        Err(FsmError::Unsupported("grow_repo".to_string()))
+    }
+
     /// Reconcile process-wide runtime resources after a restart.
     ///
     /// `active_repos` contains repository IDs that still have live/orphaned

@@ -93,6 +93,15 @@ impl StorageBackend for ManagedBackend {
         }
     }
 
+    fn grow_repo(&self, repo_id: &str, additional_bytes: u64) -> Result<(), FsmError> {
+        match self {
+            Self::Dir(backend) => backend.grow_repo(repo_id, additional_bytes),
+            Self::Nfs(backend) => backend.grow_repo(repo_id, additional_bytes),
+            Self::Smb(backend) => backend.grow_repo(repo_id, additional_bytes),
+            Self::Qcow2(backend) => backend.grow_repo(repo_id, additional_bytes),
+        }
+    }
+
     fn reconcile_runtime(
         &self,
         active_repos: &std::collections::HashSet<String>,

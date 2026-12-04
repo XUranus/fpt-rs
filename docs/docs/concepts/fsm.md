@@ -184,6 +184,14 @@ docker run --rm --privileged -v /lib/modules:/lib/modules:ro \
   -v $PWD/target/debug/fpt-agent:/opt/fpt/fpt-agent:ro \
   -v $PWD/docker/server/fsm_crash_smoke.py:/opt/fpt/fsm_crash_smoke.py:ro \
   fpt-server-test python3 /opt/fpt/fsm_crash_smoke.py
+
+# Crash while a task is running: restart marks the lease orphaned and detaches
+# stale runtime resources.
+docker run --rm --privileged -v /lib/modules:/lib/modules:ro \
+  -v $PWD/target/debug/fptserver:/opt/fpt/fptserver:ro \
+  -v $PWD/target/debug/fpt-agent:/opt/fpt/fpt-agent:ro \
+  -v $PWD/docker/server/fsm_crash_running_smoke.py:/opt/fpt/fsm_crash_running_smoke.py:ro \
+  fpt-server-test python3 /opt/fpt/fsm_crash_running_smoke.py
 ```
 
 ## Repository Lifecycle
@@ -194,11 +202,15 @@ docker run --rm --privileged -v /lib/modules:/lib/modules:ro \
   Active leases are rejected.
 - `prepare` checks `capacity_hint` against backend available bytes and returns
   `InsufficientCapacity` before allocating.
+- `grow_repo(repo_id, additional_bytes)` grows an image-backed repo:
+  unmount → `qemu-img resize +N` → remount → `xfs_growfs`/`resize2fs`.
+  Directory backends return `Unsupported`.
 
 REST:
 
 ```text
 POST   /fsm/repos/:repo_id/detach
+POST   /fsm/repos/:repo_id/grow   {"additional_bytes": 1073741824}
 DELETE /fsm/repos/:repo_id
 ```
 

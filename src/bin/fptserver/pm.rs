@@ -6,7 +6,7 @@ use axum::{
 };
 use fpt::agent::{BackupFormatArg, BackupTaskSpec, TaskRequest};
 use fpt::pm::{
-    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla,
+    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateHost,
     UpdateProtection, UpdateSla,
 };
 
@@ -51,6 +51,27 @@ pub(super) async fn list_hosts(
         .list_hosts()
         .map(Json)
         .map_err(ApiError::server)
+}
+
+pub(super) async fn update_host(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<UpdateHost>,
+) -> Result<Json<Host>, ApiError> {
+    pm(&state)?
+        .update_host(&id, request)
+        .map(Json)
+        .map_err(ApiError::server)
+}
+
+pub(super) async fn delete_host(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    pm(&state)?
+        .delete_host(&id)
+        .map_err(ApiError::server)?;
+    Ok(Json(serde_json::json!({ "deleted": id })))
 }
 
 pub(super) async fn create_protection(

@@ -250,6 +250,7 @@ Enabled by `--pm-db`:
 | Endpoint | Method | Description |
 |---|---|---|
 | `/pm/hosts` | GET / POST | List / register hosts |
+| `/pm/hosts/:id` | PUT / DELETE | Update / delete a host |
 | `/pm/protections` | GET / POST | List / create protections |
 | `/pm/protections/:id` | PUT / DELETE | Update / delete a protection |
 | `/pm/protections/:id/backup` | POST | Trigger a backup now |
@@ -280,6 +281,7 @@ flow.
 | `/fsm/leases/:lease_id/retention` | POST | Set retention deadline |
 | `/fsm/gc` | POST | Run an expiration scan now |
 | `/fsm/repos/:repo_id/detach` | POST | Detach repo runtime resources |
+| `/fsm/repos/:repo_id/grow` | POST | Grow an image-backed repo |
 | `/fsm/repos/:repo_id` | DELETE | Destroy repo and all copies |
 
 Set retention with either an absolute deadline or a duration:

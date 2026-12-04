@@ -9,8 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::pm::model::{
-    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateProtection,
-    UpdateSla,
+    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateHost,
+    UpdateProtection, UpdateSla,
 };
 
 #[derive(Debug)]
@@ -144,6 +144,49 @@ impl PmStore {
             ],
         )?;
         Ok(host)
+    }
+
+    pub fn update_host(&self, id: &str, request: UpdateHost) -> Result<Host, PmError> {
+        let mut host = self.get_host(id)?;
+        if let Some(name) = request.name {
+            if name.trim().is_empty() {
+                return Err(PmError::Invalid("host name is required".into()));
+            }
+            host.name = name;
+        }
+        if let Some(address) = request.address {
+            host.address = address;
+        }
+        if let Some(agent_url) = request.agent_url {
+            host.agent_url = agent_url;
+        }
+        if let Some(status) = request.status {
+            host.status = status;
+        }
+        self.lock().execute(
+            "UPDATE hosts SET name=?2,address=?3,agent_url=?4,status=?5 WHERE id=?1",
+            params![id, host.name, host.address, host.agent_url, host.status],
+        )?;
+        Ok(host)
+    }
+
+    pub fn delete_host(&self, id: &str) -> Result<(), PmError> {
+        let conn = self.lock();
+        let protections: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM protections WHERE host_id=?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if protections > 0 {
+            return Err(PmError::Invalid(
+                "delete protections before deleting the host".into(),
+            ));
+        }
+        let changed = conn.execute("DELETE FROM hosts WHERE id=?1", params![id])?;
+        if changed == 0 {
+            return Err(PmError::NotFound(format!("host {id}")));
+        }
+        Ok(())
     }
 
     pub fn list_hosts(&self) -> Result<Vec<Host>, PmError> {
@@ -551,6 +594,20 @@ mod tests {
                 agent_url: "http://10.0.0.1:3000".into(),
             })
             .unwrap();
+        let host = pm
+            .update_host(
+                &host.id,
+                UpdateHost {
+                    name: Some("agent-2".into()),
+                    address: Some("10.0.0.2".into()),
+                    agent_url: None,
+                    status: Some("online".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(host.name, "agent-2");
+        assert_eq!(host.status, "online");
+
         let protection = pm
             .create_protection(CreateProtection {
                 host_id: host.id.clone(),
@@ -602,9 +659,23 @@ mod tests {
                 agent_url: String::new(),
             })
             .unwrap();
+        let host = pm
+            .update_host(
+                &host.id,
+                UpdateHost {
+                    name: Some("agent-2".into()),
+                    address: Some("10.0.0.2".into()),
+                    agent_url: None,
+                    status: Some("online".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(host.name, "agent-2");
+        assert_eq!(host.status, "online");
+
         let protection = pm
             .create_protection(CreateProtection {
-                host_id: host.id,
+                host_id: host.id.clone(),
                 name: "data".into(),
                 source: "/data".into(),
                 target: "/backup".into(),
@@ -658,6 +729,8 @@ mod tests {
         assert!(pm.list_slas().unwrap().is_empty());
         pm.delete_protection(&protection.id).unwrap();
         assert!(pm.list_protections().unwrap().is_empty());
+        pm.delete_host(&host.id).unwrap();
+        assert!(pm.list_hosts().unwrap().is_empty());
     }
 
     #[test]

@@ -513,6 +513,22 @@ impl<B: StorageBackend> FsManager<B> {
         self.backend.detach_repo(repo_id)
     }
 
+    /// Grow an image-backed repository by `additional_bytes`.
+    pub fn grow_repo(&self, repo_id: &str, additional_bytes: u64) -> Result<(), FsmError> {
+        let inner = self.lock();
+        if inner
+            .leases
+            .values()
+            .any(|record| record.lease.repo_id == repo_id && record.lease.state.is_active())
+        {
+            return Err(FsmError::InvalidArgument(format!(
+                "repository {repo_id} has active leases"
+            )));
+        }
+        drop(inner);
+        self.backend.grow_repo(repo_id, additional_bytes)
+    }
+
     /// Destroy a repository and all retained copies/leases.
     pub fn destroy_repo(&self, repo_id: &str) -> Result<usize, FsmError> {
         let mut inner = self.lock();
@@ -570,10 +586,10 @@ impl<B: StorageBackend> FsManager<B> {
             inner
                 .leases
                 .values()
-                .filter(|record| {
-                    record.lease.state.is_active()
-                        || record.lease.state == LeaseState::Orphaned
-                })
+                // On startup, previously active jobs have been reconciled to
+                // `orphaned`. Runtime resources for them are stale and should
+                // be detached; the copy data and lease remain.
+                .filter(|record| record.lease.state.is_active())
                 .map(|record| record.lease.repo_id.clone())
                 .collect()
         };

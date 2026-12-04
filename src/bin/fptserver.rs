@@ -272,6 +272,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/fsm/leases/:lease_id/retention", post(set_fsm_retention))
         .route("/fsm/gc", post(run_fsm_gc))
         .route("/fsm/repos/:repo_id/detach", post(detach_fsm_repo))
+        .route("/fsm/repos/:repo_id/grow", post(grow_fsm_repo))
         .route("/fsm/repos/:repo_id", delete(destroy_fsm_repo));
 
     #[cfg(feature = "sqlite")]
@@ -280,6 +281,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route(
                 "/pm/hosts",
                 get(pm_api::list_hosts).post(pm_api::create_host),
+            )
+            .route(
+                "/pm/hosts/:id",
+                put(pm_api::update_host).delete(pm_api::delete_host),
             )
             .route(
                 "/pm/protections",
@@ -603,6 +608,25 @@ async fn get_fsm_lease(
     fsm.get(&lease_id)
         .map(Json)
         .map_err(ApiError::server)
+}
+
+#[derive(Debug, Deserialize)]
+struct GrowRequest {
+    additional_bytes: u64,
+}
+
+async fn grow_fsm_repo(
+    State(state): State<AppState>,
+    Path(repo_id): Path<String>,
+    Json(request): Json<GrowRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let fsm = require_fsm(&state)?;
+    fsm.grow_repo(&repo_id, request.additional_bytes)
+        .map_err(ApiError::server)?;
+    Ok(Json(json!({
+        "grown": repo_id,
+        "additional_bytes": request.additional_bytes
+    })))
 }
 
 #[derive(Debug, Deserialize)]

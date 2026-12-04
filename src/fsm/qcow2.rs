@@ -374,6 +374,56 @@ impl StorageBackend for Qcow2Backend {
         }
     }
 
+    fn grow_repo(&self, repo_id: &str, additional_bytes: u64) -> Result<(), FsmError> {
+        validate_component("repo_id", repo_id)?;
+        if additional_bytes == 0 {
+            return Err(FsmError::InvalidArgument(
+                "growth amount must be greater than zero".into(),
+            ));
+        }
+        if !self.config.manage_volumes {
+            return Err(FsmError::Unsupported(
+                "grow_repo requires manage_volumes".into(),
+            ));
+        }
+        let image = self
+            .root
+            .join("images")
+            .join(format!("{repo_id}.{}", self.config.image_format));
+        if !image.exists() {
+            return Err(FsmError::NotFound(image.display().to_string()));
+        }
+        self.detach_repo(repo_id)?;
+        self.runner.run(
+            "qemu-img",
+            &[
+                "resize".to_string(),
+                image.to_string_lossy().into_owned(),
+                format!("+{additional_bytes}"),
+            ],
+        )?;
+        let volume = self.volume_for(repo_id)?;
+        match self.config.fs_type.as_str() {
+            "xfs" => self.runner.run(
+                "xfs_growfs",
+                &[volume.mount.to_string_lossy().into_owned()],
+            ),
+            "ext4" => {
+                let device = volume
+                    .device
+                    .as_ref()
+                    .ok_or_else(|| FsmError::Backend("volume has no NBD device".into()))?;
+                self.runner.run(
+                    "resize2fs",
+                    &[device.to_string_lossy().into_owned()],
+                )
+            }
+            other => Err(FsmError::InvalidArgument(format!(
+                "unsupported filesystem type: {other}"
+            ))),
+        }
+    }
+
     fn detach_repo(&self, repo_id: &str) -> Result<(), FsmError> {
         validate_component("repo_id", repo_id)?;
         let volume = self
@@ -495,19 +545,27 @@ impl StorageBackend for Qcow2Backend {
             if let Some(smb) = &self.smb {
                 let _ = smb.remove(&entry.repo_id);
             }
-            let _ = self
-                .runner
-                .run("umount", &[entry.mount.to_string_lossy().into_owned()]);
+            let mount = entry.mount.to_string_lossy().into_owned();
+            if let Err(err) = self.runner.run("umount", &[mount.clone()]) {
+                log::warn!("failed to unmount stale qcow2 volume {mount}: {err}");
+                let _ = self.runner.run("umount", &["-l".to_string(), mount]);
+            }
             if let Some(device) = entry.device {
-                let _ = self.runner.run(
+                if let Err(err) = self.runner.run(
                     "qemu-nbd",
                     &[
                         "--disconnect".to_string(),
                         device.to_string_lossy().into_owned(),
                     ],
-                );
+                ) {
+                    log::warn!("failed to disconnect stale qcow2 device: {err}");
+                }
             }
             self.runtime_volumes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&entry.repo_id);
+            self.volumes
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .remove(&entry.repo_id);
@@ -787,6 +845,28 @@ mod tests {
         assert_eq!(programs.iter().filter(|p| **p == "qemu-nbd").count(), 1);
         assert_eq!(programs.iter().filter(|p| **p == "mkfs.xfs").count(), 1);
         assert_eq!(programs.iter().filter(|p| **p == "mount").count(), 1);
+    }
+
+    #[test]
+    fn grows_volume_and_filesystem() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = Arc::new(SetupRunner::default());
+        let config = Qcow2Config {
+            nbd_device: Some(PathBuf::from("/dev/fake-nbd")),
+            ..Qcow2Config::default()
+        };
+        let backend = Qcow2Backend::with_runner(tmp.path(), config, runner.clone()).unwrap();
+        backend
+            .prepare(&request("job-1", "prot-1"), "c1", "COPY_COMMON_FULL_c1")
+            .unwrap();
+        backend.grow_repo("prot-1", 1024 * 1024).unwrap();
+        let calls = runner.calls.lock().unwrap();
+        assert!(calls.iter().any(|(program, args)| {
+            program == "qemu-img"
+                && args.first().map(String::as_str) == Some("resize")
+                && args.last().map(String::as_str) == Some("+1048576")
+        }));
+        assert!(calls.iter().any(|(program, _)| program == "xfs_growfs"));
     }
 
     #[test]

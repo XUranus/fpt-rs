@@ -21,6 +21,18 @@ pub struct CreateHost {
     pub agent_url: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateHost {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub agent_url: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Protection {
     pub id: String,
