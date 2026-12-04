@@ -15,7 +15,7 @@ The crate root at `src/lib.rs:1` declares the top-level modules:
 ```rust
 pub mod backup;
 pub mod failure;
-pub mod frame;
+pub mod job;
 pub mod logging;
 pub mod local;
 pub use utility::path_util;
@@ -29,7 +29,17 @@ pub mod nfs;
 pub mod smb;
 ```
 
-The total codebase is approximately **45,725 lines** of Rust across all modules.
+The project is a Cargo workspace with the following crates:
+
+```text
+crates/fpt-core       shared types, retry/failure handling, utilities, logging
+crates/fpt-scanner    filesystem traversal, metadata, control-file encoding
+crates/fpt-transfer   local/NFS/SMB transfer pipelines, backup/restore jobs
+crates/repoclone      reflink-aware tree copy helper
+fpt (src/)            services (agent/FSM/ProtectManager/server), CLIs, binaries
+```
+
+The total codebase is approximately **45,700 lines** of Rust across all crates.
 
 ## Module Tree
 
@@ -77,7 +87,7 @@ graph TD
         BK_STATS["stats.rs (160 lines)<br/>BackupStats"]
     end
 
-    subgraph FRAME["frame/ (src/frame.rs, 120 lines)"]
+    subgraph FRAME["frame/ (src/job.rs, 120 lines)"]
         FR_BACKUP_JOB["backup_job.rs (437 lines)<br/>FileBackupJob"]
         FR_RESTORE_JOB["restore_job.rs (330 lines)<br/>RestoreJob"]
         FR_SCAN["scan.rs (256 lines)<br/>ScanJob"]
@@ -229,7 +239,7 @@ pub(crate) mod aio;
 
 ### `frame/` -- Orchestration Layer
 
-The frame layer manages the **full job lifecycle** and dispatches to the correct transport. The module root is `src/frame.rs` (120 lines).
+The frame layer manages the **full job lifecycle** and dispatches to the correct transport. The module root is `src/job.rs` (120 lines).
 
 | Submodule | Lines | Responsibility |
 |-----------|-------|---------------|

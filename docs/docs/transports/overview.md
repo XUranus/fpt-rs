@@ -14,7 +14,7 @@ regardless of where the source or target data lives.
 ## The `DataLocation` Enum
 
 All source and target paths in fpt-rs are represented by the `DataLocation` enum,
-defined in `src/frame/location.rs`:
+defined in `src/job/location.rs`:
 
 ```rust
 /// Where the user's data lives — local path, NFS export, or SMB share.

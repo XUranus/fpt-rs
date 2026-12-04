@@ -15,7 +15,7 @@ use fpt::backup::aggregate::{AggregateConfig, AggregateLayout};
 use fpt::cli::location::{parse_data_location, LocationParseOptions};
 use fpt::core::policy::RestorePolicy;
 use fpt::failure::{FailureLogFormat, RetryPolicy};
-use fpt::frame::{
+use fpt::job::{
     traits::BackupRestoreJob, BackupJobConfig, FileBackupJob, FileRestoreJob, RestoreJobConfig,
     ScanConfig, TempRepoConfig,
 };

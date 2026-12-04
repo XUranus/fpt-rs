@@ -5,7 +5,7 @@ description: Storage and lease lifecycle for ProtectServer
 
 # Filesystem Manager (FSM)
 
-The Filesystem Manager (`src/fsm/`) owns storage resources on ProtectServer. It
+The Filesystem Manager (`src/storage/`) owns storage resources on ProtectServer. It
 decouples backup execution from mounting disks, creating filesystems, exporting
 NFS/SMB shares, and cleaning up runtime resources.
 
@@ -61,7 +61,7 @@ base for later restores.
 ## API
 
 ```rust
-use fpt::fsm::{AccessMode, DirBackend, FsManager, Operation, PrepareRequest};
+use fpt::storage::{AccessMode, DirBackend, FsManager, Operation, PrepareRequest};
 
 let backend = DirBackend::new("/srv/fpt/repos")?;
 let fsm = FsManager::new(backend);

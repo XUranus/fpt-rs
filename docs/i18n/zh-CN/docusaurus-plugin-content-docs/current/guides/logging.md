@@ -12,7 +12,7 @@ fpt-rs 使用基于路由的日志系统，根据 Rust 模块路径将日志记�
 所有日志行遵循一致的格式：
 
 ```
-2026-06-07 14:30:00 [INFO] fpt::frame::backup_job - copy phase started
+2026-06-07 14:30:00 [INFO] fpt::job::backup_job - copy phase started
 ```
 
 ## 详细级别
@@ -55,7 +55,7 @@ fn log(&self, record: &log::Record) {
 | 模块前缀 | 目标文件 | 内容 |
 |---|---|---|
 | `fpt::scanner` | `C_REPO/logs/scan.log` | 扫描器遍历和元数据生成 |
-| `fpt::frame` | `C_REPO/logs/frame.log` | 作业编排、子任务调度 |
+| `fpt::job` | `C_REPO/logs/frame.log` | 作业编排、子任务调度 |
 | `fpt::backup` | `C_REPO/logs/subtask_{N}.log` | 每子任务的复制/硬链接/删除/修改时间操作 |
 
 没有特定路由的记录（例如来自 CLI 二进制文件本身）输出到 stdout。

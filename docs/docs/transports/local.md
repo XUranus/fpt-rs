@@ -14,7 +14,7 @@ with `std::fs` for all I/O operations.
 
 ### BIO Traversal Workers
 
-The local scanner (`src/native/scanner.rs`) uses a pool of OS threads to
+The local scanner (`src/local/scanner.rs`) uses a pool of OS threads to
 traverse directories in parallel. Each worker pops `DirScanEntry` items from
 a shared `SpillQueue`, processes the directory, and pushes `DirBatchScanResult`
 batches into the output queue.
@@ -53,7 +53,7 @@ graph LR
 ### Worker Thread Loop
 
 Each worker thread runs in a loop, processing one directory at a time
-(`src/native/scanner.rs`):
+(`src/local/scanner.rs`):
 
 ```rust
 pub fn start_workers(
@@ -96,7 +96,7 @@ This prevents premature exit when subdirectories are still being discovered.
 
 ### Directory Processing
 
-`process_dir_entry()` handles a single directory (`src/native/scanner.rs`):
+`process_dir_entry()` handles a single directory (`src/local/scanner.rs`):
 
 1. **Stat the directory** -- captures dir metadata via `fstat::stat_dir()`
 2. **Iterate entries** -- calls `std::fs::read_dir()` with retry logic
@@ -294,7 +294,7 @@ directory mtimes.
 
 ### Phase Implementation
 
-All three phases are implemented in `src/native/backup/phases_impl.rs` via the
+All three phases are implemented in `crates/fpt-transfer/src/backup/local/phases_impl.rs` via the
 `PostCopyPhases` trait (`src/backup/aio/phases_trait.rs`):
 
 ```rust
@@ -333,7 +333,7 @@ D_REPO (staging) --> read_local_file_chunk() --> write_local_file_chunk() --> ta
 
 ### RestoreOps Implementation
 
-The `LocalRestoreOps` struct (`src/native/backup/restore_ops.rs`) implements
+The `LocalRestoreOps` struct (`crates/fpt-transfer/src/backup/local/restore_ops.rs`) implements
 the `RestoreOps` trait (`src/backup/aio/restore_ops.rs`):
 
 ```rust
@@ -359,16 +359,16 @@ metadata through their own transport-specific mechanisms during write operations
 
 | File                               | Purpose                                    |
 |------------------------------------|--------------------------------------------|
-| `src/native/scanner.rs`            | BIO directory traversal with worker pool   |
+| `src/local/scanner.rs`            | BIO directory traversal with worker pool   |
 | `src/backup/aio/transport.rs`      | `SourceReader`/`TargetWriter` traits + `LocalSource`/`LocalTarget` |
 | `src/backup/aio/local_fs.rs`       | `read_local_file_chunk()`, `write_local_file_chunk()` |
 | `src/backup/aio/phases_trait.rs`   | `PostCopyPhases` trait definition          |
 | `src/backup/aio/restore_ops.rs`    | `RestoreOps` trait definition              |
 | `src/backup/copy_block.rs`         | `CopyBlock` transfer unit                  |
-| `src/native/backup/hardlink.rs`    | Hardlink creation phase                    |
-| `src/native/backup/delete.rs`      | Delete phase                               |
-| `src/native/backup/mtime.rs`       | Mtime restoration phase                    |
-| `src/native/backup/phases_impl.rs` | `PostCopyPhases` trait implementation      |
-| `src/native/backup/restore_ops.rs` | `RestoreOps` trait implementation          |
-| `src/native/fstat.rs`              | File stat helpers                          |
-| `src/native/fwrite_meta.rs`        | Metadata write helpers                     |
+| `crates/fpt-transfer/src/backup/local/hardlink.rs`    | Hardlink creation phase                    |
+| `crates/fpt-transfer/src/backup/local/delete.rs`      | Delete phase                               |
+| `crates/fpt-transfer/src/backup/local/mtime.rs`       | Mtime restoration phase                    |
+| `crates/fpt-transfer/src/backup/local/phases_impl.rs` | `PostCopyPhases` trait implementation      |
+| `crates/fpt-transfer/src/backup/local/restore_ops.rs` | `RestoreOps` trait implementation          |
+| `src/local/fstat.rs`              | File stat helpers                          |
+| `src/local/fwrite_meta.rs`        | Metadata write helpers                     |

@@ -156,25 +156,25 @@ python -m pytest tests/ -v         # all tests
 
 ### Core Components
 
-1. **Scanner Engine** (`src/scanner/`)
+1. **Scanner Engine** (`crates/fpt-scanner/src/scanner/`)
    - Multi-threaded filesystem traversal with work-stealing queues
    - Generates metadata files (`meta_*.dat`) and control files (`copy.txt`)
    - Supports incremental scanning when given previous metadata
    - Uses spillable in-memory queues to handle massive directory trees
 
-2. **Backup Engine** (`src/backup/`)
+2. **Backup Engine** (`crates/fpt-transfer/src/backup/`)
    - Multi-phase pipeline: copy → hardlink → delete → mtime
    - Sharded processor for parallel file operations
    - Reads control files to determine what to backup
    - **Aggregate backup**: Combines small files into `.AGGR_DIR/` subdirectories with per-directory SQLite indexes
    - **Copy structure**: Each copy has UUID, stored in `COPY_{format}_{type}_{uuid}/` with `D_REPO/`, `M_REPO/`, `C_REPO/`
 
-3. **Metadata Storage** (`src/scanner/metadata/`)
+3. **Metadata Storage** (`crates/fpt-scanner/src/scanner/metadata/`)
    - Binary format with tag-length-value encoding
    - Files: `meta_*.dat` contain serialized `FileMeta`/`DirMeta` structs
    - Fixed-size indexes (`fcache_*.dat`, `dcache_*.dat`) for fast lookups
 
-4. **Control Files** (`src/backup/fcb.rs`)
+4. **Control Files** (`crates/fpt-transfer/src/backup/fcb.rs`)
    - Text-based line format describing file operations
    - Located in ctrl directory (e.g., `copy.txt`, `delete.txt`, `hardlink.txt`)
    - Reference metadata via `(meta_file_id, offset)` pairs
@@ -182,21 +182,23 @@ python -m pytest tests/ -v         # all tests
 ### Module Structure
 
 ```
+crates/
+├── fpt-core/      # Shared types, retry/failure handling, utilities, logging
+├── fpt-scanner/   # Scanner engine and metadata/control-file codecs
+├── fpt-transfer/  # Local/NFS/SMB pipelines, backup/restore jobs
+└── repoclone/     # Reflink-aware tree copy helper
+
 src/
 ├── bin/           # CLI binaries (fptcli.rs, fsscan.rs, fsbackup.rs, fsdiff.rs, etc.)
 │   └── fptcli.rs  # Main integrated CLI tool
-├── scanner/       # Scanner engine
-│   ├── engine/    # Traversal and queue logic
-│   └── metadata/  # Metadata serialization
-├── backup/        # Backup engine
-│   ├── bio/       # I/O operations
-│   ├── aggregate.rs           # Aggregate backup data structures
-│   ├── aggregate_index.rs     # SQLite index for aggregates
-│   ├── aggregate_engine.rs    # Aggregate backup engine
-│   └── aggregate_restore.rs   # Aggregate restore engine
-├── native/        # Platform-specific code (Linux/Windows)
+├── core/          # Domain re-exports (location lives in fpt-transfer)
 ├── agent/         # RPC agent for remote control
-└── utility/       # Shared utilities
+├── storage/       # FSM storage lifecycle (binary: fpt-fsm)
+├── protect_manager/ # ProtectManager persistence (binary: fpt-manager)
+├── server/        # ProtectServer implementation
+├── job/           # Backup/restore job orchestration
+├── local/         # Local filesystem scanner bridge
+└── cli/           # Shared CLI helpers
 ```
 
 ### Key Data Flow

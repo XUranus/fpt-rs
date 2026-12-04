@@ -1,8 +1,4 @@
-//! Shared domain types used by scanner, repository, and transfer layers.
+//! Shared domain types. Most are re-exported from `fpt-core`/`fpt-transfer`.
 
-pub mod control_files;
-pub mod location;
-pub mod phase;
-pub mod policy;
-pub mod repo;
-pub mod stats;
+pub use fpt_core::{control_files, phase, policy, repo, stats};
+pub use fpt_transfer::core::location;

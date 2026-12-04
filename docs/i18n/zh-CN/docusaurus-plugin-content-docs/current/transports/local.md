@@ -12,7 +12,7 @@ description: fpt-rs 如何使用阻塞 I/O 在本地文件系统上读写数据
 
 ### BIO 遍历工作线程
 
-本地扫描器（`src/native/scanner.rs`）使用 OS 线程池并行遍历目录。每个工作线程从共享的 `SpillQueue` 中弹出 `DirScanEntry` 项，处理目录，并将 `DirBatchScanResult` 批次推入输出队列。
+本地扫描器（`src/local/scanner.rs`）使用 OS 线程池并行遍历目录。每个工作线程从共享的 `SpillQueue` 中弹出 `DirScanEntry` 项，处理目录，并将 `DirBatchScanResult` 批次推入输出队列。
 
 ```mermaid
 graph LR

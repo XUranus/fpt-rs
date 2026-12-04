@@ -304,7 +304,7 @@ pub trait PostCopyPhases: Send + Sync {
 
 | Struct               | Transport | Module                           |
 |----------------------|-----------|----------------------------------|
-| `LocalPostCopyPhases`| Local     | `src/native/backup/phases_impl.rs` |
+| `LocalPostCopyPhases`| Local     | `crates/fpt-transfer/src/backup/local/phases_impl.rs` |
 | `NfsPostCopyPhases`  | NFS       | `src/nfs/backup/phases_impl.rs`  |
 | `SmbPostCopyPhases`  | SMB       | `src/smb/backup/phases_impl.rs`  |
 
@@ -332,11 +332,11 @@ pub trait RestoreOps: Send + Sync {
 
 | Struct            | Transport | Module                            |
 |-------------------|-----------|-----------------------------------|
-| `LocalRestoreOps` | Local     | `src/native/backup/restore_ops.rs` |
+| `LocalRestoreOps` | Local     | `crates/fpt-transfer/src/backup/local/restore_ops.rs` |
 
 ## Frame-Level Traits
 
-These traits are defined in `src/frame/traits.rs` and provide the high-level
+These traits are defined in `src/job/traits.rs` and provide the high-level
 job orchestration interface. They are not directly transport-specific -- the
 frame layer selects the correct implementation based on `DataLocation` variants.
 
@@ -356,8 +356,8 @@ in a single blocking call.
 
 | Struct            | Direction | Module                        |
 |-------------------|-----------|-------------------------------|
-| `FileBackupJob`   | Backup    | `src/frame/backup_job.rs`     |
-| `FileRestoreJob`  | Restore   | `src/frame/restore_job.rs`    |
+| `FileBackupJob`   | Backup    | `src/job/backup_job.rs`     |
+| `FileRestoreJob`  | Restore   | `src/job/restore_job.rs`    |
 
 ## Data Flow: Backup Pipeline
 

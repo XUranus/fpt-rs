@@ -1,31 +1,41 @@
 pub mod agent;
 pub mod audit;
 pub mod auth;
-pub mod backup;
-pub mod cancel;
 pub mod cli;
 pub mod config_file;
 pub mod core;
-pub mod failure;
-pub mod frame;
-pub mod fsm;
-pub mod local;
-pub mod logging;
+pub use fpt_transfer::{backup, job, local};
+pub use fpt_core::logging;
+pub use fpt_core::{cancel, failure, retry, utility};
+pub use fpt_core::path_util;
+/// Backward-compatible alias for the old `frame` module.
+pub mod frame {
+    pub use crate::job::*;
+}
 #[cfg(feature = "sqlite")]
-pub mod pm;
-pub use utility::path_util;
+pub mod protect_manager;
+#[cfg(feature = "sqlite")]
+/// Backward-compatible alias for the old `pm` module.
+pub mod pm {
+    pub use crate::protect_manager::*;
+}
 pub mod scanner;
+pub mod storage;
+/// Backward-compatible alias for the old `fsm` module.
+pub mod fsm {
+    pub use crate::storage::*;
+}
 pub mod server;
 pub mod tls;
-pub mod utility;
 
-#[cfg(feature = "nfs")]
-pub mod nfs;
 
-#[cfg(feature = "smb")]
-pub mod smb;
 
 /// Backward-compatible alias for the old `native` module.
 pub mod native {
     pub use crate::local::*;
 }
+
+#[cfg(feature = "nfs")]
+pub use fpt_transfer::nfs;
+#[cfg(feature = "smb")]
+pub use fpt_transfer::smb;

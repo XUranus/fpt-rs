@@ -1,0 +1,51 @@
+[package]
+name = "fpt-transfer"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["sqlite"]
+sqlite = ["rusqlite"]
+nfs = ["nfs3_client", "async-channel", "fpt-scanner/nfs"]
+smb = ["smb_client", "sspi", "fpt-scanner/smb"]
+
+[dependencies]
+fpt-core = { path = "../fpt-core" }
+fpt-scanner = { path = "../fpt-scanner" }
+repoclone = { path = "../repoclone" }
+async-channel = { version = "2.3", optional = true }
+base64 = "0.22"
+bincode = "1.3"
+chrono = { version = "0.4", features = ["clock"] }
+futures-util = "0.3"
+libc = "0.2"
+log = "0.4"
+nfs3_client = { version = "0.8.0", features = ["tokio"], optional = true }
+rusqlite = { version = "0.29", features = ["bundled"], optional = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.0"
+smb_client = { package = "smb", version = "0.11.2", default-features = false, features = ["async", "sign", "encrypt", "compress"], optional = true }
+sspi = { version = "0.19.2", optional = true }
+tokio = { version = "1.0", features = ["full"] }
+uuid = { version = "1.0", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", features = ["fs", "resource"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+exacl = "0.6"
+xattr = "1.0"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Storage_FileSystem",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Foundation",
+  "Wdk_Storage_FileSystem",
+] }
+
+[dev-dependencies]
+tempfile = "3.0"

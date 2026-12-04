@@ -9,7 +9,7 @@ use crate::agent::spec::{
 use crate::backup::aggregate::AggregateConfig;
 use crate::cancel::CancelToken;
 use crate::failure::{failure_file_path, FailureLogConfig, FailureLogFormat};
-use crate::frame::{
+use crate::job::{
     BackupJobConfig, BackupRestoreJob, DataLocation, FileBackupJob, FileRestoreJob,
     RestoreJobConfig, ScanConfig, TempRepoConfig,
 };

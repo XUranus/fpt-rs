@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use fpt::backup::aggregate::{AggregateConfig, AggregateLayout};
 use fpt::cli::location::{parse_data_location, LocationParseOptions};
 use fpt::failure::{failure_file_path, FailureLogConfig, FailureLogFormat, RetryPolicy};
-use fpt::frame::{BackupConfig, DataLocation, FileBackup, FileBackupExecutor};
+use fpt::job::{BackupConfig, DataLocation, FileBackup, FileBackupExecutor};
 
 /// Fpt Backup Executor
 ///
@@ -276,7 +276,7 @@ fn run_backup(
     Ok(FileBackupExecutor::new(backup_cfg, source.clone(), target.clone()).run()?)
 }
 
-fn print_summary(stats: &fpt::frame::TransferStats, elapsed: Duration) {
+fn print_summary(stats: &fpt::job::TransferStats, elapsed: Duration) {
     let elapsed_secs = elapsed.as_secs_f64().max(0.001);
     let file_rate = stats.files_transferred as f64 / elapsed_secs;
     let byte_rate = stats.bytes_transferred as f64 / elapsed_secs;

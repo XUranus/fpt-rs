@@ -15,7 +15,7 @@ Crate 根 `src/lib.rs:1` 声明了顶层模块：
 ```rust
 pub mod backup;
 pub mod failure;
-pub mod frame;
+pub mod job;
 pub mod logging;
 pub mod local;
 pub use utility::path_util;
@@ -29,7 +29,17 @@ pub mod nfs;
 pub mod smb;
 ```
 
-总代码库约 **45,725 行** Rust 代码。
+项目采用 Cargo workspace：
+
+```text
+crates/fpt-core       共享类型、重试/失败处理、工具与日志
+crates/fpt-scanner    文件系统遍历、元数据与控制文件编码
+crates/fpt-transfer   本地/NFS/SMB 传输管线、备份/恢复作业
+crates/repoclone      支持 reflink 的目录复制工具
+fpt (src/)            Agent/FSM/ProtectManager/Server 服务、CLI、二进制
+```
+
+总代码库约 **45,700 行** Rust 代码。
 
 ## 模块树
 
@@ -52,7 +62,7 @@ graph TD
         BK_RESTORE["restore_pipeline.rs (382 行)<br/>run_restore_copy_pipeline()"]
     end
 
-    subgraph FRAME["frame/ (src/frame.rs, 120 行)"]
+    subgraph FRAME["frame/ (src/job.rs, 120 行)"]
         FR_BACKUP_JOB["backup_job.rs (437 行)<br/>FileBackupJob"]
         FR_RESTORE_JOB["restore_job.rs (330 行)<br/>RestoreJob"]
         FR_LOCATION["location.rs (212 行)<br/>DataLocation 枚举"]

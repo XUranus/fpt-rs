@@ -10,7 +10,7 @@ description: fpt-rs 中的传输抽象 -- DataLocation、SourceReader、TargetWr
 
 ## DataLocation
 
-`DataLocation` 是描述**用户数据所在位置**的枚举。定义在 `src/frame/location.rs:17`：
+`DataLocation` 是描述**用户数据所在位置**的枚举。定义在 `src/job/location.rs:17`：
 
 ```rust
 #[derive(Debug, Clone)]

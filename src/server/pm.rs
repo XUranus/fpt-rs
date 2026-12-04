@@ -1,7 +1,7 @@
 //! ProtectManager REST API.
 
 use crate::agent::{BackupFormatArg, BackupTaskSpec, TaskRequest};
-use crate::pm::{
+use crate::protect_manager::{
     CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateHost,
     UpdateProtection, UpdateSla,
 };
@@ -12,7 +12,7 @@ use axum::{
 
 use super::{spawn_task, ApiError, AppState, CreateTaskResponse};
 
-fn pm(state: &AppState) -> Result<&crate::pm::PmStore, ApiError> {
+fn pm(state: &AppState) -> Result<&crate::protect_manager::PmStore, ApiError> {
     state
         .config
         .pm

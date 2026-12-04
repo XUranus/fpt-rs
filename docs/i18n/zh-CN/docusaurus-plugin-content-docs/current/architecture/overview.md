@@ -21,7 +21,7 @@ graph TD
         FPTSERVER["fptserver (1359 行)<br/>服务器守护进程"]
     end
 
-    subgraph Frame["第 4 层 -- 框架层 (src/frame/)"]
+    subgraph Frame["第 4 层 -- 框架层 (src/job/)"]
         BACKUPJOB["FileBackupJob<br/>四阶段编排器"]
         RESTOREJOB["FileRestoreJob<br/>恢复编排器"]
         SCANJOB["ScanJob<br/>传输调度"]
@@ -121,14 +121,14 @@ pub struct DirBatchScanResult {
 
 ### 第 4 层 -- 框架层（编排）
 
-框架层（`src/frame/`）是顶层编排器。它通过 `BackupRestoreJob` trait 管理备份和恢复作业的**完整生命周期**。
+框架层（`src/job/`）是顶层编排器。它通过 `BackupRestoreJob` trait 管理备份和恢复作业的**完整生命周期**。
 
 四个阶段是：
 
-1. **前置条件**（`src/frame/prereq.rs`）：验证源/目标可访问性。
-2. **扫描**（`src/frame/scan.rs`）：根据源 `DataLocation` 委派给适当的扫描器。
-3. **子任务**（`src/frame/subtask.rs`）：将控制文件拆分为并行子任务，每个由传输特定的备份执行器处理。
-4. **后置作业**（`src/frame/postjob.rs`）：写入 `manifest.json`，将元数据和控制仓库上传到远程目标。
+1. **前置条件**（`src/job/prereq.rs`）：验证源/目标可访问性。
+2. **扫描**（`src/job/scan.rs`）：根据源 `DataLocation` 委派给适当的扫描器。
+3. **子任务**（`src/job/subtask.rs`）：将控制文件拆分为并行子任务，每个由传输特定的备份执行器处理。
+4. **后置作业**（`src/job/postjob.rs`）：写入 `manifest.json`，将元数据和控制仓库上传到远程目标。
 
 ## 关键设计原则
 

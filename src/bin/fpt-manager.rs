@@ -7,7 +7,7 @@ use axum::{
 };
 use clap::Parser;
 use fpt::agent::{BackupFormatArg, BackupTaskSpec};
-use fpt::pm::{
+use fpt::protect_manager::{
     CreateHost, CreateProtection, CreateSla, Host, JobRecord, PmStore, Protection, Sla,
     UpdateHost, UpdateProtection, UpdateSla,
 };

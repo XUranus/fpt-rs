@@ -21,7 +21,7 @@ graph TD
         FPTSERVER["fptserver (1359 lines)<br/>Server daemon"]
     end
 
-    subgraph Frame["Layer 4 -- Frame (src/frame/)"]
+    subgraph Frame["Layer 4 -- Frame (src/job/)"]
         BACKUPJOB["FileBackupJob<br/>4-phase orchestrator"]
         RESTOREJOB["FileRestoreJob<br/>Restore orchestrator"]
         SCANJOB["ScanJob<br/>Transport dispatch"]
@@ -171,7 +171,7 @@ pub struct CopyBlock {
 
 ### Layer 4 -- Frame (Orchestration)
 
-The frame layer (`src/frame/`) is the top-level orchestrator. It manages the **full lifecycle** of backup and restore jobs through the `BackupRestoreJob` trait (`src/frame/traits.rs:196`):
+The frame layer (`src/job/`) is the top-level orchestrator. It manages the **full lifecycle** of backup and restore jobs through the `BackupRestoreJob` trait (`src/job/traits.rs:196`):
 
 ```rust
 pub trait BackupRestoreJob {
@@ -180,7 +180,7 @@ pub trait BackupRestoreJob {
 }
 ```
 
-The `JobResult` returned by any completed job (`src/frame/traits.rs:105`):
+The `JobResult` returned by any completed job (`src/job/traits.rs:105`):
 
 ```rust
 pub struct JobResult {
@@ -196,12 +196,12 @@ pub struct JobResult {
 
 The four phases are:
 
-1. **Prerequisites** (`src/frame/prereq.rs`): Validates source/target accessibility.
-2. **Scan** (`src/frame/scan.rs`): Delegates to the appropriate scanner for the source `DataLocation`.
-3. **Subtasks** (`src/frame/subtask.rs`): Splits control files into parallel subtasks, each handled by a transport-specific backup executor.
-4. **Post-Job** (`src/frame/postjob.rs`): Writes `manifest.json`, uploads metadata and control repos to remote targets.
+1. **Prerequisites** (`src/job/prereq.rs`): Validates source/target accessibility.
+2. **Scan** (`src/job/scan.rs`): Delegates to the appropriate scanner for the source `DataLocation`.
+3. **Subtasks** (`src/job/subtask.rs`): Splits control files into parallel subtasks, each handled by a transport-specific backup executor.
+4. **Post-Job** (`src/job/postjob.rs`): Writes `manifest.json`, uploads metadata and control repos to remote targets.
 
-The frame layer uses `DataLocation` (`src/frame/location.rs:17`) to dispatch to the correct transport without hardcoding protocol logic:
+The frame layer uses `DataLocation` (`src/job/location.rs:17`) to dispatch to the correct transport without hardcoding protocol logic:
 
 ```rust
 #[derive(Debug, Clone)]

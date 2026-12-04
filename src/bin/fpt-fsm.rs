@@ -1,6 +1,6 @@
 use axum::{middleware, routing::get, Json, Router};
 use clap::{Parser, ValueEnum};
-use fpt::fsm::{
+use fpt::storage::{
     CapacityPolicy, DirBackend, FsManager, ManagedBackend, NfsExportBackend, NfsExportConfig,
     Qcow2Access, Qcow2Backend, Qcow2Config, SmbShareBackend, SmbShareConfig,
 };
@@ -115,7 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fsm =
         FsManager::persistent(backend, state_dir)?.with_capacity_policy(capacity_policy(&cli));
     if let Some(mount) = &cli.project_quota_mount {
-        fsm = fsm.with_project_quota(fpt::fsm::ProjectQuota::new(mount));
+        fsm = fsm.with_project_quota(fpt::storage::ProjectQuota::new(mount));
     }
 
     if cli.gc_interval_secs > 0 {
@@ -141,7 +141,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let mut fsm_routes = fpt::fsm::http::router(fsm.clone());
+    let mut fsm_routes = fpt::storage::http::router(fsm.clone());
     if let Some(auth) =
         fpt::auth::Auth::from_sources(cli.token.clone(), cli.tokens_file.as_deref())?
             .map(std::sync::Arc::new)

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use fpt::cli::location::{parse_data_location, LocationParseOptions};
 use fpt::failure::{failure_file_path, FailureLogConfig, FailureLogFormat, RetryPolicy};
-use fpt::frame::DataLocation;
+use fpt::job::DataLocation;
 use fpt::local::Scanner;
 use fpt::scanner::{ScanOption, ScanPathFilterSet};
 

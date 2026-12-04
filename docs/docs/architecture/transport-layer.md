@@ -10,7 +10,7 @@ The transport layer is the foundation of fpt-rs's pluggable architecture. It def
 
 ## DataLocation
 
-`DataLocation` is the enum that describes **where user data lives**. Defined at `src/frame/location.rs:17`:
+`DataLocation` is the enum that describes **where user data lives**. Defined at `src/job/location.rs:17`:
 
 ```rust
 /// Where the user's data lives -- local path, NFS export, or SMB share.
@@ -72,7 +72,7 @@ classDiagram
     DataLocation --> SmbLocation
 ```
 
-`DataLocation` serves as the **dispatch key** throughout the frame layer. The `ScanJob::run()` method at `src/frame/scan.rs` matches on it to select the correct transport:
+`DataLocation` serves as the **dispatch key** throughout the frame layer. The `ScanJob::run()` method at `src/job/scan.rs` matches on it to select the correct transport:
 
 ```rust
 pub fn run(&self) -> Result<ScanStats, ScanError> {
@@ -84,7 +84,7 @@ pub fn run(&self) -> Result<ScanStats, ScanError> {
 }
 ```
 
-Key helper methods on `DataLocation` (from `src/frame/location.rs`):
+Key helper methods on `DataLocation` (from `src/job/location.rs`):
 
 - `base_path()` (line 158): Returns the effective root path for path-stripping -- `PathBuf` for local, `{export}/{sub_path}` for NFS, `synthetic_root()` for SMB.
 - `display_string()` (line 133): Human-readable display string used in logs and manifests.
@@ -437,7 +437,7 @@ impl PostCopyPhases for NfsPostCopyPhases {
 }
 ```
 
-**Concrete implementation -- `LocalPostCopyPhases`** (`src/native/backup/phases_impl.rs:12`):
+**Concrete implementation -- `LocalPostCopyPhases`** (`crates/fpt-transfer/src/backup/local/phases_impl.rs:12`):
 
 ```rust
 pub struct LocalPostCopyPhases;
@@ -570,11 +570,11 @@ classDiagram
 
 The native transport uses direct POSIX/Win32 syscalls. It does not need a connection pool.
 
-- **Scanner**: `LocalFileScanner` (511 lines, `src/native/scanner.rs`) uses the BIO engine (blocking OS threads). Does not implement `AsyncDirScanner` -- it has its own `scan()` method that returns `ScanStats` directly.
+- **Scanner**: `LocalFileScanner` (511 lines, `src/local/scanner.rs`) uses the BIO engine (blocking OS threads). Does not implement `AsyncDirScanner` -- it has its own `scan()` method that returns `ScanStats` directly.
 - **SourceReader**: `LocalSource` reads file chunks via `task::spawn_blocking()` wrapping `read_local_file_chunk()` (`src/backup/aio/local_fs.rs`).
 - **TargetWriter**: `LocalTarget` writes file chunks via `task::spawn_blocking()` wrapping `write_local_file_chunk()`.
 - **PostCopyPhases**: `LocalPostCopyPhases` reads hardlink/delete/mtime control files and applies them directly via `std::fs`.
-- **RestoreOps**: `LocalRestoreOps` (`src/native/backup/restore_ops.rs`) creates symlinks via `std::os::unix::fs::symlink()` and restores permissions/xattrs/ACLs.
+- **RestoreOps**: `LocalRestoreOps` (`crates/fpt-transfer/src/backup/local/restore_ops.rs`) creates symlinks via `std::os::unix::fs::symlink()` and restores permissions/xattrs/ACLs.
 
 ### NFS (NFSv3)
 

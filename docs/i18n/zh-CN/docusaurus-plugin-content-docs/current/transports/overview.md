@@ -10,7 +10,7 @@ fpt-rs 支持三种**传输引擎** -- Native/本地、NFS 和 SMB -- 它们抽�
 
 ## `DataLocation` 枚举
 
-fpt-rs 中所有源和目标路径都由 `DataLocation` 枚举表示，定义在 `src/frame/location.rs`：
+fpt-rs 中所有源和目标路径都由 `DataLocation` 枚举表示，定义在 `src/job/location.rs`：
 
 ```rust
 #[derive(Debug, Clone)]

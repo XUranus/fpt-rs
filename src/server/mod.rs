@@ -4,7 +4,7 @@ use crate::agent::{
     BackupTaskSpec, RestoreTaskSpec, ScanTaskSpec, TaskEnvelope, TaskKind, TaskRequest, TaskState,
     TaskStats, TaskStatusSnapshot,
 };
-use crate::fsm::{
+use crate::storage::{
     AccessMode, CapacityPolicy, DataAccess, FsHandle, ManagedBackend, NfsExportBackend,
     NfsExportConfig, Operation, PrepareRequest, Qcow2Access, Qcow2Backend, Qcow2Config,
     ResourceLease, RestoreReference, SmbShareBackend, SmbShareConfig,
@@ -53,7 +53,7 @@ struct ServerConfig {
     agent: Option<AgentClient>,
     fsm: Option<FsHandle>,
     #[cfg(feature = "sqlite")]
-    pm: Option<crate::pm::PmStore>,
+    pm: Option<crate::protect_manager::PmStore>,
     #[cfg(feature = "sqlite")]
     pm_token: Option<String>,
     max_scanners_count: usize,
@@ -163,7 +163,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         match &cli.fsm_root {
             Some(root) => {
                 let backend: ManagedBackend = match cli.fsm_backend {
-                    FsmBackendArg::Dir => Arc::new(crate::fsm::DirBackend::new(root)?),
+                    FsmBackendArg::Dir => Arc::new(crate::storage::DirBackend::new(root)?),
                     FsmBackendArg::Nfs => {
                         let host = cli.fsm_nfs_host.clone().ok_or_else(|| {
                             io::Error::new(
@@ -254,10 +254,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     max_repo_bytes: (cli.fsm_auto_grow_max_gb > 0)
                         .then(|| cli.fsm_auto_grow_max_gb.saturating_mul(gib)),
                 };
-                let mut manager = crate::fsm::FsManager::persistent(backend, state_dir)?
+                let mut manager = crate::storage::FsManager::persistent(backend, state_dir)?
                     .with_capacity_policy(policy);
                 if let Some(mount) = &cli.fsm_project_quota_mount {
-                    manager = manager.with_project_quota(crate::fsm::ProjectQuota::new(mount));
+                    manager = manager.with_project_quota(crate::storage::ProjectQuota::new(mount));
                 }
                 Some(FsHandle::Local(manager))
             }
@@ -267,7 +267,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(feature = "sqlite")]
     let pm = match &cli.pm_db {
-        Some(path) => Some(crate::pm::PmStore::open(path)?),
+        Some(path) => Some(crate::protect_manager::PmStore::open(path)?),
         None => None,
     };
 
@@ -1400,12 +1400,12 @@ fn is_active_state(state: TaskState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fsm::LeaseState;
+    use crate::storage::LeaseState;
 
     fn lease(access: DataAccess) -> ResourceLease {
         ResourceLease {
             lease_id: "lease".into(),
-            operation: crate::fsm::Operation::Backup,
+            operation: crate::storage::Operation::Backup,
             read_only: false,
             job_id: "job".into(),
             protection_id: "prot".into(),
