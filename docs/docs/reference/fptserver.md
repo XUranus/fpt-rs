@@ -20,8 +20,12 @@ execution and concurrency.
 
 ```text
 fptserver [OPTIONS]
+fptserver --config <FILE> [OPTIONS]
 fpt-agent worker --task-file <FILE> --status-file <FILE>
 ```
+
+All options can also be supplied as a flat JSON config file; see
+[Service Split](../concepts/service-split.md#configuration-files).
 
 ## CLI Flags
 

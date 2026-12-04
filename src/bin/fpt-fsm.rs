@@ -89,7 +89,7 @@ enum ImageAccessArg {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(fpt::config_file::args_with_config(false)?);
     fpt::logging::init(0);
     let backend = build_backend(&cli)?;
     let state_dir = cli

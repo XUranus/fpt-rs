@@ -95,7 +95,7 @@ struct TaskIdParams {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(fpt::config_file::args_with_config(true)?);
     match cli.command {
         CommandMode::Worker(args) => run_worker(args),
         CommandMode::Serve(args) => {

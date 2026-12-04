@@ -19,8 +19,12 @@ server submits jobs via JSON-RPC and mirrors task status.
 
 ```text
 fpt-agent serve [OPTIONS]
+fpt-agent serve --config <FILE>
 fpt-agent worker --task-file <FILE> --status-file <FILE>
 ```
+
+`--config` accepts the flat JSON service configuration described in
+[Service Split](../concepts/service-split.md#configuration-files).
 
 ## Daemon Options
 

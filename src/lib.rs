@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod audit;
+pub mod config_file;
 pub mod auth;
 pub mod backup;
 pub mod cancel;

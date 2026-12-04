@@ -17,6 +17,42 @@ fpt-agent      ProtectAgent: backup/restore execution + scheduler
 The embedded modes remain available for development/tests (`fptserver --fsm-root`,
 `fptserver --pm-db`), but production should use the standalone services.
 
+## Configuration Files
+
+All service binaries accept `--config <FILE>` before/after their existing CLI
+flags (or `--config=<FILE>`). The file is a flat JSON object whose keys are long
+CLI flags; underscores and dashes are equivalent.
+
+```json
+{
+  "host": "0.0.0.0",
+  "port": 3910,
+  "root": "/srv/fpt",
+  "state_dir": "/srv/fpt/.fsm",
+  "token": "fsm-token",
+  "tls_cert": "/etc/fpt/fsm.crt",
+  "tls_key": "/etc/fpt/fsm.key",
+  "tls_client_ca": "/etc/fpt/ca.crt",
+  "audit_log": "/var/log/fpt/fsm-audit.jsonl",
+  "gc_interval_secs": 3600
+}
+```
+
+```bash
+fpt-fsm --config /etc/fpt/fsm.json
+```
+
+Rules:
+
+- boolean `true` emits a flag; `false`/`null` skips it;
+- arrays emit repeated flags;
+- explicit CLI arguments after `--config` override file values;
+- `fpt-agent` supports `fpt-agent serve --config agent.json` and
+  `fpt-agent worker --config agent.json`;
+- nested JSON objects are not supported; use flat flag keys.
+
+This works for `fptserver`, `fpt-manager`, `fpt-fsm`, and `fpt-agent`.
+
 ## Topology
 
 ```mermaid

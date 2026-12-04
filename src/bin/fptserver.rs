@@ -114,7 +114,7 @@ struct TaskIdParams {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(fpt::config_file::args_with_config(false)?);
 
     fs::create_dir_all(&cli.runtime_dir)?;
     fpt::logging::init(0);

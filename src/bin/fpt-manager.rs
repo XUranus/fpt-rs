@@ -81,7 +81,7 @@ struct CreatedTask {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(fpt::config_file::args_with_config(false)?);
     fpt::logging::init(0);
     let auth = fpt::auth::Auth::from_sources(cli.token.clone(), cli.tokens_file.as_deref())?
         .map(Arc::new);
