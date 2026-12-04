@@ -15,6 +15,7 @@ mod manager;
 mod model;
 mod nfs;
 mod qcow2;
+mod quota;
 mod smb;
 mod store;
 
@@ -26,6 +27,7 @@ pub use manager::FsManager;
 pub use managed::ManagedBackend;
 pub use nfs::{NfsExportBackend, NfsExportConfig, NfsExportSet};
 pub use qcow2::{Qcow2Access, Qcow2Backend, Qcow2Config};
+pub use quota::ProjectQuota;
 pub use smb::{SmbShareBackend, SmbShareConfig, SmbShareSet};
 pub use store::{JsonLeaseStore, LeaseRecord, LeaseStore, MemoryLeaseStore};
 pub use model::{

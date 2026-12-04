@@ -82,6 +82,9 @@ struct Cli {
     /// Auto-grow maximum in GiB (0 = use quota).
     #[arg(long, default_value_t = 0)]
     auto_grow_max_gb: u64,
+    /// XFS filesystem mountpoint for project quota enforcement.
+    #[arg(long)]
+    project_quota_mount: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -108,7 +111,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .state_dir
         .clone()
         .unwrap_or_else(|| cli.root.join(".fsm"));
-    let fsm = FsManager::persistent(backend, state_dir)?.with_capacity_policy(capacity_policy(&cli));
+    let mut fsm = FsManager::persistent(backend, state_dir)?
+        .with_capacity_policy(capacity_policy(&cli));
+    if let Some(mount) = &cli.project_quota_mount {
+        fsm = fsm.with_project_quota(fpt::fsm::ProjectQuota::new(mount));
+    }
 
     if cli.gc_interval_secs > 0 {
         let fsm = fsm.clone();

@@ -38,7 +38,8 @@ CLI flags; underscores and dashes are equivalent.
   "quota_gb": 500,
   "auto_grow_threshold_percent": 85,
   "auto_grow_step_gb": 50,
-  "auto_grow_max_gb": 1000
+  "auto_grow_max_gb": 1000,
+  "project_quota_mount": "/srv/fpt"
 }
 ```
 

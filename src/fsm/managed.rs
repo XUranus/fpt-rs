@@ -1,5 +1,7 @@
 //! Runtime backend selection for ProtectServer.
 
+use std::path::PathBuf;
+
 use crate::fsm::backend::{PreparedResource, StorageBackend, Usage};
 use crate::fsm::dir::DirBackend;
 use crate::fsm::model::{FsmError, PrepareRequest};
@@ -90,6 +92,15 @@ impl StorageBackend for ManagedBackend {
             Self::Nfs(backend) => backend.destroy_repo(repo_id),
             Self::Smb(backend) => backend.destroy_repo(repo_id),
             Self::Qcow2(backend) => backend.destroy_repo(repo_id),
+        }
+    }
+
+    fn quota_path(&self, repo_id: &str) -> Result<Option<PathBuf>, FsmError> {
+        match self {
+            Self::Dir(backend) => backend.quota_path(repo_id),
+            Self::Nfs(backend) => backend.quota_path(repo_id),
+            Self::Smb(backend) => backend.quota_path(repo_id),
+            Self::Qcow2(backend) => backend.quota_path(repo_id),
         }
     }
 

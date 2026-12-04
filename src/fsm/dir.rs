@@ -110,6 +110,10 @@ impl StorageBackend for DirBackend {
         result
     }
 
+    fn quota_path(&self, repo_id: &str) -> Result<Option<PathBuf>, FsmError> {
+        Ok(Some(self.repo_root(repo_id)?))
+    }
+
     fn detach_repo(&self, _repo_id: &str) -> Result<(), FsmError> {
         Ok(())
     }

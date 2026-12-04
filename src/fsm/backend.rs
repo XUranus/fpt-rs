@@ -77,6 +77,11 @@ pub trait StorageBackend: Send + Sync {
         Ok(())
     }
 
+    /// Local path whose XFS project quota should be set for this repository.
+    fn quota_path(&self, _repo_id: &str) -> Result<Option<PathBuf>, FsmError> {
+        Ok(None)
+    }
+
     /// Report filesystem usage for a repository, when the backend can expose it.
     fn repo_usage(&self, _repo_id: &str) -> Result<Option<Usage>, FsmError> {
         Ok(None)

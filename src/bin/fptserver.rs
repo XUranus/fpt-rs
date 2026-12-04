@@ -267,10 +267,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     max_repo_bytes: (cli.fsm_auto_grow_max_gb > 0)
                         .then(|| cli.fsm_auto_grow_max_gb.saturating_mul(gib)),
                 };
-                Some(FsHandle::Local(
-                    fpt::fsm::FsManager::persistent(backend, state_dir)?
-                        .with_capacity_policy(policy),
-                ))
+                let mut manager = fpt::fsm::FsManager::persistent(backend, state_dir)?
+                    .with_capacity_policy(policy);
+                if let Some(mount) = &cli.fsm_project_quota_mount {
+                    manager = manager
+                        .with_project_quota(fpt::fsm::ProjectQuota::new(mount));
+                }
+                Some(FsHandle::Local(manager))
             }
             None => None,
         }

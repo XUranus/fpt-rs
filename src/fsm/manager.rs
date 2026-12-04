@@ -11,6 +11,7 @@ use crate::fsm::model::{
     now_unix, CapacityPolicy, FsmError, GcFailure, GcReport, LeaseState, Operation, PrepareRequest,
     ResourceLease, RestoreReference,
 };
+use crate::fsm::quota::ProjectQuota;
 use crate::fsm::store::{JsonLeaseStore, LeaseRecord, LeaseStore, MemoryLeaseStore};
 
 const DEFAULT_LEASE_TTL_SECS: u64 = 3600;
@@ -32,6 +33,7 @@ pub struct FsManager<B: StorageBackend> {
     inner: Arc<Mutex<Inner>>,
     default_ttl_secs: u64,
     capacity: CapacityPolicy,
+    project_quota: Option<ProjectQuota>,
 }
 
 impl<B: StorageBackend> Clone for FsManager<B> {
@@ -42,6 +44,7 @@ impl<B: StorageBackend> Clone for FsManager<B> {
             inner: Arc::clone(&self.inner),
             default_ttl_secs: self.default_ttl_secs,
             capacity: self.capacity,
+            project_quota: self.project_quota.clone(),
         }
     }
 }
@@ -55,6 +58,7 @@ impl<B: StorageBackend> FsManager<B> {
             inner: Arc::new(Mutex::new(Inner::default())),
             default_ttl_secs: DEFAULT_LEASE_TTL_SECS,
             capacity: CapacityPolicy::default(),
+            project_quota: None,
         }
     }
 
@@ -80,6 +84,7 @@ impl<B: StorageBackend> FsManager<B> {
             inner: Arc::new(Mutex::new(Inner::default())),
             default_ttl_secs: DEFAULT_LEASE_TTL_SECS,
             capacity: CapacityPolicy::default(),
+            project_quota: None,
         };
         manager.reconcile_loaded(records)?;
         manager.reconcile_runtime()?;
@@ -93,6 +98,11 @@ impl<B: StorageBackend> FsManager<B> {
 
     pub fn with_capacity_policy(mut self, policy: CapacityPolicy) -> Self {
         self.capacity = policy;
+        self
+    }
+
+    pub fn with_project_quota(mut self, project_quota: ProjectQuota) -> Self {
+        self.project_quota = Some(project_quota);
         self
     }
 
@@ -125,6 +135,22 @@ impl<B: StorageBackend> FsManager<B> {
                 return Err(err);
             }
         };
+
+        if let (Some(quota), Some(limit)) = (&self.project_quota, self.capacity.quota_bytes) {
+            match self.backend.quota_path(&request.protection_id) {
+                Ok(Some(path)) => {
+                    if let Err(err) = quota.set_limit(&path, limit) {
+                        let _ = self.backend.destroy(&resource);
+                        return Err(err);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let _ = self.backend.destroy(&resource);
+                    return Err(err);
+                }
+            }
+        }
 
         let ttl = request
             .lease_ttl_secs
@@ -987,6 +1013,44 @@ mod tests {
         req.capacity_hint = Some(u64::MAX);
         let err = fsm.prepare(req).unwrap_err();
         assert!(matches!(err, FsmError::InsufficientCapacity { .. }));
+    }
+
+    #[test]
+    fn project_quota_is_applied_to_directory_backend() {
+        use crate::fsm::command::CommandRunner;
+        use crate::fsm::quota::ProjectQuota;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct RecordingRunner {
+            calls: Mutex<Vec<(String, Vec<String>)>>,
+        }
+        impl CommandRunner for RecordingRunner {
+            fn run(&self, program: &str, args: &[String]) -> Result<(), FsmError> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((program.to_string(), args.to_vec()));
+                Ok(())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = DirBackend::new(tmp.path().join("repos")).unwrap();
+        let runner = std::sync::Arc::new(RecordingRunner::default());
+        let fsm = FsManager::new(backend)
+            .with_capacity_policy(CapacityPolicy {
+                quota_bytes: Some(1024),
+                ..CapacityPolicy::default()
+            })
+            .with_project_quota(ProjectQuota::with_runner(tmp.path(), runner.clone()));
+        let mut req = request("job-1");
+        req.capacity_hint = Some(128);
+        fsm.prepare(req).unwrap();
+        let calls = runner.calls.lock().unwrap();
+        assert!(calls.iter().any(|(program, args)| {
+            program == "xfs_quota" && args.iter().any(|arg| arg.contains("bhard=1024"))
+        }));
     }
 
     #[test]

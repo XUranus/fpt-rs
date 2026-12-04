@@ -206,7 +206,21 @@ docker run --rm --privileged -v /lib/modules:/lib/modules:ro \
 - Auto-growth (`min_free_percent`, `grow_step_bytes`, `max_repo_bytes`) grows
   image-backed repositories before a new job when usage reaches the threshold.
   For qcow2, `quota_bytes` is also used as the hard maximum volume size.
-  Directory/NFS/SMB backends support admission quota but not auto-growth.
+- Directory/NFS/SMB can enforce **XFS project hard quotas** with
+  `--fsm-project-quota-mount <MOUNTPOINT>` (also `--project-quota-mount` on
+  `fpt-fsm`). The mountpoint must be an XFS filesystem with project quota
+  enabled, and the FSM service must run with permission to execute
+  `xfs_quota`.
+
+Project quotas are applied to the repository path under `<root>/repos/<id>`:
+
+```text
+xfs_quota -x -c "project -s -p <repo> <id>" <mountpoint>
+xfs_quota -x -c "limit -p bhard=<bytes> bsoft=<bytes> <id>" <mountpoint>
+```
+
+This applies to both local directory repositories and NFS/SMB backends whose
+underlying FSM directory lives on the same XFS filesystem.
 - `grow_repo(repo_id, additional_bytes)` grows an image-backed repo:
   unmount → `qemu-img resize +N` → remount → `xfs_growfs`/`resize2fs`.
   Directory backends return `Unsupported`.

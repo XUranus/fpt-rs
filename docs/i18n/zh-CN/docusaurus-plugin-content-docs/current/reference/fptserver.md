@@ -41,6 +41,7 @@ description: fptserver RPC 和 REST API 服务器的完整参考
 | `--fsm-auto-grow-threshold-percent <N>` | `0` | 自动扩容阈值（0 关闭） |
 | `--fsm-auto-grow-step-gb <N>` | `1` | 自动扩容步长 |
 | `--fsm-auto-grow-max-gb <N>` | `0` | 自动扩容上限（0 使用配额） |
+| `--fsm-project-quota-mount <DIR>` | — | XFS project 硬配额挂载点 |
 | `--gc-interval-secs <N>` | `3600` | 定期过期扫描（`0` 关闭） |
 | `--fsm-backend <KIND>` | `dir` | `dir`、`nfs` 或 `smb` |
 | `--fsm-nfs-host <HOST>` | — | NFS 对外主机名（nfs 后端必填） |

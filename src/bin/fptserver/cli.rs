@@ -57,6 +57,10 @@ pub(crate) struct Cli {
     #[arg(long, default_value_t = 0)]
     pub(crate) fsm_auto_grow_max_gb: u64,
 
+    /// XFS filesystem mountpoint for project quota enforcement.
+    #[arg(long)]
+    pub(crate) fsm_project_quota_mount: Option<PathBuf>,
+
     /// Use a standalone FSM service (e.g. http://127.0.0.1:3910).
     #[arg(long)]
     pub(crate) fsm_url: Option<String>,

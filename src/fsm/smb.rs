@@ -313,6 +313,10 @@ impl StorageBackend for SmbShareBackend {
         Ok(attached)
     }
 
+    fn quota_path(&self, repo_id: &str) -> Result<Option<PathBuf>, FsmError> {
+        self.inner.quota_path(repo_id)
+    }
+
     fn detach_repo(&self, repo_id: &str) -> Result<(), FsmError> {
         self.inner.detach_repo(repo_id)
     }

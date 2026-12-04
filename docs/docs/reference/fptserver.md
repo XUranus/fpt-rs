@@ -99,6 +99,7 @@ When TLS is enabled, `SIGHUP` reloads the certificate, key, and client CA.
 | `--fsm-auto-grow-threshold-percent <N>` | `0` | Auto-grow threshold (0 disabled) |
 | `--fsm-auto-grow-step-gb <N>` | `1`          | Auto-grow step |
 | `--fsm-auto-grow-max-gb <N>` | `0`            | Auto-grow cap (0 = quota) |
+| `--fsm-project-quota-mount <DIR>` | —         | XFS mountpoint for project hard quotas |
 | `--gc-interval-secs <N>`   | `3600`           | Periodic expiration scan (`0` disables) |
 | `--fsm-backend <KIND>`     | `dir`            | `dir`, `nfs`, or `smb` |
 | `--fsm-nfs-host <HOST>`    | —                | Advertised NFS host (required for `nfs`) |
