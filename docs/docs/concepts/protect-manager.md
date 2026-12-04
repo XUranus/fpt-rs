@@ -21,14 +21,19 @@ backups through the existing task pipeline and FSM.
 PM is enabled with `fptserver --pm-db <PATH>`. Without `--pm-db`, the existing
 JSON-RPC task API still works but PM endpoints are disabled.
 
+`--pm-token <TOKEN>` requires `Authorization: Bearer <token>` or
+`X-FPT-Token: <token>` on every `/pm` request.
+
 ## REST API
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/pm/hosts` | GET / POST | List / register hosts |
 | `/pm/protections` | GET / POST | List / create protections |
+| `/pm/protections/:id` | PUT / DELETE | Update / delete a protection |
 | `/pm/protections/:id/backup` | POST | Trigger a backup now |
 | `/pm/slas` | GET / POST | List / create SLAs |
+| `/pm/slas/:id` | PUT / DELETE | Update / delete an SLA |
 | `/pm/jobs` | GET | List job records |
 | `/pm/jobs/:id` | GET | Get one job record |
 
@@ -80,6 +85,7 @@ allocates the copy and overrides the target from the FSM lease.
 
 - `/pm/protections/:id/backup` and SLA triggers record a job keyed by task UUID.
 - Job state is updated when the agent process exits (`completed`/`failed`).
+- Backup and restore tasks are persisted (`kind=backup|restore`).
 - Existing `/tasks/:uuid` endpoints remain the source of live task status.
 
 ## Limitations

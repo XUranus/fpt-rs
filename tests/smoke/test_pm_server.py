@@ -186,6 +186,34 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
 
         copies = list((fsm_root / "repos" / protection["id"]).glob("COPY_COMMON_FULL_*"))
         assert len(copies) == 2, copies
+
+        restore_target = fpt.work_dir / "pm_restored"
+        restore_target.mkdir()
+        restored = _rpc(
+            port,
+            "task.create_restore",
+            {
+                "copy_source": "/unused",
+                "target": str(restore_target),
+                "protection_id": protection["id"],
+                "copy_name": copies[0].name,
+                "jobs": 1,
+            },
+        )
+        assert "result" in restored, restored
+        restore_id = restored["result"]["uuid"]
+        for _ in range(1200):
+            snapshot = _rpc(port, "task.get", {"uuid": restore_id})
+            assert "result" in snapshot, snapshot
+            state = snapshot["result"]["state"]
+            if state in ("completed", "failed", "killed", "stopped"):
+                assert state == "completed", snapshot
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("PM restore task timed out")
+        jobs = _request(port, "GET", "/pm/jobs", token=token)
+        assert any(job["kind"] == "restore" and job["id"] == restore_id for job in jobs), jobs
     finally:
         proc.terminate()
         try:
