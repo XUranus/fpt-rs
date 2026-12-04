@@ -358,3 +358,15 @@ pub struct ScanOption {
 ## Lifecycle
 
 The scanner follows a `TaskLifecycle` pattern: `start()` spawns background threads and returns a `RunningScan` handle, `is_complete()` polls for termination, and `get_stats()` returns a `ScanStatsSnapshot` with counts of files, directories, bytes, and failures.
+
+## v2 Scan Output Details
+
+- **dcache sorting**: each writer shard buffers dcache entries, externally sorts
+  them (chunk spill + k-way merge), and writes a sorted `dcache_*.dat`.
+  `FPT_DCACHE_SORT_CHUNK` controls chunk size.
+- **Meta layout**: fixed-size FileMeta/DirMeta records plus XMeta records; Meta
+  files carry a 16-byte magic/version header.
+- **Scan options**: `--scan-hidden`, `--follow-symlinks`, `--no-scan-acl`,
+  `--no-scan-xattrs`, `--scan-hardlinks`, `--skip-entry`.
+- **Special files**: FIFO/socket/device entries are recorded in metadata; local
+  copies recreate them, remote targets degrade with recorded failures.

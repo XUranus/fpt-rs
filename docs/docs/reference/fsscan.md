@@ -229,3 +229,12 @@ fsscan /opt/dataset \
     --meta-dir /tmp/fpt/meta \
     -v
 ```
+
+## Scan Output (v2)
+
+- dcache shards are sorted by inode; large shards are externally sorted with
+  configurable chunk size (`FPT_DCACHE_SORT_CHUNK`).
+- Meta files carry a 16-byte header; fixed records are paired with XMeta.
+- `--scan-acl/--scan-xattrs` are honored for local scans; NFS/SMB sources return
+  whatever the protocol exposes.
+- `--scan-hidden` is required to include dotfiles/dot-directories.

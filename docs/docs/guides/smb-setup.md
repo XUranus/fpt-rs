@@ -230,3 +230,15 @@ sequenceDiagram
     fptcli->>Local: hardlink / delete / mtime phases
     fptcli-->>fptcli: backup complete
 ```
+
+## Restoring from SMB
+
+```bash
+fptcli restore \
+  -c 'smb://127.0.0.1/dataset/backup/COPY_COMMON_FULL_<uuid>?username=u&password=p' \
+  -t /restore --verify
+```
+
+SMB symlinks are restored as `IO_REPARSE_TAG_SYMLINK` reparse points. CIFS
+mounts may not support POSIX symlink creation; prefer SMB URL restore. Windows
+absolute targets get the `\??\` SubstituteName prefix automatically.

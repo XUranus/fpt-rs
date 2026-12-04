@@ -459,3 +459,14 @@ grep -o '"path":"[^"]*"' COPY_*/C_REPO/logs/FSBACKUP_FAILURE.json
 | `ENOSPC` on target | Target disk full | Free space on the target or use a different target |
 | `EIO` sporadically | Disk/network hardware | Check hardware; consider running `fsck` or replacing cables |
 | `NFS3ERR_JUKEBOX` | NFS server overloaded | Reduce `--nfs-connections`; retry with backoff |
+
+## v2 Failure Semantics
+
+- Scan failures fail the backup job.
+- AIO producer/reader/task panics are counted as `files_failed`.
+- Special files on NFS/SMB common-format targets are recorded in the failure
+  log and fail the subtask (aggregated copies skip them by design).
+- Remote restore target special files fail explicitly instead of hanging or
+  being silently dropped.
+- ACL/xattr “not supported” errors are downgraded to debug; other errors warn.
+- Use `--resume` to skip completed phase subtasks after an interruption.

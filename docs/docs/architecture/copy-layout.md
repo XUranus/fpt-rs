@@ -67,7 +67,7 @@ COPY_{format}_{type}_{uuid}/
 │   └── ...
 ├── M_REPO/
 │   └── meta/                        # Binary metadata files
-│       ├── meta_00000000.dat        # File metadata records
+│       ├── meta_<writer>_<segment>.dat  # fixed FileMeta + XMeta records
 │       ├── meta_00000001.dat
 │       ├── fcache_00000000.dat      # File cache (hardlink info)
 │       ├── dcache_00000000.dat      # Directory cache records
@@ -197,7 +197,7 @@ M_REPO holds **binary metadata files** produced by the scanner. These files use 
 ```text
 M_REPO/
 └── meta/
-    ├── meta_00000000.dat      # FileMeta records
+    ├── meta_<writer>_<segment>.dat  # fixed FileMeta + XMeta records
     ├── meta_00000001.dat
     ├── fcache_00000000.dat    # File cache (inode -> file index mapping)
     ├── dcache_00000000.dat    # DirCacheEntry records
@@ -218,6 +218,10 @@ C_REPO/
 ```
 
 Like M_REPO, C_REPO is always written locally and uploaded to remote targets by `PostJob`.
+
+> **Format version 2:** Meta/Cache files carry a 16-byte header and fixed-size
+> Meta records are paired with XMeta records. See
+> [On-Disk Format (Version 2)](../concepts/format-versioning.md).
 
 ## Binary Metadata Formats
 
@@ -391,12 +395,14 @@ The `manifest.json` file is written at the copy root during the post-job phase. 
 pub struct BackupManifest {
     pub version: String,
     pub copy_uuid: String,
-    pub copy_type: String,      // "full" | "incremental"
-    pub format: String,         // "common" | "aggregated"
+    pub copy_type: String,      // "full" | "inc"
+    pub format: String,         // "common" | "aggr"
     pub source: String,         // DataLocation::display_string()
     pub target: String,         // DataLocation::display_string()
     pub created_at: String,
     pub base_copy: Option<String>,
+    pub chain: Vec<String>,          // UUIDs oldest -> current
+    pub chain_copies: Vec<String>,   // COPY_* folder names matching chain
     pub aggregation: Option<AggregationManifest>,
     pub subtasks: Vec<SubtaskRecord>,
 }
@@ -438,6 +444,8 @@ Example `manifest.json`:
   "target": "nfs://10.0.0.1/backups",
   "created_at": "2026-01-15T10:30:00+00:00",
   "base_copy": null,
+  "chain": ["<copy-uuid>"],
+  "chain_copies": ["COPY_COMMON_FULL_<copy-uuid>"],
   "aggregation": null,
   "subtasks": [
     {
@@ -462,12 +470,14 @@ Example `manifest.json`:
 |-------|------|-------------|
 | `version` | String | Manifest format version |
 | `copy_uuid` | String | UUIDv4 identifying this copy |
-| `copy_type` | String | `"full"` or `"incremental"` |
-| `format` | String | `"common"` or `"aggregated"` |
+| `copy_type` | String | `"full"` or `"inc"` |
+| `format` | String | `"common"` or `"aggr"` |
 | `source` | String | Source `DataLocation` display string |
 | `target` | String | Target `DataLocation` display string |
 | `created_at` | String | RFC 3339 timestamp |
 | `base_copy` | String? | Path to base copy (incremental only) |
+| `chain` | String[] | Ordered copy UUIDs, oldest → current |
+| `chain_copies` | String[] | Copy folder names matching `chain` (used for remote chain staging) |
 | `aggregation` | Object? | Aggregation settings (if enabled) |
 | `subtasks` | Array | List of `SubtaskRecord` entries |
 

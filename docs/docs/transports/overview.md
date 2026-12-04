@@ -193,7 +193,7 @@ src/
   backup/
     aio/
       transport.rs      # SourceReader, TargetWriter traits + LocalSource, LocalTarget
-      phases_trait.rs   # PostCopyPhases trait (hardlink, delete, mtime)
+      phases_trait.rs   # PostCopyPhases trait (delete, hardlink, mtime)
       restore_ops.rs    # RestoreOps trait (symlink, metadata)
       local_fs.rs       # read_local_file_chunk, write_local_file_chunk
     copy_block.rs       # CopyBlock transfer unit
@@ -341,3 +341,19 @@ pub async fn run_aio_scan<S: AsyncDirScanner>(
     scan_option: ScanOption,
 ) -> Result<AioScanResult, String>
 ```
+
+## Restore Capabilities (v2)
+
+| Transport | Copy source staging | Restore target symlink | Special files | ACL/xattr |
+|---|---|---|---|---|
+| Local | in-place | POSIX symlink | mknod | native |
+| NFS | metadata/index on demand or full | `SYMLINK3` | unsupported (recorded failure for common copies) | setattr/xattr best effort |
+| SMB | metadata/index on demand or full | reparse point | unsupported (recorded failure for common copies) | native SMB attributes; POSIX ACL/xattr unavailable |
+
+Remote copy sources support three `DownloadScope` values: `Full`,
+`MetadataOnly`, and `MetadataAndIndexes`. On-demand restore reads files/blobs
+through the transport clients; aggregate indexes are kept locally.
+
+SMB symlinks use `IO_REPARSE_TAG_SYMLINK` with relative/absolute flags; Windows
+absolute targets receive a `\??\` SubstituteName prefix. NFS symlinks use
+`SYMLINK3`.

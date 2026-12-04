@@ -340,3 +340,17 @@ time ./target/release/fptcli backup \
   --aggregate --blob-size 8 --threshold 512 \
   -j 4 -w 8
 ```
+
+## v2 Performance Notes
+
+- **dcache external sort**: scanner sorts per writer shard and spills chunks;
+  tune `FPT_DCACHE_SORT_CHUNK` (entries per chunk) to trade memory for merge files.
+- **Streaming diff**: sorted dcache shards are k-way merged, reducing memory for
+  very large directory trees.
+- **On-demand remote restore**: common/aggregated remote copies stage only
+  metadata + indexes; blob/file data is fetched during restore. This trades
+  network reads for local temp space.
+- **NFS connections**: per-subtask pools are scaled by `jobs × chain length`;
+  lower `--nfs-connections` when running many concurrent subtasks.
+- **Aggregated copies**: choose `shard` for shared blobs and `dir-level` for
+  per-directory locality.

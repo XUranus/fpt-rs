@@ -201,3 +201,17 @@ sequenceDiagram
     fptcli->>Local: hardlink / delete / mtime phases
     fptcli-->>fptcli: backup complete
 ```
+
+## Restoring from NFS
+
+Pass the copy as an `nfs://` URL. Fpt stages metadata and indexes locally and
+reads file/blob data on demand; `--verify` forces full staging.
+
+```bash
+fptcli restore \
+  -c 'nfs://127.0.0.1/opt/dataset?sub=backup/COPY_AGGR_FULL_<uuid>&uid=1000&gid=1000' \
+  -t /restore --verify
+```
+
+NFS symlinks are recreated with `SYMLINK3`. NFSv3 cannot recreate
+FIFO/socket/device nodes; common-format operations record them as failures.

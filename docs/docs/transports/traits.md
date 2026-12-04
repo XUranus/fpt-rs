@@ -262,7 +262,7 @@ Steps:
 
 **File:** `src/backup/aio/phases_trait.rs`
 
-Runs post-copy phases (hardlink, delete, mtime) on the target filesystem.
+Runs post-copy phases (delete, hardlink, mtime) on the target filesystem.
 Default implementations are no-ops, so transports only override what they
 support. `run_all_phases()` calls all three in order.
 
@@ -447,3 +447,22 @@ pub fn clamp_copy_buffer_size(size: usize) -> usize {
     size.clamp(256 * 1024, 4 * 1024 * 1024)
 }
 ```
+
+## Restore-Side Traits (v2)
+
+### `SourceReader` implementations
+
+| Type | Purpose |
+|---|---|
+| `LocalRepoRestoreSource` | Local staged D_REPO (handles aggregate blobs) |
+| `NfsRestoreSource` / `SmbRestoreSource` | Remote file/blob reads for on-demand restore |
+| `RemoteRepoRestoreSource` | Local aggregate index + remote blob/file reads |
+| `RestoreChain` | Tries restore sources newest → oldest |
+
+`RestoreOps` implementations create symlinks/metadata on restore targets:
+
+| Type | Symlink | Metadata |
+|---|---|---|
+| `LocalRestoreOps` | POSIX symlink | mode/owner/times/xattr/ACL |
+| `NfsRestoreOps` | NFS `SYMLINK3` | NFS writer `sattr3` + Mtime phase |
+| `SmbRestoreOps` | SMB reparse point | SMB native attributes |

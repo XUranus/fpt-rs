@@ -172,3 +172,14 @@ metainspect --fcache /tmp/fpt/meta/fcache_0.dat --json
 ```bash
 metainspect --meta /tmp/fpt/meta/meta_0_0.dat --json | jq '.[] | select(.size > 1000000)'
 ```
+
+## Format v2
+
+`metainspect` skips the 16-byte Meta/Cache header and understands v2 Meta tags:
+
+- `TAG_FILE_FIXED` / `TAG_DIR_FIXED` — fixed-size records (name/path/ACL fields
+  are empty; actual values are in XMeta);
+- `TAG_XMETA` — variable-length metadata records.
+
+Use `--meta` output together with the `xmeta` group to reconstruct logical
+names/ACLs. See [On-Disk Format (Version 2)](../concepts/format-versioning.md).

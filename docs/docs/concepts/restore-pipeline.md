@@ -275,3 +275,42 @@ fn run_restore_task(option: RestoreOption, stats: Arc<Mutex<RestoreStats>>) -> R
 ```
 
 Each phase dispatches to the appropriate transport (local, NFS, SMB) based on the target `DataLocation`.
+
+## Remote Copy Sources and On-Demand Staging
+
+Restore consumes a copy layout. When the copy is remote:
+
+- common full / permanent-incremental copies: stage manifest/M_REPO/C_REPO, read
+  D_REPO files on demand;
+- aggregated full copies and incremental chains: stage metadata + aggregate
+  indexes, read blob slices on demand;
+- `--verify` forces full staging.
+
+The restore source is one of `Local`, `Remote` (local indexes + remote data), or
+`Chain` (newest-to-oldest). \\`Chain\\` fallback preserves the original relative
+path to avoid duplicated prefixes. See [Remote Restore & Staging](./remote-restore.md).
+
+## Restore Policies
+
+| Policy | Behavior |
+|---|---|
+| `replace` | overwrite existing files |
+| `skip` | keep existing files |
+| `keep-newer` | overwrite only when the copy is newer |
+
+Policies apply to local targets. Remote targets use replace semantics because
+metadata is not available for a cheap local comparison.
+
+## Verification
+
+\\`restore --verify\\` builds a full plan from the newest copy Meta (for chains,
+newest-to-oldest data lookup) and compares SHA-256 digests against the restored
+tree. See [Content Verification](./verification.md).
+
+## Remote Target Fidelity
+
+- NFS symlinks use `SYMLINK3`.
+- SMB symlinks use `IO_REPARSE_TAG_SYMLINK` reparse points.
+- NFSv3/SMB cannot recreate FIFO/socket/device nodes; such files are recorded as
+  failures on common copies and skipped by design for aggregated copies.
+- ACL/xattr unsupported by the target filesystem is downgraded to debug logging.

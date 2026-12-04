@@ -188,7 +188,7 @@ pub mod options;
 | `engine/common.rs` | 57 | Shared helpers such as `retry_async()` used by both BIO and AIO engines. |
 | `metadata/meta_storage.rs` | 362 | Writes `FileMeta` and `DirMeta` to binary `.dat` files in `M_REPO/meta/`. |
 | `metadata/cache_storage.rs` | 341 | `BinObjectSeqWriter<T>` -- generic fixed-size binary object serializer. |
-| `metadata/control_codec.rs` | 292 | Encodes/decodes control file entries (copy, hardlink, delete, mtime). |
+| `metadata/control_codec.rs` | 292 | Encodes/decodes control file entries (copy, delete, hardlink, mtime). |
 | `metadata/control_plan.rs` | 534 | Generates control files from metadata by comparing current and previous scans. |
 | `metadata/sharded_control.rs` | 509 | Sharded control file writing for large backups. |
 | `metadata/diff.rs` | 576 | Incremental diff logic: compares `FileMeta` records to detect changes. |
@@ -217,7 +217,7 @@ pub(crate) mod aio;
 | `aio/source.rs` | 72 | `BackupSource` enum -- connected source transport abstraction. |
 | `aio/target.rs` | 123 | `BackupTarget` enum -- connected target transport + post-copy phase dispatch. |
 | `aio/aggregation.rs` | 398 | Packs small files into aggregate blobs for efficient storage. |
-| `aio/phases_trait.rs` | 71 | `PostCopyPhases` trait -- hardlink, delete, mtime phases after copy. |
+| `aio/phases_trait.rs` | 71 | `PostCopyPhases` trait -- delete, hardlink, mtime phases after copy. |
 | `aio/restore_ops.rs` | 29 | `RestoreOps` trait -- symlink creation and metadata restoration during restore. |
 | `aio/entry.rs` | 294 | `EntryMapping` -- translates source paths to target paths for control file entries. |
 | `copy_plan.rs` | 98 | `CopyPlanEntry` and `FileCopyPlan` -- what to copy and how (direct vs. aggregate). |
@@ -404,3 +404,28 @@ classDiagram
 ```
 
 This design makes it straightforward to add new transports: implement the traits, wire them into `DataLocation` dispatch in the frame layer, and the rest of the pipeline works unchanged.
+
+## Recent Modules (v2)
+
+| Path | Responsibility |
+|---|---|
+| `src/backup/verify.rs` | SHA-256 backup/restore verification, including chain lookup |
+| `src/scanner/metadata/format.rs` | Meta/Cache 16-byte header, version 2 |
+| `src/nfs/download.rs` | NFS copy staging (`Full` / `MetadataOnly` / `MetadataAndIndexes`) |
+| `src/smb/download.rs` | SMB copy staging with the same scopes |
+| `src/nfs/backup/restore_ops.rs` | NFS symlink creation (`SYMLINK3`) during restore |
+| `src/smb/backup/restore_ops.rs` | SMB symlink creation via reparse points |
+| `crates/repoclone` | Linux clone helper for permanent incremental snapshots |
+| `src/scanner/metadata/diff.rs` | Sorted dcache k-way merge + streaming incremental diff |
+| `src/scanner/engine.rs` | dcache external sort per writer shard |
+
+### Backup/restore scheduling
+
+The backup job is phase-oriented: it discovers all control files and executes
+them in **Copy → Delete → Hardlink → Mtime** order. Each control file is a
+subtask; completed subtasks can be skipped with `--resume`.
+
+Restore has two data paths:
+
+- local/full staging: `LocalRepoRestoreSource`;
+- remote on-demand: `RemoteRepoRestoreSource` + `RestoreChain`.

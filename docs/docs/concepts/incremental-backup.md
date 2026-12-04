@@ -5,7 +5,12 @@ description: How fpt-rs performs incremental backups by diffing current scan met
 
 # Incremental Backup
 
-Incremental backup avoids re-copying unchanged files by comparing the current filesystem state against the metadata from a previous backup. The scanner always performs a **full scan** of the source tree -- there is no partial or tree-walk diff. The savings come from the diff stage, which produces a reduced `copy.txt` containing only new, modified, or deleted entries.
+Incremental backup avoids re-copying unchanged files by comparing the current filesystem state against the metadata from a previous backup. The scanner always performs a **full scan** of the source tree -- there is no partial or tree-walk diff. The savings come from the diff stage, which produces a reduced control file containing only new, modified, or deleted entries.
+
+> **Two models:** `common` copies use *permanent incremental* (clone base +
+> apply delta → synthetic full). `aggregated` copies use *incremental chains*
+> (each new copy stores only the delta). See
+> [Permanent Incremental & Chains](./permanent-incremental.md).
 
 ## How It Works
 
@@ -89,7 +94,10 @@ impl FixedSize for DirCacheEntry  { const SIZE: usize = 32; }
 
 ### Hash Computation
 
-Each cache entry's `hash` is computed by serializing the full metadata with `bincode`, hashing with SHA-256, and taking the first 4 bytes:
+Each cache entry's `hash` is computed by serializing metadata with `bincode`
+(after normalizing `atime` to 0), hashing with SHA-256, and taking the first 4
+bytes. Excluding `atime` avoids spurious “modified” results caused by reads
+during backup/scan.
 
 ```rust
 // src/scanner/metadata/filecache.rs
@@ -314,3 +322,14 @@ pub fn generate_incremental_control_files(
 - **Full scan required**: The scanner always walks the entire source tree. Incremental savings come from reduced data transfer, not reduced scan time.
 - **Hash-based detection**: Very small metadata-only changes that do not change the `bincode` serialization may not be detected if the hash happens to collide. This is extremely unlikely with SHA-256 truncated to 32 bits.
 - **Sorted layout required**: The diff algorithm assumes `fcache` and `dcache` entries are sorted by inode `id`. The scanner ensures this during the write phase.
+
+
+## Streaming Diff and External Sort (v2)
+
+- Scanner sorts dcache per writer shard, spilling chunks (`FPT_DCACHE_SORT_CHUNK`)
+  and k-way merging them before writing `dcache_*.dat`.
+- `IncrementalDiff` k-way merges the sorted shard files instead of loading all
+  directories into memory.
+- Legacy unsorted cache files are detected and handled with an in-memory fallback.
+- File-level diff still loads each directory's fcache into a name-keyed map; this
+  is bounded by the size of a single directory.

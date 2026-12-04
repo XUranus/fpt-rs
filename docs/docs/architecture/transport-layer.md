@@ -379,7 +379,7 @@ impl TargetWriter for SmbTarget {
 
 ### PostCopyPhases
 
-Defined at `src/backup/aio/phases_trait.rs:17`, this trait runs post-copy phases (hardlink, delete, mtime) on the target. All methods have default no-op implementations.
+Defined at `src/backup/aio/phases_trait.rs:17`, this trait runs post-copy phases (delete, hardlink, mtime) on the target. All methods have default no-op implementations.
 
 ```rust
 /// Post-copy phases that a backup target must support.
@@ -402,7 +402,7 @@ pub trait PostCopyPhases: Send + Sync {
         _retry_policy: RetryPolicy, _failure_recorder: Option<&FailureRecorder>,
     ) { /* Default: no-op */ }
 
-    /// Run all enabled post-copy phases in order: hardlink, delete, mtime.
+    /// Run all enabled post-copy phases in order: delete, hardlink, mtime.
     async fn run_all_phases(
         &self, ctrl_dir: &Path, source_dir_base: &Path,
         target_prefix: &str, phase_flags: PhaseFlags,

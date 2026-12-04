@@ -78,27 +78,27 @@ In DIR_LEVEL layout, aggregation is **per-directory**. Each directory that conta
 backup_root/
   docs/
     .AGGR_DIR/
-      index.db          <-- SQLite index for docs/
+      AGGREGATE_IDX.sqlite <-- SQLite index for docs/
       <snowflake>.blob  <-- blob files for docs/
     readme.md
     large-file.bin
   src/
     .AGGR_DIR/
-      index.db
+      AGGREGATE_IDX.sqlite
       <snowflake>.blob
     main.rs
 ```
 
-The SQLite index maps `relative_path -> (blob_path, offset, size)` for fast lookup during restore.
+The SQLite index (`AGGREGATE_IDX.sqlite`) maps `file name -> (blob_path, offset, size)` within each directory for fast lookup during restore.
 
 ### SHARD Layout
 
-In SHARD layout, all aggregated files are stored in a **shared** `.AGGR/` directory at the repository root, partitioned into numbered shards. The index is a single binary file.
+In SHARD layout, all aggregated files are stored in a **shared** `.AGGR/` directory at the repository root, partitioned into numbered shards. The index is a single binary file (`AGGREGATE_INDEX.bidx`).
 
 ```
 backup_root/
   .AGGR/
-    index.bin           <-- Binary index for all aggregated files
+    AGGREGATE_INDEX.bidx <-- Binary index for all aggregated files
     shard-000/
       <snowflake>.blob
     shard-001/
@@ -118,7 +118,7 @@ flowchart LR
     D --> E[BucketAggregationState]
     E --> F{Buffer full?}
     F -->|Yes| G[Write blob file]
-    G --> H[Flush binary index<br/>.AGGR/index.bin]
+    G --> H[Flush binary index<br/>.AGGR/AGGREGATE_INDEX.bidx]
 ```
 
 The `desired_shards` value grows dynamically based on `bytes_seen / max_blob_size`, capped at `shard_count`. This ensures that early in a backup (when little data has been seen), fewer shards are used, reducing blob file fragmentation.
@@ -280,3 +280,26 @@ The `AggregatingTarget<T>` wraps any `TargetWriter` and intercepts `write_block`
 4. Large files and symlinks pass through to the inner `TargetWriter` unchanged
 
 During restore, `LocalRepoRestoreSource` queries the appropriate index (SQLite for DIR_LEVEL, binary for SHARD) to locate each file's data within its blob.
+
+
+## Restore and the Aggregate Chain
+
+Aggregated copies are restore-only. An aggregated incremental backup creates a
+new copy containing only the delta; the manifest records the copy chain
+(`chain`, `chain_copies`). Restore resolves each file by querying aggregate
+indexes newest → oldest and reading the matching blob slice.
+
+For remote copies, only metadata and aggregate indexes are staged
+(`MetadataAndIndexes`); blob data is read on demand. See
+[Remote Restore & Staging](./remote-restore.md) and
+[Permanent Incremental & Chains](./permanent-incremental.md).
+
+## Design Notes and Limits
+
+- Aggregated copies do not create symlinks/hardlinks/special files; their
+  presence is described in Meta/XMeta.
+- Aggregated incremental backups run only the Copy phase during backup; delete
+  controls are persisted and delete semantics are reflected by the newest full
+  Meta during restore.
+- Multiple subtasks writing the same aggregate index must be avoided or merged;
+  current fptcli full backup uses a single copy control file by default.

@@ -5,6 +5,11 @@ description: "Binary metadata format in fpt-rs: FileMeta, DirMeta, TLV encoding,
 
 # Metadata Format
 
+> **Version 2:** on-disk Meta/Cache files carry a format header and fixed-size
+> Meta records use a hand-written layout plus separate XMeta records. See
+> [On-Disk Format (Version 2)](./format-versioning.md) for the exact byte layout
+> and compatibility rules. The structures below are the in-memory API.
+
 The metadata repository (M_REPO) stores full filesystem metadata for every scanned file and directory. Unlike control files (which describe *actions*), metadata files describe *state* -- the complete attributes of each entry at scan time. The format uses **Tag-Length-Value (TLV)** encoding for variable-length records and **fixed-size binary** for cache index entries.
 
 ## Core Data Structures
@@ -19,6 +24,8 @@ Shared metadata for both files and directories (`src/scanner/metadata/filemeta.r
 pub struct MetaCommon {
     pub id: u64,                              // inode (Unix) or file index (Windows)
     pub mode: u32,                            // file type and permission bits
+    pub uid: u32,                             // owner uid (0 when unavailable)
+    pub gid: u32,                             // owner gid (0 when unavailable)
     pub attr: u32,                            // Windows FILE_ATTRIBUTE_* flags
     pub atime: u32,                           // access time (seconds since epoch)
     pub ctime: u32,                           // creation/change time (seconds since epoch)
@@ -37,6 +44,8 @@ pub struct MetaCommon {
 |---|---|---|
 | `id` | u64 | Unique ID: inode (Unix) or file index (Windows) |
 | `mode` | u32 | File type and permission bits (`mode_t` on Unix) |
+| `uid` | u32 | Owner user ID (0 when unavailable) |
+| `gid` | u32 | Owner group ID (0 when unavailable) |
 | `attr` | u32 | Windows `FILE_ATTRIBUTE_*` flags |
 | `atime` | u32 | Access time (seconds since epoch) |
 | `ctime` | u32 | Creation/change time (seconds since epoch) |
@@ -59,8 +68,10 @@ Extends `MetaCommon` with file-specific fields (`src/scanner/metadata/filemeta.r
 pub struct FileMeta {
     pub common: MetaCommon,
     pub size: u64,                           // logical file size in bytes
+    pub rdev: u64,                           // device ID for special files
     pub links: u64,                          // hard link count
-    pub sparse_range: Option<Vec<(u64, u64)>>, // sparse regions as (offset, length)
+    pub sparse_range: Option<Vec<(u64, u64)>>, // sparse regions (moved to XMeta on disk)
+    pub xmeta: Option<(u32, u32)>,           // XMeta locator (fid, offset)
 }
 ```
 
@@ -68,8 +79,10 @@ pub struct FileMeta {
 |---|---|---|
 | `common` | MetaCommon | Shared metadata |
 | `size` | u64 | Logical file size in bytes (`stat.st_size`) |
+| `rdev` | u64 | Device ID for character/block/FIFO nodes |
 | `links` | u64 | Hard link count |
-| `sparse_range` | Option\<Vec\<(u64, u64)\>\> | Sparse regions as (offset, length) pairs |
+| `sparse_range` | Option\<Vec\<(u64, u64)\>\> | Sparse regions (stored in XMeta on disk) |
+| `xmeta` | Option\<(u32,u32)\> | XMeta record locator |
 
 ### DirMeta
 
@@ -80,14 +93,16 @@ Extends `MetaCommon` with directory-specific fields (`src/scanner/metadata/filem
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
 pub struct DirMeta {
     pub common: MetaCommon,
-    pub path: String,  // full absolute path
+    pub path: String,              // full absolute path (stored in XMeta on disk)
+    pub xmeta: Option<(u32, u32)>, // XMeta locator
 }
 ```
 
 | Field | Type | Description |
 |---|---|---|
 | `common` | MetaCommon | Shared metadata |
-| `path` | String | Full absolute path |
+| `path` | String | Full absolute path (stored in XMeta on disk) |
+| `xmeta` | Option\<(u32,u32)\> | XMeta record locator |
 
 ## TLV Metadata Files
 
@@ -95,8 +110,11 @@ Metadata is stored in `.dat` files using a Tag-Length-Value encoding (`src/scann
 
 ```rust
 // src/scanner/metadata/meta_storage.rs
-const TAG_DIR: u8 = 1;   // DirMeta record
-const TAG_FILE: u8 = 2;  // FileMeta record
+const TAG_DIR: u8 = 1;        // legacy full DirMeta
+const TAG_FILE: u8 = 2;       // legacy full FileMeta
+const TAG_XMETA: u8 = 3;      // XMeta
+const TAG_FILE_FIXED: u8 = 4; // fixed FileMeta (v2 writers)
+const TAG_DIR_FIXED: u8 = 5;  // fixed DirMeta (v2 writers)
 const MAX_FILE_SIZE: u32 = 2 * 1024 * 1024 * 1024; // 2 GB
 ```
 

@@ -14,9 +14,13 @@ Whether you are backing up a few gigabytes of documents or millions of small fil
 
 - **Multi-transport support** -- back up and restore from local disk, NFS v3 exports, and SMB/CIFS shares using a unified URL-based interface.
 - **Aggregate backup** -- packs many small files into large blob files, dramatically reducing metadata overhead and improving throughput on HDDs and remote shares.
-- **Incremental backup** -- after an initial full backup, subsequent runs only process changed files, saving time and bandwidth.
+- **Two incremental models** -- permanent incremental for mountable `common` snapshot copies, and incremental chains for restore-only `aggregated` copies.
 - **Hardlink preservation** -- detects and recreates hardlinked files at the target, preserving storage efficiency.
-- **4-phase backup pipeline** -- copy, hardlink, delete, and mtime phases run independently, enabling fine-grained control and resumability.
+- **Phase-oriented pipeline** -- copy → delete → hardlink → mtime, scheduled per control file; aggregated backups run only the copy phase.
+- **On-demand remote restore** -- remote common/aggregated copies stage only metadata and aggregate indexes; file data and blob slices are read on demand.
+- **Content verification** -- `--verify` performs SHA-256 checks after backups and restores, including aggregated chain restore verification.
+- **Durability & resume** -- optional `--sync` fsyncs data and manifest; `--resume` skips completed phase subtasks using status sentinels.
+- **Format version 2** -- fixed-size Meta records + XMeta, cache headers, sorted/external-sorted dcache, and streaming incremental diff.
 - **Structured failure logs** -- every failed file is recorded in CSV, JSON, or XML format with error classification, making post-backup triage straightforward.
 - **Configurable retry with backoff** -- transient I/O errors (network timeouts, NFS jukebox errors) are retried with exponential backoff and jitter.
 - **Parallel I/O** -- worker thread pools and async task queues saturate available bandwidth on both local and remote endpoints.
@@ -83,6 +87,12 @@ flowchart TD
 - **[First Backup Walkthrough](./guides/first-backup.md)** -- a detailed step-by-step guide with example data.
 - **[NFS Setup](./guides/nfs-setup.md)** -- configure NFS mounts and back up remote exports.
 - **[SMB Setup](./guides/smb-setup.md)** -- configure SMB shares and back up Windows/NAS targets.
+- **[Permanent Incremental & Chains](./concepts/permanent-incremental.md)** -- the two incremental models and `repoclone`.
+- **[Content Verification](./concepts/verification.md)** -- `--verify` semantics and supported shapes.
+- **[Remote Restore & Staging](./concepts/remote-restore.md)** -- on-demand data reads, symlinks, and special files.
+- **[Durability & Resume](./concepts/durability-and-resume.md)** -- `--sync`, status sentinels, and `--resume`.
+- **[On-Disk Format v2](./concepts/format-versioning.md)** -- Meta/XMeta/cache layout and compatibility.
 - **[Performance Tuning](./guides/performance-tuning.md)** -- workers, buffers, blob sizes, and memory planning.
 - **[Logging](./guides/logging.md)** -- log routing, verbosity levels, and the `--log-file` flag.
 - **[Failure Handling](./guides/failure-handling.md)** -- structured failure logs and retry policy options.
+- **[Troubleshooting](./guides/troubleshooting.md)** -- common NFS/SMB/restore/verify problems.

@@ -351,3 +351,21 @@ pub(crate) struct SharedState {
 ### Incremental Backup
 
 The scanner supports incremental mode by comparing current file metadata against a previous scan's `M_REPO/meta/` directory. Only changed files produce control-file entries, dramatically reducing backup time for large filesystems with few changes.
+
+## v2 Additions
+
+- **Phase-oriented backup scheduler**: all control files are executed in
+  Copy → Delete → Hardlink → Mtime order; aggregated copies run only Copy.
+- **Two incremental models**: common permanent incremental (clone + delta) and
+  aggregated copy chains (delta-only copies).
+- **On-demand remote restore**: remote common/aggregated copies stage metadata
+  and aggregate indexes, then read files/blob slices during restore.
+- **Verification**: `--verify` for backups and restores, including chain lookup.
+- **Durability & resume**: `--sync`, status sentinels, `--resume`.
+- **Format v2**: fixed Meta records + XMeta, cache headers, sorted/external-sorted
+  dcache, streaming diff.
+
+See [Permanent Incremental & Chains](../concepts/permanent-incremental.md),
+[Remote Restore & Staging](../concepts/remote-restore.md),
+[Content Verification](../concepts/verification.md), and
+[On-Disk Format v2](../concepts/format-versioning.md).

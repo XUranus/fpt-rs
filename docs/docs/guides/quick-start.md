@@ -130,3 +130,19 @@ sequenceDiagram
 - Learn about [aggregate backup](./first-backup.md#4-aggregate-backup-mode) for handling millions of small files.
 - Set up [NFS](./nfs-setup.md) or [SMB](./smb-setup.md) backups for remote data sources.
 - Tune performance with the [Performance Tuning guide](./performance-tuning.md).
+
+## Verifying and Resuming
+
+```bash
+# Backup + SHA-256 verification (local or local→remote target)
+fptcli backup -d /data -t /backup --verify
+
+# Durability on power loss
+fptcli backup -d /data -t /backup --sync
+
+# Resume an interrupted backup (scan must be complete)
+fptcli backup -d /data -t /backup --resume /backup/COPY_COMMON_FULL_<uuid>
+```
+
+See [Content Verification](../concepts/verification.md) and
+[Durability & Resume](../concepts/durability-and-resume.md).

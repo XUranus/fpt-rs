@@ -208,7 +208,7 @@ sequenceDiagram
                 end
             end
             EXECUTOR->>EXECUTOR: PostCopyPhases::run_all_phases()
-            Note over EXECUTOR: hardlink, delete, mtime
+            Note over EXECUTOR: delete, hardlink, mtime
             EXECUTOR-->>SUBTASK: SubtaskResult
         end
         SUBTASK-->>JOB: All subtasks complete
@@ -627,3 +627,12 @@ sequenceDiagram
     AGG->>BLOB: Finalize last blob
     AGG->>INDEX: Write aggregate index
 ```
+
+## v2 Notes
+
+- Backup subtasks are scheduled by **phase**, not nested inside each copy
+  subtask: Copy → Delete → Hardlink → Mtime. Aggregated backups run only Copy.
+- Permanent incremental common backups clone the base `D_REPO` (repoclone) and
+  apply the delta, producing a synthetic full copy.
+- Remote restore stages metadata/indexes and reads data on demand; chain copies
+  are staged under `CHAIN_<uuid>` and cleaned after success.

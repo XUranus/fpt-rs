@@ -681,3 +681,29 @@ curl -X POST http://localhost:8080/rpc \
     "params": { "uuid": "<task-uuid>" }
   }'
 ```
+
+## v2 Task Spec Additions
+
+Backup tasks accept:
+
+- `sync` — fsync copied files/manifest;
+- `verify` — verify copied content (local source + local/remote target);
+- `resume` — path to an existing COPY directory for resume.
+
+Restore tasks accept:
+
+- `sync` — fsync restored files;
+- `verify` — verify restored content against the copy.
+
+Example:
+
+```json
+{
+  "kind": "backup",
+  "source": "/data",
+  "target": "nfs://127.0.0.1/opt/dataset?sub=backup&uid=1000&gid=1000",
+  "format": "common",
+  "sync": true,
+  "verify": true
+}
+```
