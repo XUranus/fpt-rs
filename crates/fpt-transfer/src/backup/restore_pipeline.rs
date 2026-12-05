@@ -407,12 +407,20 @@ impl NfsRestoreSource {
 }
 
 #[cfg(feature = "nfs")]
+fn with_d_repo_prefix(mut path: PathBuf) -> PathBuf {
+    if !path.starts_with("D_REPO") {
+        path = PathBuf::from("D_REPO").join(path);
+    }
+    path
+}
+
+#[cfg(feature = "nfs")]
 impl SourceReader for NfsRestoreSource {
     fn read_block(
         &self,
         mut block: CopyBlock,
     ) -> futures_util::future::BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
-        block.src_path = std::path::PathBuf::from("D_REPO").join(block.src_path);
+        block.src_path = with_d_repo_prefix(block.src_path);
         self.source.read_block(block)
     }
 }
@@ -769,6 +777,20 @@ pub async fn run_restore_copy_pipeline<T, R>(
         snapshot.bytes_restored,
         snapshot.files_failed,
     );
+}
+
+#[cfg(all(test, feature = "nfs"))]
+mod tests {
+    use super::with_d_repo_prefix;
+    use std::path::PathBuf;
+
+    #[test]
+    fn d_repo_prefix_is_idempotent() {
+        let once = with_d_repo_prefix(PathBuf::from("dir/file.bin"));
+        assert_eq!(once, PathBuf::from("D_REPO/dir/file.bin"));
+        let twice = with_d_repo_prefix(once.clone());
+        assert_eq!(twice, once);
+    }
 }
 
 async fn should_skip_restore(

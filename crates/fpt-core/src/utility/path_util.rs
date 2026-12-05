@@ -150,6 +150,25 @@ pub fn join_relative(base: &str, child: &str) -> String {
     }
 }
 
+/// Strip a remote source's logical root from a control-file path.
+///
+/// NFS/SMB control files use paths like `/<source-root>/dir/file`. The scan
+/// root is usually the last component of the configured export/sub-path, so
+/// compare it with the first logical path component and remove it when it
+/// matches.
+fn strip_logical_source_root<'a>(source_base: &Path, logical_path: &'a str) -> Option<&'a str> {
+    let root_name = source_base.file_name()?.to_str()?;
+    let stripped = logical_path.strip_prefix('/').unwrap_or(logical_path);
+    let (first, rest) = match stripped.split_once('/') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (stripped, None),
+    };
+    if first != root_name {
+        return None;
+    }
+    Some(rest.unwrap_or(""))
+}
+
 /// Compute the target-relative path for a file in a remote backup target.
 ///
 /// Given a local `base` directory (the scan root), a `target_prefix` (e.g.
@@ -160,22 +179,13 @@ pub fn target_relative_path(base: &Path, target_prefix: &str, path: &str) -> Str
         .strip_prefix(base)
         .map(|r| r.to_path_buf())
         .unwrap_or_else(|_| {
-            let p = Path::new(path);
-            let logical_root_name = base.file_name().and_then(|n| n.to_str());
-            let first_segment = p
-                .strip_prefix("/")
-                .ok()
-                .and_then(|p| p.iter().next())
-                .and_then(|s| s.to_str());
-            if logical_root_name.is_some() && logical_root_name == first_segment {
-                p.strip_prefix("/")
-                    .map(|r| r.to_path_buf())
-                    .unwrap_or_else(|_| PathBuf::from(path))
-            } else {
-                p.file_name()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from(path))
+            if let Some(rest) = strip_logical_source_root(base, path) {
+                return PathBuf::from(rest);
             }
+            // Control paths may already be relative to the logical source root
+            // (e.g. `/d0/file` from a local scan with SOURCE_ROOT="/").
+            let logical = path.replace('\\', "/");
+            PathBuf::from(logical.strip_prefix('/').unwrap_or(&logical))
         });
     let prefixed = if target_prefix.is_empty() {
         rel
@@ -206,9 +216,11 @@ pub fn make_relative_and_join(
     let logical_path = normalize_logical(metadata_path);
     let logical_source = normalize_logical(&to_logical_string(source_base));
 
-    // If logical_paths (NFS/SMB), path is relative to virtual root
+    // If logical_paths (NFS/SMB), path is relative to the virtual source root.
+    // Control files may still include the root component; strip it when present.
     if logical_paths {
-        let rel = logical_path.strip_prefix('/').unwrap_or(&logical_path);
+        let rel = strip_logical_source_root(source_base, &logical_path)
+            .unwrap_or_else(|| logical_path.strip_prefix('/').unwrap_or(&logical_path));
         return target_base.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
     }
 
@@ -218,6 +230,11 @@ pub fn make_relative_and_join(
         if !rel.is_empty() {
             return target_base.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
         }
+    }
+
+    // Remote source roots are recorded as the last export/sub-path component.
+    if let Some(rel) = strip_logical_source_root(source_base, &logical_path) {
+        return target_base.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
     }
 
     // Fallback: treat as relative path
@@ -275,6 +292,25 @@ mod tests {
             true,
         );
         assert_eq!(result, PathBuf::from("/backup/target/docs/file.txt"));
+    }
+
+    #[test]
+    fn test_make_relative_and_join_remote_logical_root() {
+        let source = Path::new("/opt/dataset/_src");
+        let target = PathBuf::from("/backup/target");
+        let result = make_relative_and_join(
+            source,
+            target.clone(),
+            "/_src/d0/file.txt",
+            true,
+        );
+        assert_eq!(result, PathBuf::from("/backup/target/d0/file.txt"));
+
+        let result = target_relative_path(source, "", "/_src/d0/file.txt");
+        assert_eq!(result, "d0/file.txt");
+
+        let result = target_relative_path(Path::new("/opt/data/src"), "", "/d0/file.txt");
+        assert_eq!(result, "d0/file.txt");
     }
 
     #[test]

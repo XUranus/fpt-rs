@@ -208,3 +208,98 @@ def test_transport_matrix(
                 mount = transport_mount(t)
                 for subdir in [f"_test_backup_{test_id}", f"_test_restore_{test_id}"]:
                     shutil.rmtree(mount / subdir, ignore_errors=True)
+
+
+def _create_aggregate_dataset(root: Path):
+    """Small aggregate candidates plus a multi-block direct file."""
+    create_fileset(root / "small", depth=2, files_per_dir=8, dirs_per_dir=2, file_size=2048)
+    (root / "empty").mkdir()
+    (root / "large_multi_block.bin").write_bytes(os.urandom(3 * 1024 * 1024))
+
+
+@pytest.mark.parametrize("layout", ["shard", "dir-level"])
+@pytest.mark.parametrize(
+    "src_transport,tgt_transport",
+    _all_transport_pairs(),
+    ids=[_transport_pair_id(p) for p in _all_transport_pairs()],
+)
+def test_aggregate_transport_matrix(
+    fptbin: Path,
+    src_transport: Transport,
+    tgt_transport: Transport,
+    layout: str,
+):
+    """Aggregated backup/restore across every configured transport pair."""
+    test_id = uuid.uuid4().hex[:10]
+    test_name = (
+        f"aggr_matrix_{layout}_{src_transport.value}_to_{tgt_transport.value}_{test_id}"
+    )
+    ws = Path(os.environ.get("FPT_DATA_ROOT", "/opt/fpt_test_data")) / "_workspace" / test_name
+    ws.mkdir(parents=True, exist_ok=True)
+    fpt = FptCli(bin_dir=fptbin, work_dir=ws, verbose=1)
+
+    src_mount = transport_mount(src_transport)
+    tgt_mount = transport_mount(tgt_transport)
+    data_dir = src_mount / f"_aggr_data_{test_id}"
+    backup_root = tgt_mount / f"_aggr_backup_{test_id}"
+    restore_root = tgt_mount / f"_aggr_restore_{test_id}"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    backup_root.mkdir(parents=True, exist_ok=True)
+    restore_root.mkdir(parents=True, exist_ok=True)
+
+    _create_aggregate_dataset(data_dir)
+
+    try:
+        src_loc = transport_location(src_transport, f"_aggr_data_{test_id}")
+        tgt_loc = transport_location(tgt_transport, f"_aggr_backup_{test_id}")
+        bk = fpt.backup(
+            src_loc,
+            tgt_loc,
+            aggregate=True,
+            timeout=180,
+            log_name="aggregate_backup",
+            extra_args=[
+                "--threshold", "64",
+                "--blob-size", "1",
+                "--aggregate-layout", layout,
+                "--buffer-size", "256",
+            ],
+        )
+        fpt.assert_success(
+            bk,
+            f"Aggregate backup {src_transport.value}→{tgt_transport.value} ({layout}) failed: ",
+        )
+
+        copy_dir = find_copy_dir(backup_root)
+        assert copy_dir is not None, f"No COPY_* dir found on {tgt_transport.value}"
+        assert list(copy_dir.rglob("*.blob")), "aggregated backup produced no blobs"
+        assert (
+            list(copy_dir.rglob("AGGREGATE_INDEX.bidx"))
+            or list(copy_dir.rglob("AGGREGATE_IDX.sqlite"))
+        ), "aggregated backup produced no index"
+
+        if tgt_transport == Transport.LOCAL:
+            copy_loc = str(copy_dir)
+            restore_loc = str(restore_root)
+        else:
+            copy_loc = transport_location(
+                tgt_transport, f"_aggr_backup_{test_id}/{copy_dir.name}"
+            )
+            restore_loc = transport_location(tgt_transport, f"_aggr_restore_{test_id}")
+        rs = fpt.restore(copy_loc, restore_loc, timeout=180, log_name="aggregate_restore")
+        fpt.assert_success(
+            rs,
+            f"Aggregate restore {tgt_transport.value}→{tgt_transport.value} ({layout}) failed: ",
+        )
+
+        errors = _verify_test_dataset(data_dir, restore_root)
+        assert not errors, (
+            f"Aggregate verification failed for {src_transport.value}→"
+            f"{tgt_transport.value} ({layout}):\n" + "\n".join(errors[:20])
+        )
+    finally:
+        keep = os.environ.get("FPT_KEEP_ON_FAILURE", "").lower() in ("1", "true")
+        if not keep:
+            shutil.rmtree(data_dir, ignore_errors=True)
+            shutil.rmtree(backup_root, ignore_errors=True)
+            shutil.rmtree(restore_root, ignore_errors=True)

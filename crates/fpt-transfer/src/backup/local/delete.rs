@@ -112,23 +112,8 @@ pub fn process_deletes(
         stats.entries_processed.fetch_add(1, Ordering::Relaxed);
 
         // Calculate target path: strip source prefix, join with target base.
-        // Use logical (forward-slash) string comparison for cross-platform correctness.
-        let target_path = {
-            let logical_entry = crate::path_util::normalize_logical(&entry.path);
-            let logical_source = crate::path_util::normalize_logical(
-                &crate::path_util::to_logical_string(source_dir_base),
-            );
-            let rel = logical_entry
-                .strip_prefix(&logical_source)
-                .and_then(|r| r.strip_prefix('/').or(Some(r)))
-                .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| logical_entry.strip_prefix('/').unwrap_or(&logical_entry));
-            let mut native = target_dir_base.to_path_buf();
-            for component in rel.split('/') {
-                native.push(component);
-            }
-            native
-        };
+        let rel = crate::path_util::target_relative_path(source_dir_base, "", &entry.path);
+        let target_path = target_dir_base.join(rel);
 
         match entry.entry_type {
             DeleteEntryType::File => {
