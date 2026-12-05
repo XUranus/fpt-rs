@@ -505,7 +505,28 @@ async fn scan_one_dir(request: NfsDirScan<'_>) -> Result<(), NfsError> {
                     files.push(nfs_fattr3_to_file_meta(&attrs, &name, target));
                 }
                 other => {
-                    log::debug!("NFS skipping special file {child_path} (type {other:?})");
+                    if let (Some(filters), Some(ref logical)) =
+                        (path_filters, child_logical.as_ref())
+                    {
+                        if !filters.should_emit_file(logical) {
+                            continue;
+                        }
+                    }
+                    log::debug!(
+                        "NFS scan: special file entry {child_path} (type {other:?}, mode=0o{:o})",
+                        attrs.mode
+                    );
+                    let mut meta = nfs_fattr3_to_file_meta(&attrs, &name, None);
+                    // Some NFS servers report only permission bits in mode.
+                    // Reconstruct the POSIX file-type bits from ftype3.
+                    meta.common.mode |= match other {
+                        ftype3::NF3FIFO => crate::scanner::metadata::FILE_TYPE_FIFO,
+                        ftype3::NF3CHR => crate::scanner::metadata::FILE_TYPE_CHAR,
+                        ftype3::NF3BLK => crate::scanner::metadata::FILE_TYPE_BLOCK,
+                        ftype3::NF3SOCK => crate::scanner::metadata::FILE_TYPE_SOCKET,
+                        _ => 0,
+                    };
+                    files.push(meta);
                 }
             }
         }

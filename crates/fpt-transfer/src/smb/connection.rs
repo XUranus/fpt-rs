@@ -73,12 +73,3 @@ pub async fn connect_client(location: &SmbLocation) -> Result<Arc<smb_client::Cl
 
     Ok(client)
 }
-
-/// Check if two SMB locations point to the same share (same host, share, port, credentials).
-pub fn same_share(source: &SmbLocation, target: &SmbLocation) -> bool {
-    source.host.eq_ignore_ascii_case(&target.host)
-        && source.share.eq_ignore_ascii_case(&target.share)
-        && source.port == target.port
-        && source.username == target.username
-        && source.password == target.password
-}

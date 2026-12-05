@@ -13,7 +13,10 @@ use std::time::Instant;
 
 use fpt::backup::aggregate::{AggregateConfig, AggregateLayout};
 use fpt::cli::location::{parse_data_location, LocationParseOptions};
+use fpt::core::copy_ref::CopyRef;
+use fpt::core::io_mode::IoMode;
 use fpt::core::policy::RestorePolicy;
+use fpt::core::special_file_policy::SpecialFilePolicy;
 use fpt::failure::{FailureLogFormat, RetryPolicy};
 use fpt::job::{
     traits::BackupRestoreJob, BackupJobConfig, FileBackupJob, FileRestoreJob, RestoreJobConfig,
@@ -55,9 +58,10 @@ enum Commands {
         #[arg(long, action = clap::ArgAction::SetTrue)]
         aggregate: bool,
 
-        /// Previous backup copy for incremental (only valid with aggregated format)
-        #[arg(long, short = 'i', value_name = "DIR")]
-        incremental_base: Option<PathBuf>,
+        /// Previous backup copy for incremental (local path or NFS/SMB URL;
+        /// only valid with aggregated format)
+        #[arg(long, short = 'i', value_name = "PATH_OR_URL")]
+        incremental_base: Option<CopyRef>,
 
         /// Maximum concurrent subtasks
         #[arg(long, short = 'j', default_value = "4", value_name = "COUNT")]
@@ -129,6 +133,14 @@ enum Commands {
         /// Number of worker threads per subtask
         #[arg(long, short = 'w', default_value = "8", value_name = "COUNT")]
         workers: usize,
+
+        /// Local I/O engine: auto, bio, or aio
+        #[arg(long, value_enum, default_value = "auto")]
+        io_mode: IoModeArg,
+
+        /// Special file policy: fail, skip, or metadata-only
+        #[arg(long, value_enum, default_value = "metadata-only")]
+        special_files: SpecialFileArg,
 
         /// Number of parallel NFS connections (used when source or target is an NFS URL)
         #[arg(long, default_value = "32", value_name = "COUNT")]
@@ -214,6 +226,14 @@ enum Commands {
         #[arg(long, short = 'w', default_value = "8", value_name = "COUNT")]
         workers: usize,
 
+        /// Local I/O engine: auto, bio, or aio
+        #[arg(long, value_enum, default_value = "auto")]
+        io_mode: IoModeArg,
+
+        /// Special file policy: fail, skip, or metadata-only
+        #[arg(long, value_enum, default_value = "metadata-only")]
+        special_files: SpecialFileArg,
+
         /// Restore hardlinks
         #[arg(long, action = clap::ArgAction::SetTrue)]
         hardlinks: bool,
@@ -272,6 +292,40 @@ enum RestorePolicyArg {
     Replace,
     Skip,
     KeepNewer,
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum IoModeArg {
+    Auto,
+    Bio,
+    Aio,
+}
+
+impl From<IoModeArg> for IoMode {
+    fn from(value: IoModeArg) -> Self {
+        match value {
+            IoModeArg::Auto => IoMode::Auto,
+            IoModeArg::Bio => IoMode::Bio,
+            IoModeArg::Aio => IoMode::Aio,
+        }
+    }
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+enum SpecialFileArg {
+    Fail,
+    Skip,
+    MetadataOnly,
+}
+
+impl From<SpecialFileArg> for SpecialFilePolicy {
+    fn from(value: SpecialFileArg) -> Self {
+        match value {
+            SpecialFileArg::Fail => SpecialFilePolicy::Fail,
+            SpecialFileArg::Skip => SpecialFilePolicy::Skip,
+            SpecialFileArg::MetadataOnly => SpecialFilePolicy::MetadataOnly,
+        }
+    }
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy)]
@@ -361,7 +415,7 @@ struct BackupCliArgs {
     target: String,
     format: BackupFormat,
     aggregate: bool,
-    incremental_base: Option<PathBuf>,
+    incremental_base: Option<CopyRef>,
     jobs: usize,
     blob_size: u64,
     threshold: u64,
@@ -380,6 +434,8 @@ struct BackupCliArgs {
     skip_entries: Vec<String>,
     scan_filters: ScanFilterArgs,
     workers: usize,
+    io_mode: IoModeArg,
+    special_files: SpecialFileArg,
     nfs_connections: usize,
     smb_connections: usize,
     smb_copy_tasks: usize,
@@ -404,6 +460,8 @@ struct RestoreCliArgs {
     policy: RestorePolicy,
     jobs: usize,
     workers: usize,
+    io_mode: IoModeArg,
+    special_files: SpecialFileArg,
     restore_hardlinks: bool,
     restore_mtime: bool,
     sync_writes: bool,
@@ -443,6 +501,8 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         skip_entries,
         scan_filters,
         workers,
+        io_mode,
+        special_files,
         nfs_connections,
         #[allow(unused_variables)]
         smb_connections,
@@ -557,6 +617,8 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         incremental_base,
         verbose,
         cancel: Default::default(),
+        io_mode: io_mode.into(),
+        special_file_policy: special_files.into(),
     };
 
     println!(
@@ -634,6 +696,8 @@ fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         policy,
         jobs,
         workers,
+        io_mode,
+        special_files,
         restore_hardlinks,
         restore_mtime,
         sync_writes,
@@ -685,6 +749,8 @@ fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         max_concurrent_subtasks: jobs,
         fine_grain_paths: paths,
         cancel: Default::default(),
+        io_mode: io_mode.into(),
+        special_file_policy: special_files.into(),
     };
 
     let job = FileRestoreJob::new(config);
@@ -831,6 +897,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             skip_entries,
             scan_filters,
             workers,
+            io_mode,
+            special_files,
             nfs_connections,
             smb_connections,
             smb_copy_tasks,
@@ -870,6 +938,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             skip_entries,
             scan_filters,
             workers,
+            io_mode,
+            special_files,
             nfs_connections,
             smb_connections,
             smb_copy_tasks,
@@ -892,6 +962,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             policy,
             jobs,
             workers,
+            io_mode,
+            special_files,
             hardlinks,
             mtime,
             sync,
@@ -909,6 +981,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             policy: policy.into(),
             jobs,
             workers,
+            io_mode,
+            special_files,
             restore_hardlinks: hardlinks,
             restore_mtime: mtime,
             sync_writes: sync,

@@ -294,6 +294,11 @@ For remote copies, only metadata and aggregate indexes are staged
 [Remote Restore & Staging](./remote-restore.md) and
 [Permanent Incremental & Chains](./permanent-incremental.md).
 
+Aggregated incremental backups may use either a local path or an
+`nfs://` / `smb://` URL for `--incremental-base`. Remote bases stage only
+`manifest.json`, `M_REPO`, and `C_REPO` locally for the scan; D_REPO blobs stay
+on the remote target and are read on demand during restore.
+
 ## Design Notes and Limits
 
 - Aggregated copies do not create symlinks/hardlinks/special files; their

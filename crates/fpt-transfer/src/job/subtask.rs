@@ -17,8 +17,10 @@
 use std::path::PathBuf;
 
 use crate::backup::aggregate::AggregateConfig;
+use crate::core::io_mode::IoMode;
 use crate::core::location::DataLocation;
 use crate::core::repo::RepoLayout;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::{FailureLogConfig, RetryPolicy};
 use crate::job::backup_impls::{BackupConfig, FileBackupExecutor};
 use crate::job::restore_impls::{FileRestoreExecutor, RestoreConfig};
@@ -80,6 +82,10 @@ pub struct SubtaskConfig {
     pub cancel: crate::cancel::CancelToken,
     /// Direction-specific configuration (backup or restore).
     pub direction: SubtaskDirection,
+    /// Local I/O engine preference.
+    pub io_mode: IoMode,
+    /// Special-file handling policy.
+    pub special_file_policy: SpecialFilePolicy,
 }
 
 // ---------------------------------------------------------------------------
@@ -154,7 +160,9 @@ pub fn run_backup_subtask(
     .sync_writes(config.sync_writes)
     .failure_log(config.failure_log.clone())
     .retry_policy(config.retry_policy)
-    .cancel(config.cancel.clone());
+    .cancel(config.cancel.clone())
+    .io_mode(config.io_mode)
+    .special_file_policy(config.special_file_policy);
 
     FileBackupExecutor::new(backup_cfg, source.clone(), target.clone())
         .run()
@@ -460,7 +468,9 @@ pub fn run_restore_subtask(
     .sync_writes(config.sync_writes)
     .remote_copy_chain(remote_copy_chain.clone())
     .aggregate_config(config.aggregate_config)
-    .cancel(config.cancel.clone());
+    .cancel(config.cancel.clone())
+    .io_mode(config.io_mode)
+    .special_file_policy(config.special_file_policy);
 
     FileRestoreExecutor::new(restore_cfg, restore_target.clone())
         .run()

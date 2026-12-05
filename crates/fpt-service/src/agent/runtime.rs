@@ -226,6 +226,8 @@ pub fn run_backup_task(
         incremental_base: spec.incremental_base.clone(),
         verbose: spec.verbose,
         cancel: _cancel.clone(),
+        io_mode: spec.io_mode,
+        special_file_policy: spec.special_file_policy,
     };
     let result = FileBackupJob::new(config).run()?;
     Ok(TaskStats::Transfer {
@@ -268,6 +270,8 @@ pub fn run_restore_task(
         max_concurrent_subtasks: spec.jobs,
         fine_grain_paths: spec.paths.clone(),
         cancel: _cancel.clone(),
+        io_mode: spec.io_mode,
+        special_file_policy: spec.special_file_policy,
     };
     let result = FileRestoreJob::new(config).run()?;
     Ok(TaskStats::Transfer {

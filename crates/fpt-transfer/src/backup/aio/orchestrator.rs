@@ -16,11 +16,14 @@ use std::thread;
 use log::info;
 
 use crate::backup::aggregate::AggregateConfig;
+use crate::backup::aio::entry::EntryMapping;
 use crate::backup::aio::source::BackupSource;
 use crate::backup::aio::target::BackupTarget;
 use crate::backup::stats::BackupStats;
+use crate::core::io_mode::IoMode;
 use crate::core::location::DataLocation;
 use crate::core::phase::PhaseFlags;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::{FailureRecorder, RetryPolicy};
 
 /// Common parameters shared by all backup directions.
@@ -37,6 +40,8 @@ pub struct BackupPipelineParams {
     pub stats: Arc<BackupStats>,
     pub phase_flags: PhaseFlags,
     pub cancel: crate::cancel::CancelToken,
+    pub io_mode: IoMode,
+    pub special_file_policy: SpecialFilePolicy,
     #[cfg(feature = "smb")]
     pub smb_connection_count: usize,
     #[cfg(feature = "smb")]
@@ -92,6 +97,8 @@ async fn run_backup(
         &source_location,
         #[cfg(feature = "smb")]
         params.smb_connection_count,
+        params.copy_buffer_size,
+        params.io_mode,
     )
     .await?;
 
@@ -100,8 +107,11 @@ async fn run_backup(
         &target_location,
         #[cfg(feature = "smb")]
         params.smb_connection_count,
+        params.copy_buffer_size,
+        params.io_mode,
     )
     .await?;
+    let phase_target = target.clone();
 
     info!(
         "backup: {} → {}",
@@ -113,15 +123,67 @@ async fn run_backup(
         return Err("task cancelled".to_string());
     }
 
-    // 3. Run copy pipeline
-    run_copy_for_source_target(&source, &target, &params).await;
+    let target_local = target_location.is_local();
+    let target_prefix = if target_local {
+        PathBuf::new()
+    } else {
+        PathBuf::from(&params.target_prefix)
+    };
+    let mapping = if source_location.is_local() {
+        EntryMapping::local_to_prefixed_target(
+            params.source_dir_base.clone(),
+            target_prefix.clone(),
+        )
+    } else if target_local {
+        EntryMapping::remote_to_local()
+    } else {
+        EntryMapping::remote_to_prefixed_target(target_prefix.clone())
+    };
+
+    let max_concurrent_tasks = source
+        .concurrency_limit(
+            #[cfg(feature = "smb")]
+            params.smb_copy_task_count,
+            #[cfg(not(feature = "smb"))]
+            0,
+        )
+        .min(target.concurrency_limit(
+            #[cfg(feature = "smb")]
+            params.smb_copy_task_count,
+            #[cfg(not(feature = "smb"))]
+            0,
+        ))
+        .min(32)
+        .max(1);
+
+    // 3. Run the shared copy pipeline. Aggregation is a target decorator, so
+    // every source/target pair follows exactly the same path.
+    let target = crate::backup::aio::aggregation::AggregatingTarget::with_repo_prefix(
+        target,
+        params.aggregate_config.clone(),
+        target_prefix,
+    );
+    crate::backup::aio::pipeline::run_copy_pipeline(
+        params.control_file.clone(),
+        params.meta_dir.clone(),
+        mapping,
+        source,
+        target,
+        Arc::clone(&params.stats),
+        "backup",
+        max_concurrent_tasks,
+        params.retry_policy,
+        params.failure_recorder.clone(),
+        params.special_file_policy,
+    )
+    .await;
 
     if params.cancel.is_cancelled() {
         return Err("task cancelled".to_string());
     }
 
     // 4. Run post-copy phases
-    target
+    phase_target
         .run_post_copy_phases(
             &params.ctrl_dir,
             &params.source_dir_base,
@@ -134,201 +196,4 @@ async fn run_backup(
 
     info!("backup: complete");
     Ok(())
-}
-
-/// Dispatch the copy pipeline based on source+target combination.
-#[allow(unused_variables)]
-async fn run_copy_for_source_target(
-    source: &BackupSource,
-    target: &BackupTarget,
-    params: &BackupPipelineParams,
-) {
-    match (source, target) {
-        // ── Local → Local ──
-        (BackupSource::Local { .. }, BackupTarget::Local { .. }) => {
-            // Local→Local uses the BIO pipeline, not AIO.
-            // This path should not be reached from the AIO orchestrator.
-            unreachable!("local→local backup uses the BIO pipeline, not AIO");
-        }
-
-        // ── Local → NFS ──
-        #[cfg(feature = "nfs")]
-        (BackupSource::Local { source_dir_base }, BackupTarget::Nfs { pool }) => {
-            crate::nfs::backup::pipeline::run_local_to_nfs(
-                params.control_file.clone(),
-                params.meta_dir.clone(),
-                source_dir_base.clone(),
-                params.target_prefix.clone(),
-                params.aggregate_config.clone(),
-                Arc::clone(pool),
-                Arc::clone(&params.stats),
-                params.copy_buffer_size,
-                params.retry_policy,
-                params.failure_recorder.clone(),
-            )
-            .await;
-        }
-
-        // ── Local → SMB ──
-        #[cfg(feature = "smb")]
-        (BackupSource::Local { source_dir_base }, BackupTarget::Smb { location, pool }) => {
-            crate::smb::backup::pipeline::run_local_to_smb_copy_pipeline(
-                params.control_file.clone(),
-                params.meta_dir.clone(),
-                source_dir_base.clone(),
-                params.target_prefix.clone(),
-                params.aggregate_config.clone(),
-                location.clone(),
-                Arc::clone(pool),
-                Arc::clone(&params.stats),
-                params.copy_buffer_size,
-                params.smb_copy_task_count,
-                params.retry_policy,
-                params.failure_recorder.clone(),
-            )
-            .await;
-        }
-
-        // ── NFS → Local ──
-        #[cfg(feature = "nfs")]
-        (BackupSource::Nfs { pool }, BackupTarget::Local { target_dir_base }) => {
-            crate::nfs::backup::pipeline::run_nfs_to_local(
-                params.control_file.clone(),
-                params.meta_dir.clone(),
-                params.source_dir_base.clone(),
-                target_dir_base.clone(),
-                params.aggregate_config.clone(),
-                Arc::clone(pool),
-                Arc::clone(&params.stats),
-                params.copy_buffer_size,
-                params.retry_policy,
-                params.failure_recorder.clone(),
-            )
-            .await;
-        }
-
-        // ── NFS → NFS ──
-        #[cfg(feature = "nfs")]
-        (BackupSource::Nfs { pool: source_pool }, BackupTarget::Nfs { pool: target_pool }) => {
-            crate::nfs::backup::pipeline::run_nfs_to_nfs(
-                params.control_file.clone(),
-                params.meta_dir.clone(),
-                params.source_dir_base.clone(),
-                params.target_prefix.clone(),
-                params.aggregate_config.clone(),
-                Arc::clone(source_pool),
-                Arc::clone(target_pool),
-                Arc::clone(&params.stats),
-                params.copy_buffer_size,
-                params.retry_policy,
-                params.failure_recorder.clone(),
-            )
-            .await;
-        }
-
-        // ── NFS → SMB ──
-        #[cfg(all(feature = "nfs", feature = "smb"))]
-        (
-            BackupSource::Nfs { pool: source_pool },
-            BackupTarget::Smb {
-                location: target_loc,
-                pool: target_pool,
-            },
-        ) => {
-            crate::nfs::backup::pipeline::run_nfs_to_smb(
-                params.control_file.clone(),
-                params.meta_dir.clone(),
-                params.source_dir_base.clone(),
-                params.target_prefix.clone(),
-                params.aggregate_config.clone(),
-                Arc::clone(source_pool),
-                target_loc.clone(),
-                Arc::clone(target_pool),
-                Arc::clone(&params.stats),
-                params.copy_buffer_size,
-                params.smb_copy_task_count,
-                params.retry_policy,
-                params.failure_recorder.clone(),
-            )
-            .await;
-        }
-
-        // ── SMB → Local ──
-        #[cfg(feature = "smb")]
-        (BackupSource::Smb { location, pool }, BackupTarget::Local { target_dir_base }) => {
-            crate::smb::backup::pipeline::run_smb_to_local_copy_pipeline(
-                params.control_file.clone(),
-                params.meta_dir.clone(),
-                params.source_dir_base.clone(),
-                target_dir_base.clone(),
-                params.aggregate_config.clone(),
-                location.clone(),
-                Arc::clone(pool),
-                Arc::clone(&params.stats),
-                params.copy_buffer_size,
-                params.smb_copy_task_count,
-                params.retry_policy,
-                params.failure_recorder.clone(),
-            )
-            .await;
-        }
-
-        // ── SMB → SMB ──
-        #[cfg(feature = "smb")]
-        (
-            BackupSource::Smb {
-                location: src_loc,
-                pool: src_pool,
-            },
-            BackupTarget::Smb {
-                location: tgt_loc,
-                pool: tgt_pool,
-            },
-        ) => {
-            crate::smb::backup::pipeline::run_smb_to_smb_copy_pipeline(
-                params.control_file.clone(),
-                params.meta_dir.clone(),
-                params.source_dir_base.clone(),
-                params.target_prefix.clone(),
-                params.aggregate_config.clone(),
-                src_loc.clone(),
-                tgt_loc.clone(),
-                Arc::clone(src_pool),
-                Arc::clone(tgt_pool),
-                Arc::clone(&params.stats),
-                params.copy_buffer_size,
-                params.smb_copy_task_count,
-                params.retry_policy,
-                params.failure_recorder.clone(),
-            )
-            .await;
-        }
-
-        // ── SMB → NFS ──
-        #[cfg(all(feature = "nfs", feature = "smb"))]
-        (
-            BackupSource::Smb {
-                location: src_loc,
-                pool: src_pool,
-            },
-            BackupTarget::Nfs { pool: tgt_pool },
-        ) => {
-            crate::smb::backup::pipeline::run_smb_to_nfs(
-                params.control_file.clone(),
-                params.meta_dir.clone(),
-                params.source_dir_base.clone(),
-                params.target_prefix.clone(),
-                params.aggregate_config.clone(),
-                src_loc.clone(),
-                Arc::clone(src_pool),
-                Arc::clone(tgt_pool),
-                Arc::clone(&params.stats),
-                params.copy_buffer_size,
-                params.smb_copy_task_count,
-                params.retry_policy,
-                params.failure_recorder.clone(),
-            )
-            .await;
-        }
-    }
 }

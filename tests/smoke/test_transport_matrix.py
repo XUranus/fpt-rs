@@ -24,6 +24,7 @@ Environment variables:
 
 import os
 import shutil
+import stat
 import uuid
 import pytest
 from pathlib import Path
@@ -301,5 +302,313 @@ def test_aggregate_transport_matrix(
         keep = os.environ.get("FPT_KEEP_ON_FAILURE", "").lower() in ("1", "true")
         if not keep:
             shutil.rmtree(data_dir, ignore_errors=True)
+            shutil.rmtree(backup_root, ignore_errors=True)
+            shutil.rmtree(restore_root, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    "tgt_transport",
+    [t for t in Transport if transport_available(t)],
+    ids=[t.value for t in Transport if transport_available(t)],
+)
+def test_restore_overwrites_existing_shorter_file(fptbin: Path, tgt_transport: Transport):
+    """Replacing a restored file must truncate it on every target transport."""
+    test_id = uuid.uuid4().hex[:10]
+    ws = Path(os.environ.get("FPT_DATA_ROOT", "/opt/fpt_test_data")) / "_workspace" / (
+        f"overwrite_{tgt_transport.value}_{test_id}"
+    )
+    ws.mkdir(parents=True, exist_ok=True)
+    fpt = FptCli(bin_dir=fptbin, work_dir=ws, verbose=1)
+
+    long_copy = fpt.backup_dir / "long_copy"
+    short_copy = fpt.backup_dir / "short_copy"
+    long_copy.mkdir()
+    short_copy.mkdir()
+    source = fpt.source_dir / "f.txt"
+    source.write_text("long-content-that-must-be-truncated\n")
+
+    tgt_mount = transport_mount(tgt_transport)
+    restore_root = tgt_mount / f"_overwrite_restore_{test_id}"
+    restore_root.mkdir(parents=True, exist_ok=True)
+    restore_loc = (
+        str(restore_root)
+        if tgt_transport == Transport.LOCAL
+        else transport_location(tgt_transport, f"_overwrite_restore_{test_id}")
+    )
+
+    try:
+        bk = fpt.backup(str(fpt.source_dir), str(long_copy))
+        fpt.assert_success(bk, "initial backup failed")
+        first = find_copy_dir(long_copy)
+        assert first is not None
+        rs = fpt.restore(str(first), restore_loc)
+        fpt.assert_success(rs, "initial restore failed")
+
+        source.write_text("short\n")
+        bk = fpt.backup(str(fpt.source_dir), str(short_copy))
+        fpt.assert_success(bk, "replacement backup failed")
+        second = find_copy_dir(short_copy)
+        assert second is not None
+        rs = fpt.restore(str(second), restore_loc)
+        fpt.assert_success(rs, "replacement restore failed")
+
+        restored = restore_root / "f.txt"
+        assert restored.read_text() == "short\n"
+    finally:
+        keep = os.environ.get("FPT_KEEP_ON_FAILURE", "").lower() in ("1", "true")
+        if not keep:
+            shutil.rmtree(long_copy, ignore_errors=True)
+            shutil.rmtree(short_copy, ignore_errors=True)
+            shutil.rmtree(restore_root, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    "tgt_transport",
+    [t for t in (Transport.NFS, Transport.SMB) if transport_available(t)],
+    ids=[t.value for t in (Transport.NFS, Transport.SMB) if transport_available(t)],
+)
+def test_remote_incremental_base_url(fptbin: Path, tgt_transport: Transport):
+    """Aggregated incremental backups accept a remote NFS/SMB copy as base."""
+    test_id = uuid.uuid4().hex[:10]
+    ws = Path(os.environ.get("FPT_DATA_ROOT", "/opt/fpt_test_data")) / "_workspace" / (
+        f"remote_base_{tgt_transport.value}_{test_id}"
+    )
+    ws.mkdir(parents=True, exist_ok=True)
+    fpt = FptCli(bin_dir=fptbin, work_dir=ws, verbose=1)
+
+    source = fpt.source_dir / "data"
+    source.mkdir()
+    (source / "keep.txt").write_text("keep")
+    (source / "change.txt").write_text("before")
+    (source / "delete.txt").write_text("delete")
+
+    tgt_mount = transport_mount(tgt_transport)
+    backup_root = tgt_mount / f"_remote_base_bk_{test_id}"
+    backup_root.mkdir(parents=True, exist_ok=True)
+    backup_loc = transport_location(tgt_transport, f"_remote_base_bk_{test_id}")
+    restore_root = fpt.restore_dir / "restored"
+    restore_root.mkdir()
+    args = ["--threshold", "64", "--blob-size", "1"]
+
+    try:
+        bk = fpt.backup(str(source), backup_loc, aggregate=True, extra_args=args)
+        fpt.assert_success(bk, "remote-base full backup failed")
+        copies = sorted(p for p in backup_root.iterdir() if p.name.startswith("COPY_"))
+        full = copies[-1]
+
+        (source / "change.txt").write_text("after")
+        (source / "added.txt").write_text("added")
+        (source / "delete.txt").unlink()
+        base_url = transport_location(
+            tgt_transport, f"_remote_base_bk_{test_id}/{full.name}"
+        )
+        inc = fpt.backup(
+            str(source),
+            backup_loc,
+            aggregate=True,
+            extra_args=args + ["--incremental-base", base_url],
+        )
+        fpt.assert_success(inc, "remote-base incremental backup failed")
+
+        copies = sorted(p for p in backup_root.iterdir() if p.name.startswith("COPY_"))
+        inc_copy = copies[-1]
+        copy_url = transport_location(
+            tgt_transport, f"_remote_base_bk_{test_id}/{inc_copy.name}"
+        )
+        rs = fpt.restore(copy_url, str(restore_root))
+        fpt.assert_success(rs, "remote-base chain restore failed")
+
+        assert (restore_root / "keep.txt").read_text() == "keep"
+        assert (restore_root / "change.txt").read_text() == "after"
+        assert (restore_root / "added.txt").read_text() == "added"
+        assert not (restore_root / "delete.txt").exists()
+    finally:
+        keep = os.environ.get("FPT_KEEP_ON_FAILURE", "").lower() in ("1", "true")
+        if not keep:
+            shutil.rmtree(source, ignore_errors=True)
+            shutil.rmtree(backup_root, ignore_errors=True)
+            shutil.rmtree(restore_root, ignore_errors=True)
+
+
+def _create_special_dataset(root: Path):
+    """Create empty files, symlinks, hardlinks, and a FIFO where supported."""
+    created = {"symlink": False, "hardlink": False, "fifo": False}
+    (root / "regular.txt").write_text("regular")
+    (root / "empty.bin").write_bytes(b"")
+    (root / "symlink_target.txt").write_text("symlink target")
+    try:
+        os.symlink("symlink_target.txt", root / "link")
+        created["symlink"] = True
+    except OSError:
+        pass
+
+    (root / "hard_a.txt").write_text("hard data")
+    try:
+        os.link(root / "hard_a.txt", root / "hard_b.txt")
+        created["hardlink"] = True
+    except OSError:
+        (root / "hard_b.txt").write_text("hard data")
+
+    try:
+        os.mkfifo(root / "pipe")
+        created["fifo"] = True
+    except (AttributeError, OSError):
+        pass
+    return created
+
+
+@pytest.mark.parametrize(
+    "src_transport,tgt_transport",
+    _all_transport_pairs(),
+    ids=[_transport_pair_id(p) for p in _all_transport_pairs()],
+)
+def test_special_files_transport_matrix(
+    fptbin: Path,
+    src_transport: Transport,
+    tgt_transport: Transport,
+):
+    """Empty files, symlinks, hardlinks, and FIFOs across transports."""
+    test_id = uuid.uuid4().hex[:10]
+    ws = Path(os.environ.get("FPT_DATA_ROOT", "/opt/fpt_test_data")) / "_workspace" / (
+        f"special_matrix_{src_transport.value}_to_{tgt_transport.value}_{test_id}"
+    )
+    ws.mkdir(parents=True, exist_ok=True)
+    fpt = FptCli(bin_dir=fptbin, work_dir=ws, verbose=1)
+
+    src_mount = transport_mount(src_transport)
+    tgt_mount = transport_mount(tgt_transport)
+    src_dir = src_mount / f"_special_src_{test_id}"
+    backup_root = tgt_mount / f"_special_bk_{test_id}"
+    restore_root = tgt_mount / f"_special_rs_{test_id}"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    backup_root.mkdir(parents=True, exist_ok=True)
+    restore_root.mkdir(parents=True, exist_ok=True)
+    created = _create_special_dataset(src_dir)
+
+    try:
+        src_loc = transport_location(src_transport, f"_special_src_{test_id}")
+        tgt_loc = transport_location(tgt_transport, f"_special_bk_{test_id}")
+        bk = fpt.backup(
+            src_loc,
+            tgt_loc,
+            hardlink=True,
+            mtime=True,
+            timeout=180,
+            extra_args=["--special-files", "metadata-only"],
+        )
+        fpt.assert_success(
+            bk,
+            f"special-file backup {src_transport.value}→{tgt_transport.value} failed: ",
+        )
+        copy_dir = find_copy_dir(backup_root)
+        assert copy_dir is not None
+
+        if tgt_transport == Transport.LOCAL:
+            copy_loc = str(copy_dir)
+            restore_loc = str(restore_root)
+        else:
+            copy_loc = transport_location(
+                tgt_transport, f"_special_bk_{test_id}/{copy_dir.name}"
+            )
+            restore_loc = transport_location(tgt_transport, f"_special_rs_{test_id}")
+        rs = fpt.restore(
+            copy_loc,
+            restore_loc,
+            hardlinks=True,
+            mtime=True,
+            timeout=240,
+            extra_args=["--special-files", "metadata-only"],
+        )
+        fpt.assert_success(
+            rs,
+            f"special-file restore {tgt_transport.value} failed: ",
+        )
+
+        assert (restore_root / "regular.txt").read_text() == "regular"
+        assert (restore_root / "empty.bin").is_file()
+        assert (restore_root / "empty.bin").stat().st_size == 0
+        if created["symlink"]:
+            link = restore_root / "link"
+            assert link.is_symlink(), "symlink was not restored"
+            assert os.readlink(link) == "symlink_target.txt"
+        assert (restore_root / "hard_a.txt").read_text() == "hard data"
+        assert (restore_root / "hard_b.txt").read_text() == "hard data"
+        if created["hardlink"] and tgt_transport == Transport.LOCAL:
+            assert (
+                os.stat(restore_root / "hard_a.txt").st_ino
+                == os.stat(restore_root / "hard_b.txt").st_ino
+            )
+        if created["fifo"]:
+            if tgt_transport == Transport.LOCAL:
+                assert stat.S_ISFIFO(os.lstat(restore_root / "pipe").st_mode)
+            else:
+                assert not (restore_root / "pipe").exists()
+    finally:
+        keep = os.environ.get("FPT_KEEP_ON_FAILURE", "").lower() in ("1", "true")
+        if not keep:
+            shutil.rmtree(src_dir, ignore_errors=True)
+            shutil.rmtree(backup_root, ignore_errors=True)
+            shutil.rmtree(restore_root, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    "src_transport,tgt_transport",
+    _all_transport_pairs(),
+    ids=[_transport_pair_id(p) for p in _all_transport_pairs()],
+)
+def test_io_mode_transport_matrix(
+    fptbin: Path,
+    src_transport: Transport,
+    tgt_transport: Transport,
+):
+    """Mixed BIO/AIO endpoint selection across all transport pairs."""
+    test_id = uuid.uuid4().hex[:10]
+    ws = Path(os.environ.get("FPT_DATA_ROOT", "/opt/fpt_test_data")) / "_workspace" / (
+        f"iomode_{src_transport.value}_to_{tgt_transport.value}_{test_id}"
+    )
+    ws.mkdir(parents=True, exist_ok=True)
+    fpt = FptCli(bin_dir=fptbin, work_dir=ws, verbose=1)
+
+    src_dir = transport_mount(src_transport) / f"_iomode_src_{test_id}"
+    backup_root = transport_mount(tgt_transport) / f"_iomode_bk_{test_id}"
+    restore_root = transport_mount(tgt_transport) / f"_iomode_rs_{test_id}"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    backup_root.mkdir(parents=True, exist_ok=True)
+    restore_root.mkdir(parents=True, exist_ok=True)
+    (src_dir / "small.txt").write_text("io-mode")
+    (src_dir / "large.bin").write_bytes(os.urandom(1536 * 1024))
+
+    try:
+        src_loc = transport_location(src_transport, f"_iomode_src_{test_id}")
+        tgt_loc = transport_location(tgt_transport, f"_iomode_bk_{test_id}")
+        bk = fpt.backup(
+            src_loc,
+            tgt_loc,
+            timeout=180,
+            extra_args=["--io-mode", "bio", "--buffer-size", "256"],
+        )
+        fpt.assert_success(bk, f"bio backup {src_transport.value}→{tgt_transport.value} failed")
+        copy_dir = find_copy_dir(backup_root)
+        assert copy_dir is not None
+
+        if tgt_transport == Transport.LOCAL:
+            copy_loc = str(copy_dir)
+            restore_loc = str(restore_root)
+        else:
+            copy_loc = transport_location(tgt_transport, f"_iomode_bk_{test_id}/{copy_dir.name}")
+            restore_loc = transport_location(tgt_transport, f"_iomode_rs_{test_id}")
+        rs = fpt.restore(
+            copy_loc,
+            restore_loc,
+            timeout=240,
+            extra_args=["--io-mode", "aio"],
+        )
+        fpt.assert_success(rs, f"aio restore {tgt_transport.value} failed")
+        assert (restore_root / "small.txt").read_text() == "io-mode"
+        assert file_hash(src_dir / "large.bin") == file_hash(restore_root / "large.bin")
+    finally:
+        keep = os.environ.get("FPT_KEEP_ON_FAILURE", "").lower() in ("1", "true")
+        if not keep:
+            shutil.rmtree(src_dir, ignore_errors=True)
             shutil.rmtree(backup_root, ignore_errors=True)
             shutil.rmtree(restore_root, ignore_errors=True)

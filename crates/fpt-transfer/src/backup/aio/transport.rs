@@ -118,13 +118,144 @@ impl TargetWriter for LocalTarget {
         let offset = block.dst_offset;
         let mark_sparse = block.meta.sparse_range.is_some();
         Box::pin(async move {
-            let result =
-                task::spawn_blocking(move || {
-                    write_local_file_chunk(&dst_path, offset, &buf, mark_sparse)
-                })
-                    .await
-                    .unwrap_or_else(|e| Err(format!("blocking task panicked: {e}")));
+            let result = task::spawn_blocking(move || {
+                write_local_file_chunk(&dst_path, offset, &buf, mark_sparse)
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("blocking task panicked: {e}")));
 
+            match result {
+                Ok(()) => {
+                    block.dst_offset = block.dst_offset.saturating_add(block.data.len() as u64);
+                    Ok(block)
+                }
+                Err(msg) => Err((block, msg)),
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dedicated VFS BIO engine
+// ---------------------------------------------------------------------------
+
+type BioJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct BioPool {
+    tx: std::sync::mpsc::Sender<BioJob>,
+}
+
+impl BioPool {
+    fn global() -> &'static BioPool {
+        static POOL: std::sync::OnceLock<BioPool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, 16);
+            let (tx, rx) = std::sync::mpsc::channel::<BioJob>();
+            let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+            for i in 0..workers {
+                let rx = std::sync::Arc::clone(&rx);
+                let _ = std::thread::Builder::new()
+                    .name(format!("fpt-vfs-bio-{i}"))
+                    .spawn(move || loop {
+                        let job = {
+                            let guard = rx.lock().expect("bio receiver poisoned");
+                            guard.recv()
+                        };
+                        match job {
+                            Ok(job) => job(),
+                            Err(_) => break,
+                        }
+                    });
+            }
+            BioPool { tx }
+        })
+    }
+
+    async fn run<T, F>(&self, job: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(Box::new(move || {
+                let _ = tx.send(job());
+            }))
+            .map_err(|_| "VFS BIO worker pool is closed".to_string())?;
+        rx.await
+            .map_err(|_| "VFS BIO worker was cancelled".to_string())
+    }
+}
+
+/// Local VFS source executed on the dedicated blocking thread pool.
+#[derive(Clone)]
+pub struct LocalBioSource {
+    pub buffer_size: usize,
+}
+
+impl SourceReader for LocalBioSource {
+    fn read_block(
+        &self,
+        mut block: CopyBlock,
+    ) -> BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
+        let buffer_size = clamp_copy_buffer_size(self.buffer_size);
+        Box::pin(async move {
+            let src_path = block.src_path.clone();
+            let meta_size = block.file_size;
+            let offset = block.src_offset;
+            let result = BioPool::global()
+                .run(move || read_local_file_chunk(&src_path, offset, meta_size, buffer_size))
+                .await
+                .unwrap_or_else(|e| Err(e));
+            match result {
+                Ok(buf) => {
+                    block.src_offset = block.src_offset.saturating_add(buf.len() as u64);
+                    block.is_last = block.src_offset >= block.file_size;
+                    block.data = buf;
+                    Ok(block)
+                }
+                Err(msg) => Err((block, msg)),
+            }
+        })
+    }
+}
+
+/// Local VFS target executed on the dedicated blocking thread pool.
+#[derive(Clone)]
+pub struct LocalBioTarget {
+    pub base: PathBuf,
+}
+
+impl TargetWriter for LocalBioTarget {
+    fn create_dir(&self, path: PathBuf) -> BoxFuture<'static, Result<(), String>> {
+        let full_path = self.base.join(path);
+        Box::pin(async move {
+            BioPool::global()
+                .run(move || {
+                    std::fs::create_dir_all(&full_path)
+                        .map_err(|e| format!("mkdir {:?}: {e}", full_path))
+                })
+                .await
+                .unwrap_or_else(|e| Err(e))
+        })
+    }
+
+    fn write_block(
+        &self,
+        mut block: CopyBlock,
+    ) -> BoxFuture<'static, Result<CopyBlock, (CopyBlock, String)>> {
+        let dst_path = self.base.join(&block.dst_path);
+        let buf = block.data.clone();
+        let offset = block.dst_offset;
+        let mark_sparse = block.meta.sparse_range.is_some();
+        Box::pin(async move {
+            let result = BioPool::global()
+                .run(move || write_local_file_chunk(&dst_path, offset, &buf, mark_sparse))
+                .await
+                .unwrap_or_else(|e| Err(e));
             match result {
                 Ok(()) => {
                     block.dst_offset = block.dst_offset.saturating_add(block.data.len() as u64);

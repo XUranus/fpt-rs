@@ -29,14 +29,7 @@ pub async fn run_smb_hardlink_phase(
         client: &client,
         location,
     };
-    let stats = run_hardlink_phase(
-        "SMB",
-        ctrl_dir,
-        source_dir_base,
-        target_prefix,
-        &ops,
-    )
-    .await;
+    let stats = run_hardlink_phase("SMB", ctrl_dir, source_dir_base, target_prefix, &ops).await;
 
     if let Err(e) = client.close().await {
         warn!("SMB hardlink phase: client close failed: {e}");
@@ -56,14 +49,7 @@ impl HardlinkPhaseOps for SmbHardlinkOps<'_> {
         target_paths: &[String],
         stats: &mut HardlinkPhaseStats,
     ) {
-        process_group(
-            self.client,
-            self.location,
-            label,
-            target_paths,
-            stats,
-        )
-        .await;
+        process_group(self.client, self.location, label, target_paths, stats).await;
     }
 }
 
@@ -89,7 +75,7 @@ async fn process_group(
     };
     let primary_share_path = crate::smb::share_relative_path(location, primary_rel);
 
-    let access = smb_client::FileAccessMask::new().with_generic_all(true);
+    let access = smb_client::FileAccessMask::new().with_generic_write(true);
     let open_args = smb_client::FileCreateArgs::make_open_existing(access);
     let primary = match client.create_file(&primary_unc, &open_args).await {
         Ok(resource) => match resource {
@@ -111,6 +97,11 @@ async fn process_group(
 
     for secondary_rel in files.iter().skip(1) {
         let share_path = crate::smb::share_relative_path(location, secondary_rel);
+        // Remove the regular file written by the copy phase (or an existing
+        // hard link from a previous phase run) before linking.
+        let _ =
+            crate::smb::backup::delete::mark_delete_pending(client, location, secondary_rel, false)
+                .await;
         let link_info = smb_client::FileLinkInformation {
             replace_if_exists: false.into(),
             file_name: share_path.as_str().into(),
@@ -122,9 +113,7 @@ async fn process_group(
                 stats.hardlinks_created += 1;
             }
             Err(e) => {
-                error!(
-                    "{label} hardlink {share_path} -> {primary_share_path}: {e}"
-                );
+                error!("{label} hardlink {share_path} -> {primary_share_path}: {e}");
                 stats.hardlinks_failed += 1;
             }
         }

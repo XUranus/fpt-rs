@@ -64,32 +64,38 @@ pub trait PostCopyPhases: Send + Sync {
         retry_policy: RetryPolicy,
         failure_recorder: Option<&FailureRecorder>,
     ) {
-        self.run_delete_phase(
-            ctrl_dir,
-            source_dir_base,
-            target_prefix,
-            phase_flags,
-            retry_policy,
-            failure_recorder,
-        )
-        .await;
-        self.run_hardlink_phase(
-            ctrl_dir,
-            source_dir_base,
-            target_prefix,
-            phase_flags,
-            retry_policy,
-            failure_recorder,
-        )
-        .await;
-        self.run_mtime_phase(
-            ctrl_dir,
-            source_dir_base,
-            target_prefix,
-            phase_flags,
-            retry_policy,
-            failure_recorder,
-        )
-        .await;
+        if phase_flags.delete {
+            self.run_delete_phase(
+                ctrl_dir,
+                source_dir_base,
+                target_prefix,
+                phase_flags,
+                retry_policy,
+                failure_recorder,
+            )
+            .await;
+        }
+        if phase_flags.hardlink {
+            self.run_hardlink_phase(
+                ctrl_dir,
+                source_dir_base,
+                target_prefix,
+                phase_flags,
+                retry_policy,
+                failure_recorder,
+            )
+            .await;
+        }
+        if phase_flags.mtime {
+            self.run_mtime_phase(
+                ctrl_dir,
+                source_dir_base,
+                target_prefix,
+                phase_flags,
+                retry_policy,
+                failure_recorder,
+            )
+            .await;
+        }
     }
 }

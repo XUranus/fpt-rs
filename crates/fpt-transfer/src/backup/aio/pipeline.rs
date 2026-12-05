@@ -17,6 +17,7 @@ use crate::backup::aio::executor::execute_async_file_plan;
 use crate::backup::aio::transport::{SourceReader, TargetWriter};
 use crate::backup::copy_plan::{produce_copy_plan, CopyPlanEntry};
 use crate::backup::stats::BackupStats;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::{FailureItemType, FailureRecord, FailureRecorder, RetryPolicy};
 
 pub async fn run_copy_pipeline<S, T>(
@@ -30,7 +31,7 @@ pub async fn run_copy_pipeline<S, T>(
     max_concurrent_tasks: usize,
     retry_policy: RetryPolicy,
     failure_recorder: Option<FailureRecorder>,
-    preserve_special: bool,
+    special_file_policy: SpecialFilePolicy,
 ) where
     S: SourceReader,
     T: TargetWriter,
@@ -60,10 +61,7 @@ pub async fn run_copy_pipeline<S, T>(
                 mapping,
                 log_prefix,
                 |_| false,
-                |entry| {
-                    !producer_cancel.is_cancelled()
-                        && entry_tx.blocking_send(entry).is_ok()
-                },
+                |entry| !producer_cancel.is_cancelled() && entry_tx.blocking_send(entry).is_ok(),
             );
         })
     };
@@ -127,7 +125,7 @@ pub async fn run_copy_pipeline<S, T>(
                         log_prefix,
                         retry_policy,
                         failure_recorder2,
-                        preserve_special,
+                        special_file_policy,
                     )
                     .await;
                 });

@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 
 use tempfile::tempdir;
 
+use crate::backup::aggregate::aggregate_dir_index::{write_dir_index, SQLITE_INDEX_FILE_NAME};
+use crate::backup::aggregate::aggregate_engine::parent_dir_of;
+use crate::backup::aggregate::aggregate_index::{AggregateIndex, BINARY_INDEX_FILE_NAME};
 use crate::backup::aggregate::{
     should_aggregate, AggregateBlobMeta, AggregateConfig, AggregateFileEntry, AggregateLayout,
     PendingFile, ThreadSafeSnowflake, AGGREGATE_DIR_NAME, AGGREGATE_ROOT_DIR,
 };
-use crate::backup::aggregate::aggregate_dir_index::{write_dir_index, SQLITE_INDEX_FILE_NAME};
-use crate::backup::aggregate::aggregate_engine::parent_dir_of;
-use crate::backup::aggregate::aggregate_index::{AggregateIndex, BINARY_INDEX_FILE_NAME};
 use crate::backup::aio::transport::TargetWriter;
 use crate::backup::copy_block::CopyBlock;
 use crate::backup::fcb::{FileControlBlock, SourceHandleState};
@@ -46,6 +46,7 @@ pub struct AggregatingTarget<T: TargetWriter> {
 }
 
 impl<T: TargetWriter> AggregatingTarget<T> {
+    #[allow(dead_code)]
     pub fn new(inner: T, config: AggregateConfig) -> Self {
         Self::with_repo_prefix(inner, config, PathBuf::new())
     }

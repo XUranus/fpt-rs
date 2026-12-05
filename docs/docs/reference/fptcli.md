@@ -83,7 +83,7 @@ fn parse_data_location(spec: &str, ...) -> Result<DataLocation, ...> {
 |---------------------------|-------|----------|---------------------------------------------------|
 | `--format <FORMAT>`       | `-f`  | `common` | Backup format: `common` or `aggregated`           |
 | `--aggregate`             |       | `false`  | Shortcut for `--format aggregated`                |
-| `--incremental-base <DIR>`| `-i`  |          | Previous backup copy for incremental (aggregated only) |
+| `--incremental-base <PATH_OR_URL>`| `-i`  |          | Previous copy for incremental (aggregated; local path or NFS/SMB URL) |
 | `--aggregate-layout <LAYOUT>`|  | `shard`  | Aggregate layout: `dir-level` or `shard`          |
 | `--blob-size <MB>`        |       | `4`      | Aggregate blob size in MB (aggregated only)       |
 | `--threshold <KB>`        |       | `1024`   | Aggregate file threshold in KB (aggregated only)  |
@@ -97,8 +97,8 @@ format: BackupFormat,
 #[arg(long, action = clap::ArgAction::SetTrue)]
 aggregate: bool,
 
-#[arg(long, short = 'i', value_name = "DIR")]
-incremental_base: Option<PathBuf>,
+#[arg(long, short = 'i', value_name = "PATH_OR_URL")]
+incremental_base: Option<CopyRef>,
 
 #[arg(long, value_enum, default_value = "shard")]
 aggregate_layout: AggregateLayoutArg,
@@ -113,6 +113,10 @@ threshold: u64,
 :::caution
 Incremental backup is only valid with aggregated format. The CLI returns an
 error if `--incremental-base` is used with `--format common`.
+
+`--incremental-base` accepts either a local copy path or an `nfs://` / `smb://`
+URL. Remote bases download only `manifest.json`, `M_REPO`, and `C_REPO` during
+the incremental scan; the previous copy remains on the remote target.
 :::
 
 #### Phase Flags
@@ -178,6 +182,8 @@ impl ScanFilterArgs {
 | `--smb-connections <COUNT>` |       | `4`     | SMB client connections per endpoint     |
 | `--smb-copy-tasks <COUNT>`  |       | `0`     | Concurrent SMB copy tasks (0 = auto)    |
 | `--buffer-size <SIZE_KB>`   |       | `1024`  | Per-file copy buffer size in KB         |
+| `--io-mode <MODE>`          |       | `auto`  | Local I/O engine: `auto`, `bio`, `aio`  |
+| `--special-files <POLICY>`  |       | `metadata-only` | `fail`, `skip`, or `metadata-only` |
 
 The actual Rust definitions with defaults:
 
@@ -206,6 +212,14 @@ The buffer size is clamped at job creation:
 ```rust
 copy_buffer_size: (buffer_size * 1024).clamp(256 * 1024, 4 * 1024 * 1024),
 ```
+
+`--io-mode` chooses the local filesystem engine:
+
+- `auto` — BIO for local-to-local, async facade for mixed local/remote;
+- `bio` — dedicated blocking VFS thread pool for local endpoints;
+- `aio` — async facade for local endpoints, including local-to-local.
+
+NFS and SMB endpoints always use their asynchronous protocol clients.
 
 #### NFS Flags
 
@@ -283,6 +297,8 @@ fptcli restore --copy <PATH_OR_URL> --target <PATH_OR_URL> [OPTIONS]
 | `--policy <POLICY>`    | `-p`  | `replace`  | Restore policy: `replace`, `skip`, `keep-newer` |
 | `--jobs <COUNT>`       | `-j`  | `4`        | Maximum concurrent subtasks                |
 | `--workers <COUNT>`    | `-w`  | `8`        | Worker threads per subtask                 |
+| `--io-mode <MODE>`     |       | `auto`     | Local I/O engine: `auto`, `bio`, `aio`     |
+| `--special-files <POLICY>` |   | `metadata-only` | `fail`, `skip`, or `metadata-only`    |
 | `--hardlinks`          |       | `false`    | Restore hardlinks                          |
 | `--mtime`              |       | `true`     | Restore modification times                 |
 | `--path <PATH>`        |       |            | Fine-grained restore path (repeatable)     |
@@ -546,13 +562,12 @@ fptcli restore -c /backup/COPY_COMMON_FULL_<uuid> -t /restore --sync
 `fptcli backup --verify` re-reads the source and the produced copy and compares
 SHA-256 digests for every file in the copy control files. It supports:
 
-- local source + local target;
-- local source + remote target (the remote copy is staged locally for verification);
+- local, NFS, and SMB sources;
+- local, NFS, and SMB targets;
 - common full and permanent-incremental copies;
 - aggregated full copies (small files are read back from their blobs).
 
-It rejects remote sources and aggregated incremental copies (the latter only
-contains a delta).
+It rejects aggregated incremental copies (the latter only contains a delta).
 
 ```bash
 fptcli backup -d /opt/data -t /backup --verify
@@ -560,10 +575,11 @@ fptcli backup -d /opt/data -t /backup --verify
 
 ## Restore Verification (`--verify`)
 
-`fptcli restore --verify` re-reads the restored local target and compares each
-file against the copy repository (including aggregated blobs). It generates a
-full plan from the newest copy's complete Meta, so it also supports:
+`fptcli restore --verify` re-reads the restored target and compares each file
+against the copy repository (including aggregated blobs). It generates a full
+plan from the newest copy's complete Meta, so it also supports:
 
+- local, NFS, and SMB restore targets;
 - common permanent-incremental copies (synthetic full);
 - aggregated incremental copy chains (data is looked up newest-to-oldest).
 
@@ -584,7 +600,15 @@ fptcli backup -d /opt/data -t /backup --resume /backup/COPY_COMMON_FULL_<uuid>
 
 ## Remote Target Limitations
 
-- **Special files**: NFSv3/SMB cannot recreate FIFO/socket/device nodes. A common-format backup/restore that encounters one records it in the failure log and fails the subtask instead of silently dropping it. Aggregated copies skip special files by design.
+- **Special files**: NFSv3/SMB cannot recreate FIFO/socket/device nodes. Use
+  `--special-files fail|skip|metadata-only`:
+  - `fail` records a failure and fails the file/subtask;
+  - `skip` omits the special node;
+  - `metadata-only` keeps metadata and recreates the node when the target
+    supports it (local target), otherwise skips it on remote targets.
+  The default is `metadata-only`. Empty regular files, symlinks, and hardlinks
+  are not governed by this policy; symlinks and hardlinks have their own
+  preservation paths.
 - **SMB symlinks**: restored through `IO_REPARSE_TAG_SYMLINK`; Windows absolute targets get the `\??\` substitute-name prefix automatically. Windows server behavior should be validated per environment.
 - **ACL/xattr**: filesystems that do not support ACLs/xattrs are treated as a capability downgrade (debug log), not an error.
 - Remote-target backup staging under the local temp directory is removed after a successful post-job; set `FPT_KEEP_TEMP=1` to retain it for debugging.

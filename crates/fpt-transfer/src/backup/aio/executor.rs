@@ -7,6 +7,7 @@ use crate::backup::aio::transport::{SourceReader, TargetWriter};
 use crate::backup::copy_block::CopyBlock;
 use crate::backup::copy_plan::FileCopyPlan;
 use crate::backup::stats::BackupStats;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::{
     retry_async_item, FailureItemType, FailureRecord, FailureRecorder, RetryPolicy,
 };
@@ -19,7 +20,7 @@ pub(crate) async fn execute_async_file_plan<S, T>(
     log_prefix: &'static str,
     retry_policy: RetryPolicy,
     failure_recorder: Option<FailureRecorder>,
-    preserve_special: bool,
+    special_file_policy: SpecialFilePolicy,
 ) where
     S: SourceReader,
     T: TargetWriter,
@@ -41,27 +42,33 @@ pub(crate) async fn execute_async_file_plan<S, T>(
         return;
     }
     if !crate::scanner::metadata::is_regular_mode(meta.common.mode) {
-        if preserve_special {
-            warn!(
-                "{log_prefix}: remote targets cannot recreate special file {:?} (mode=0o{:o})",
-                src_path, meta.common.mode
-            );
-            stats.files_failed.fetch_add(1, Ordering::Relaxed);
-            if let Some(recorder) = &failure_recorder {
-                recorder.record(FailureRecord::from_detail(
-                    "backup",
-                    "special_file",
-                    FailureItemType::Special,
-                    src_path.to_string_lossy(),
-                    "special files are not supported on remote targets".to_string(),
-                    1,
-                ));
+        match special_file_policy {
+            SpecialFilePolicy::Fail => {
+                warn!(
+                    "{log_prefix}: special file cannot be copied by the async target: {:?} (mode=0o{:o})",
+                    src_path, meta.common.mode
+                );
+                stats.files_failed.fetch_add(1, Ordering::Relaxed);
+                if let Some(recorder) = &failure_recorder {
+                    recorder.record(FailureRecord::from_detail(
+                        "backup",
+                        "special_file",
+                        FailureItemType::Special,
+                        src_path.to_string_lossy(),
+                        "special files are not supported by the async target".to_string(),
+                        1,
+                    ));
+                }
             }
-        } else {
-            debug!(
-                "{log_prefix}: skipping special file {:?} (aggregated copy)",
-                src_path
-            );
+            SpecialFilePolicy::Skip => {
+                debug!("{log_prefix}: skipping special file {:?}", src_path);
+            }
+            SpecialFilePolicy::MetadataOnly => {
+                debug!(
+                    "{log_prefix}: preserving metadata only for special file {:?}",
+                    src_path
+                );
+            }
         }
         return;
     }

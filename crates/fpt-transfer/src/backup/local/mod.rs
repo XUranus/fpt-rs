@@ -13,6 +13,7 @@ use crate::backup::aggregate::AggregateConfig;
 use crate::backup::stats::BackupStats;
 use crate::backup::SharedState;
 use crate::core::phase::PhaseFlags;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::{FailureRecorder, RetryPolicy};
 
 pub(crate) mod delete;
@@ -39,6 +40,7 @@ pub(crate) fn spawn_local_backup_pipeline(
     retry_policy: RetryPolicy,
     failure_recorder: Option<FailureRecorder>,
     aggregate_config: AggregateConfig,
+    special_file_policy: SpecialFilePolicy,
     phase_flags: PhaseFlags,
     _shared_state: Arc<SharedState>,
     stats: Arc<BackupStats>,
@@ -57,6 +59,7 @@ pub(crate) fn spawn_local_backup_pipeline(
         retry_policy,
         failure_recorder,
         aggregate_config,
+        special_file_policy,
         phase_flags,
         stats,
         terminate_indicator,

@@ -16,9 +16,11 @@ use std::thread;
 use uuid::Uuid;
 
 use crate::backup::aggregate::AggregateConfig;
+use crate::core::io_mode::IoMode;
 use crate::core::location::DataLocation;
 use crate::core::policy::RestorePolicy;
 use crate::core::repo::{RepoLayout, TempRepoConfig};
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::RetryPolicy;
 use crate::job::postjob::BackupManifest;
 use crate::job::postjob::RestorePostJob;
@@ -59,6 +61,10 @@ pub struct RestoreJobConfig {
     pub fine_grain_paths: Vec<String>,
     /// Cooperative cancellation token.
     pub cancel: crate::cancel::CancelToken,
+    /// Local I/O engine preference.
+    pub io_mode: IoMode,
+    /// Special-file handling policy.
+    pub special_file_policy: SpecialFilePolicy,
 }
 
 impl Default for RestoreJobConfig {
@@ -76,6 +82,8 @@ impl Default for RestoreJobConfig {
             max_concurrent_subtasks: 4,
             fine_grain_paths: Vec::new(),
             cancel: crate::cancel::CancelToken::default(),
+            io_mode: IoMode::Auto,
+            special_file_policy: SpecialFilePolicy::default(),
         }
     }
 }
@@ -250,12 +258,6 @@ impl BackupRestoreJob for FileRestoreJob {
                     &restore_target_for_subtasks,
                 )?;
                 if cfg.verify {
-                    if !cfg.restore_target.is_local() {
-                        return Err(RestoreJobError::Io(std::io::Error::new(
-                            std::io::ErrorKind::Unsupported,
-                            "--verify currently supports local restore targets only",
-                        )));
-                    }
                     let repos: Vec<RepoLayout> = chain
                         .iter()
                         .map(|path| RepoLayout::from_existing(path.clone()))
@@ -263,9 +265,12 @@ impl BackupRestoreJob for FileRestoreJob {
                     log::info!("Verifying restored aggregated chain...");
                     let verify = crate::backup::verify::verify_restore(
                         &repos,
+                        &cfg.restore_target,
                         &local_restore_target,
                         aggregate_config,
                         &manifest.source,
+                        crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+                        4,
                     )
                     .map_err(|e| {
                         RestoreJobError::Io(std::io::Error::other(format!(
@@ -361,6 +366,8 @@ impl BackupRestoreJob for FileRestoreJob {
                     failure_log: None,
                     retry_policy: RetryPolicy::default(),
                     cancel: cfg.cancel.clone(),
+                    io_mode: cfg.io_mode,
+                    special_file_policy: cfg.special_file_policy,
                     direction: crate::job::subtask::SubtaskDirection::Restore {
                         restore_target: restore_target_for_subtasks.clone(),
                         source_base: restore_source_base.clone(),
@@ -408,12 +415,6 @@ impl BackupRestoreJob for FileRestoreJob {
         }
 
         if cfg.verify {
-            if !cfg.restore_target.is_local() {
-                return Err(RestoreJobError::Io(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "--verify currently supports local restore targets only",
-                )));
-            }
             let verify_repos: Vec<RepoLayout> = if manifest.chain.len() > 1 {
                 resolve_copy_chain(&local_copy_root, &manifest)?
                     .into_iter()
@@ -425,9 +426,12 @@ impl BackupRestoreJob for FileRestoreJob {
             log::info!("Verifying restored content against copy...");
             let stats = crate::backup::verify::verify_restore(
                 &verify_repos,
+                &cfg.restore_target,
                 &local_restore_target,
                 aggregate_config,
                 &manifest.source,
+                crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+                4,
             )
             .map_err(|e| {
                 RestoreJobError::Io(std::io::Error::other(format!(
@@ -674,6 +678,8 @@ fn run_restore_control_phase(
                 failure_log: None,
                 retry_policy: RetryPolicy::default(),
                 cancel: cfg.cancel.clone(),
+                io_mode: cfg.io_mode,
+                special_file_policy: cfg.special_file_policy,
                 direction: crate::job::subtask::SubtaskDirection::Restore {
                     restore_target: restore_target.clone(),
                     source_base: source_base.clone(),

@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nfs3_client::nfs3_types::nfs3::{
-    nfstime3, sattr3, sattrguard3, set_atime, set_gid3, set_mode3, set_mtime, set_size3, set_uid3,
-    Nfs3Result, SETATTR3args,
+    nfsstat3, nfstime3, sattr3, sattrguard3, set_atime, set_gid3, set_mode3, set_mtime, set_size3,
+    set_uid3, Nfs3Result, SETATTR3args,
 };
 
 use crate::backup::phase_runner::{run_mtime_phase, MtimeOutcome, MtimePhaseOps};
@@ -63,8 +63,8 @@ impl MtimePhaseOps for NfsMtimeOps<'_> {
         let res = {
             let mut conn = self.pool.acquire().await;
             conn.setattr(&SETATTR3args {
-                object: dir_fh,
-                new_attributes: new_attrs,
+                object: dir_fh.clone(),
+                new_attributes: new_attrs.clone(),
                 guard: sattrguard3::None,
             })
             .await
@@ -72,9 +72,33 @@ impl MtimePhaseOps for NfsMtimeOps<'_> {
 
         match res {
             Ok(Nfs3Result::Ok(_)) => MtimeOutcome::Restored,
-            Ok(Nfs3Result::Err((stat, _))) => {
-                MtimeOutcome::Failed(format!("NFS error {stat}"))
+            Ok(Nfs3Result::Err((nfsstat3::NFS3ERR_PERM, _))) => {
+                // SMB sources often report uid/gid 0. An unprivileged NFS
+                // target cannot chown to root, but mode and timestamps are
+                // still restorable.
+                let retry_attrs = sattr3 {
+                    uid: set_uid3::None,
+                    gid: set_gid3::None,
+                    ..new_attrs.clone()
+                };
+                let retry = {
+                    let mut conn = self.pool.acquire().await;
+                    conn.setattr(&SETATTR3args {
+                        object: dir_fh,
+                        new_attributes: retry_attrs,
+                        guard: sattrguard3::None,
+                    })
+                    .await
+                };
+                match retry {
+                    Ok(Nfs3Result::Ok(_)) => MtimeOutcome::Restored,
+                    Ok(Nfs3Result::Err((stat, _))) => {
+                        MtimeOutcome::Failed(format!("NFS error {stat}"))
+                    }
+                    Err(e) => MtimeOutcome::Failed(e.to_string()),
+                }
             }
+            Ok(Nfs3Result::Err((stat, _))) => MtimeOutcome::Failed(format!("NFS error {stat}")),
             Err(e) => MtimeOutcome::Failed(e.to_string()),
         }
     }

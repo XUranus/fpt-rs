@@ -25,15 +25,11 @@ pub async fn run_smb_delete_phase(
         }
     };
 
-    let ops = SmbDeleteOps { client: &client, location };
-    let stats = run_delete_phase(
-        "SMB",
-        ctrl_dir,
-        source_dir_base,
-        target_prefix,
-        &ops,
-    )
-    .await;
+    let ops = SmbDeleteOps {
+        client: &client,
+        location,
+    };
+    let stats = run_delete_phase("SMB", ctrl_dir, source_dir_base, target_prefix, &ops).await;
 
     if let Err(e) = client.close().await {
         warn!("SMB delete phase: client close failed: {e}");
@@ -64,7 +60,7 @@ pub(crate) async fn mark_delete_pending(
 ) -> Result<bool, String> {
     let unc = crate::smb::relative_unc_path(location, relative_path)?;
     let open_args = smb_client::FileCreateArgs::make_open_existing(
-        smb_client::FileAccessMask::new().with_generic_all(true),
+        smb_client::FileAccessMask::new().with_delete(true),
     );
 
     let resource = match client.create_file(&unc, &open_args).await {

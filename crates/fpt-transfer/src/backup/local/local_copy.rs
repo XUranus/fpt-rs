@@ -8,6 +8,7 @@ use crate::backup::local::local_executor::{
 use crate::backup::local::phases::run_local_followup_phases;
 use crate::backup::stats::BackupStats;
 use crate::core::phase::PhaseFlags;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::{FailureRecorder, RetryPolicy};
 use log::{error, info};
 use std::io;
@@ -28,6 +29,7 @@ pub(crate) fn spawn_local_common_copy_pipeline(
     retry_policy: RetryPolicy,
     failure_recorder: Option<FailureRecorder>,
     aggregate_config: AggregateConfig,
+    special_file_policy: SpecialFilePolicy,
     phase_flags: PhaseFlags,
     stats: Arc<BackupStats>,
     terminate_indicator: Arc<AtomicBool>,
@@ -82,6 +84,7 @@ pub(crate) fn spawn_local_common_copy_pipeline(
                         &mut buffer,
                         retry_policy,
                         sync_writes,
+                        special_file_policy,
                         worker_failure_recorder.as_ref(),
                     ) {
                         error!("Local copy worker {} failed: {}", i, e);

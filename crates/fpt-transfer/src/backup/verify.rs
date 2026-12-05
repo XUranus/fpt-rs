@@ -10,11 +10,14 @@ use sha2::{Digest, Sha256};
 
 use crate::backup::aggregate::AggregateConfig;
 use crate::backup::aio::entry::EntryMapping;
+use crate::backup::aio::source::BackupSource;
 use crate::backup::aio::transport::SourceReader;
 use crate::backup::copy_block::CopyBlock;
 use crate::backup::copy_plan::{produce_copy_plan, CopyPlanEntry, FileCopyPlan};
 use crate::backup::restore_pipeline::LocalRepoRestoreSource;
 use crate::core::control_files::classify_control_file_name;
+use crate::core::io_mode::IoMode;
+use crate::core::location::DataLocation;
 use crate::core::repo::RepoLayout;
 use crate::scanner::metadata::{is_regular_mode, is_special_mode};
 
@@ -26,15 +29,32 @@ pub struct VerifyStats {
 }
 
 /// Verify every file described by the copy control files against the source.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_backup(
+    source_location: &DataLocation,
     source_dir: &Path,
     repo: &RepoLayout,
     aggregate_config: AggregateConfig,
+    copy_buffer_size: usize,
+    smb_connection_count: usize,
+    strict_local_metadata: bool,
 ) -> Result<VerifyStats, String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("verify runtime: {e}"))?;
+
+    let _ = smb_connection_count;
+    let source_endpoint = rt.block_on(async {
+        BackupSource::connect(
+            source_location,
+            #[cfg(feature = "smb")]
+            smb_connection_count,
+            copy_buffer_size,
+            IoMode::Auto,
+        )
+        .await
+    })?;
 
     let source = LocalRepoRestoreSource::new(
         repo.d_repo.clone(),
@@ -80,24 +100,25 @@ pub fn verify_backup(
             };
 
             if let Some(target) = &meta.common.symlink_target_path {
-                let local = repo.d_repo.join(&rel);
-                let ok = std::fs::read_link(&local)
-                    .map(|p| p.to_string_lossy() == *target)
-                    .unwrap_or(false);
                 stats.checked += 1;
-                if !ok {
-                    stats.failed += 1;
-                    stats
-                        .mismatches
-                        .push(format!("{}: symlink mismatch", rel.display()));
+                if strict_local_metadata {
+                    let local = repo.d_repo.join(&rel);
+                    let ok = std::fs::read_link(&local)
+                        .map(|p| p.to_string_lossy() == *target)
+                        .unwrap_or(false);
+                    if !ok {
+                        stats.failed += 1;
+                        stats
+                            .mismatches
+                            .push(format!("{}: symlink mismatch", rel.display()));
+                    }
                 }
                 continue;
             }
 
             if is_special_mode(meta.common.mode) {
-                // Existence is enough; device numbers are checked by the copy path.
                 stats.checked += 1;
-                if !repo.d_repo.join(&rel).exists() {
+                if strict_local_metadata && !repo.d_repo.join(&rel).exists() {
                     stats.failed += 1;
                     stats
                         .mismatches
@@ -110,18 +131,23 @@ pub fn verify_backup(
                 continue;
             }
 
-            let source_path = source_dir.join(&rel);
-            let source_hash = match hash_local_file(&source_path) {
-                Ok(h) => h,
-                Err(e) => {
-                    stats.checked += 1;
-                    stats.failed += 1;
-                    stats
-                        .mismatches
-                        .push(format!("{}: source read failed: {e}", rel.display()));
-                    continue;
-                }
+            let source_path = if source_location.is_local() {
+                source_dir.join(&rel)
+            } else {
+                rel.clone()
             };
+            let source_hash =
+                match rt.block_on(hash_copy_file(&source_endpoint, &meta, &source_path)) {
+                    Ok(hash) => hash,
+                    Err(e) => {
+                        stats.checked += 1;
+                        stats.failed += 1;
+                        stats
+                            .mismatches
+                            .push(format!("{}: source read failed: {e}", rel.display()));
+                        continue;
+                    }
+                };
             let target_hash = rt.block_on(hash_copy_file(&source, &meta, &rel));
             stats.checked += 1;
             match target_hash {
@@ -142,22 +168,8 @@ pub fn verify_backup(
         }
     }
 
+    let _ = rt.block_on(source_endpoint.finish());
     Ok(stats)
-}
-
-fn hash_local_file(path: &Path) -> Result<String, String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1024 * 1024];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 async fn hash_copy_file<S: SourceReader>(
@@ -187,18 +199,35 @@ async fn hash_copy_file<S: SourceReader>(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Verify a restored local tree against a copy (or copy chain).
+/// Verify a restored tree (local or remote) against a copy chain.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_restore(
     chain: &[RepoLayout],
+    restore_target: &DataLocation,
     restored_dir: &Path,
     aggregate_config: AggregateConfig,
     source_spec: &str,
+    copy_buffer_size: usize,
+    smb_connection_count: usize,
 ) -> Result<VerifyStats, String> {
     let newest = chain.last().ok_or_else(|| "empty copy chain".to_string())?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("verify runtime: {e}"))?;
+
+    let target_endpoint = rt.block_on(async {
+        BackupSource::connect(
+            restore_target,
+            #[cfg(feature = "smb")]
+            smb_connection_count,
+            copy_buffer_size,
+            IoMode::Auto,
+        )
+        .await
+    })?;
+    let strict_local_metadata = restore_target.is_local();
+    let _ = smb_connection_count;
 
     // Build a full file plan from the newest copy's full Meta.
     let plan_root = std::env::temp_dir().join(format!("fpt_verify_plan_{}", uuid::Uuid::new_v4()));
@@ -261,23 +290,25 @@ pub fn verify_restore(
             };
 
             if let Some(target) = &meta.common.symlink_target_path {
-                let local = restored_dir.join(&rel);
-                let ok = std::fs::read_link(&local)
-                    .map(|p| p.to_string_lossy() == *target)
-                    .unwrap_or(false);
                 stats.checked += 1;
-                if !ok {
-                    stats.failed += 1;
-                    stats
-                        .mismatches
-                        .push(format!("{}: symlink mismatch", rel.display()));
+                if strict_local_metadata {
+                    let local = restored_dir.join(&rel);
+                    let ok = std::fs::read_link(&local)
+                        .map(|p| p.to_string_lossy() == *target)
+                        .unwrap_or(false);
+                    if !ok {
+                        stats.failed += 1;
+                        stats
+                            .mismatches
+                            .push(format!("{}: symlink mismatch", rel.display()));
+                    }
                 }
                 continue;
             }
 
             if is_special_mode(meta.common.mode) {
                 stats.checked += 1;
-                if !restored_dir.join(&rel).exists() {
+                if strict_local_metadata && !restored_dir.join(&rel).exists() {
                     stats.failed += 1;
                     stats
                         .mismatches
@@ -290,7 +321,12 @@ pub fn verify_restore(
             }
 
             let expected = rt.block_on(hash_copy_file(&source, &meta, &rel));
-            let actual = hash_local_file(&restored_dir.join(&rel));
+            let actual_path = if restore_target.is_local() {
+                restored_dir.join(&rel)
+            } else {
+                rel.clone()
+            };
+            let actual = rt.block_on(hash_copy_file(&target_endpoint, &meta, &actual_path));
             stats.checked += 1;
             match (expected, actual) {
                 (Ok(expected), Ok(actual)) if expected == actual => {}
@@ -316,6 +352,7 @@ pub fn verify_restore(
         }
     }
 
+    let _ = rt.block_on(target_endpoint.finish());
     let _ = std::fs::remove_dir_all(&plan_root);
     Ok(stats)
 }

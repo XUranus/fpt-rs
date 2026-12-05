@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::ValueEnum;
+use fpt_transfer::core::copy_ref::CopyRef;
+use fpt_transfer::core::io_mode::IoMode;
+use fpt_transfer::core::special_file_policy::SpecialFilePolicy;
 use serde::{Deserialize, Serialize};
 
 use crate::backup::aggregate::AggregateLayout;
@@ -234,7 +237,7 @@ pub struct BackupTaskSpec {
     #[serde(default = "default_backup_format")]
     pub format: BackupFormatArg,
     #[serde(default)]
-    pub incremental_base: Option<PathBuf>,
+    pub incremental_base: Option<CopyRef>,
     #[serde(default = "default_backup_temp_dir")]
     pub temp_dir: PathBuf,
     #[serde(default = "default_scan_workers")]
@@ -257,6 +260,10 @@ pub struct BackupTaskSpec {
     pub sync: bool,
     #[serde(default)]
     pub verify: bool,
+    #[serde(default)]
+    pub io_mode: IoMode,
+    #[serde(default)]
+    pub special_file_policy: SpecialFilePolicy,
     #[serde(default)]
     pub resume: Option<PathBuf>,
     #[serde(default)]
@@ -303,6 +310,8 @@ impl Default for BackupTaskSpec {
             mtime: false,
             sync: false,
             verify: false,
+            io_mode: IoMode::Auto,
+            special_file_policy: SpecialFilePolicy::default(),
             resume: None,
             scan_filters: ScanPathFilterSpec::default(),
             nfs_connections: default_nfs_connections(),
@@ -370,6 +379,10 @@ pub struct RestoreTaskSpec {
     pub sync: bool,
     #[serde(default)]
     pub verify: bool,
+    #[serde(default)]
+    pub io_mode: IoMode,
+    #[serde(default)]
+    pub special_file_policy: SpecialFilePolicy,
     #[serde(default)]
     pub paths: Vec<String>,
     #[serde(default = "default_nfs_connections")]

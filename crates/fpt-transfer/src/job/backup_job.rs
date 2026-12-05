@@ -19,8 +19,11 @@ use std::thread;
 use uuid::Uuid;
 
 use crate::backup::aggregate::AggregateConfig;
+use crate::core::copy_ref::CopyRef;
+use crate::core::io_mode::IoMode;
 use crate::core::location::DataLocation;
 use crate::core::repo::{RepoLayout, TempRepoConfig};
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::{failure_file_path, FailureLogConfig, FailureLogFormat, RetryPolicy};
 use crate::job::postjob::{AggregationManifest, BackupManifest, BackupPostJob, SubtaskRecord};
 use crate::job::prereq::BackupPrereqJob;
@@ -76,7 +79,7 @@ pub struct BackupJobConfig {
     pub retry_policy: RetryPolicy,
 
     // ── Incremental ──────────────────────────────────────────────────────────
-    pub incremental_base: Option<PathBuf>,
+    pub incremental_base: Option<CopyRef>,
 
     // ── Logging ──────────────────────────────────────────────────────────────
     /// Verbosity level (0=INFO, 1=DEBUG, >=2=TRACE).
@@ -84,6 +87,10 @@ pub struct BackupJobConfig {
 
     /// Cooperative cancellation token.
     pub cancel: crate::cancel::CancelToken,
+    /// Local I/O engine preference.
+    pub io_mode: IoMode,
+    /// Special-file handling policy.
+    pub special_file_policy: SpecialFilePolicy,
 }
 
 impl Default for BackupJobConfig {
@@ -115,6 +122,8 @@ impl Default for BackupJobConfig {
             incremental_base: None,
             verbose: 0,
             cancel: crate::cancel::CancelToken::default(),
+            io_mode: IoMode::Auto,
+            special_file_policy: SpecialFilePolicy::default(),
         }
     }
 }
@@ -229,6 +238,12 @@ impl BackupRestoreJob for FileBackupJob {
             repo.copy_uuid
         );
 
+        // ── Phase 1b: Prepare incremental base ───────────────────────────────
+        let prepared_base = match cfg.incremental_base.as_ref() {
+            Some(base) => Some(prepare_incremental_base(cfg, base)?),
+            None => None,
+        };
+
         // ── Phase 2: Scan ─────────────────────────────────────────────────────
         log::info!("=== Phase 2: Scan ===");
         let scan_done = repo.has_status(&format!("SCAN_{}.DONE", repo.copy_uuid));
@@ -246,8 +261,8 @@ impl BackupRestoreJob for FileBackupJob {
         }
         let scan_config = {
             let mut sc = cfg.scan_config.clone();
-            if let Some(ref base) = cfg.incremental_base {
-                let base_repo = RepoLayout::from_existing(base.clone());
+            if let Some(base) = &prepared_base {
+                let base_repo = RepoLayout::from_existing(base.local_root.clone());
                 sc.prev_meta_dir = Some(base_repo.meta_dir.clone());
             }
             sc.failure_log = cfg.failure_log_format.map(|format| {
@@ -292,8 +307,8 @@ impl BackupRestoreJob for FileBackupJob {
 
         // ── Permanent incremental: clone the base snapshot first ─────────────
         if !cfg.aggregate_config.enabled {
-            if let Some(base) = &cfg.incremental_base {
-                clone_base_snapshot(base, &repo)?;
+            if let Some(base) = &prepared_base {
+                clone_base_snapshot(&base.local_root, &repo)?;
             }
         }
 
@@ -307,32 +322,29 @@ impl BackupRestoreJob for FileBackupJob {
         let subtask_result = run_backup_phases(cfg, &repo, &controls);
 
         if cfg.verify && cfg.target.is_local() {
-            if !cfg.source.is_local() {
-                return Err(BackupJobError::Io(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "--verify requires a local source",
-                )));
-            }
             if cfg.aggregate_config.enabled && cfg.incremental_base.is_some() {
                 return Err(BackupJobError::Io(std::io::Error::new(
                     std::io::ErrorKind::Unsupported,
                     "--verify is not supported for aggregated incremental copies",
                 )));
             }
-            let source_dir = cfg.source.local_path().ok_or_else(|| {
-                BackupJobError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "source is not local",
-                ))
-            })?;
             log::info!("Verifying copied content against source...");
-            let stats =
-                crate::backup::verify::verify_backup(source_dir, &repo, cfg.aggregate_config)
-                    .map_err(|e| {
-                        BackupJobError::Io(std::io::Error::other(format!(
-                            "verification failed: {e}"
-                        )))
-                    })?;
+            #[cfg(feature = "smb")]
+            let smb_connections = cfg.smb_connection_count;
+            #[cfg(not(feature = "smb"))]
+            let smb_connections = 0usize;
+            let stats = crate::backup::verify::verify_backup(
+                &cfg.source,
+                &cfg.source.base_path(),
+                &repo,
+                cfg.aggregate_config,
+                cfg.copy_buffer_size,
+                smb_connections,
+                cfg.source.is_local(),
+            )
+            .map_err(|e| {
+                BackupJobError::Io(std::io::Error::other(format!("verification failed: {e}")))
+            })?;
             if stats.failed > 0 {
                 let detail = stats.mismatches.join("; ");
                 return Err(BackupJobError::Io(std::io::Error::other(format!(
@@ -345,7 +357,7 @@ impl BackupRestoreJob for FileBackupJob {
 
         // ── Phase 4: Post-job ─────────────────────────────────────────────────
         log::info!("=== Phase 4: Post-job ===");
-        let (chain, chain_copies) = build_manifest_chain(cfg, &repo);
+        let (chain, chain_copies) = build_manifest_chain(&repo, prepared_base.as_ref());
         let manifest = BackupManifest {
             version: "1.0".to_string(),
             copy_uuid: repo.copy_uuid.clone(),
@@ -354,10 +366,7 @@ impl BackupRestoreJob for FileBackupJob {
             source: cfg.source.to_string(),
             target: cfg.target.to_string(),
             created_at: chrono::Local::now().to_rfc3339(),
-            base_copy: cfg
-                .incremental_base
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
+            base_copy: cfg.incremental_base.as_ref().map(|base| base.to_string()),
             chain,
             chain_copies,
             aggregation: cfg.aggregate_config.enabled.then_some(AggregationManifest {
@@ -375,31 +384,27 @@ impl BackupRestoreJob for FileBackupJob {
 
         #[cfg(any(feature = "nfs", feature = "smb"))]
         if cfg.verify && !cfg.target.is_local() {
-            if !cfg.source.is_local() {
-                return Err(BackupJobError::Io(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "--verify requires a local source",
-                )));
-            }
             if cfg.aggregate_config.enabled && cfg.incremental_base.is_some() {
                 return Err(BackupJobError::Io(std::io::Error::new(
                     std::io::ErrorKind::Unsupported,
                     "--verify is not supported for aggregated incremental copies",
                 )));
             }
-            let source_dir = cfg.source.local_path().ok_or_else(|| {
-                BackupJobError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "source is not local",
-                ))
-            })?;
             let staged = stage_remote_copy_for_verify(cfg, &repo)?;
             let staged_repo = RepoLayout::from_existing(staged.clone());
             log::info!("Verifying remote copy content against source...");
+            #[cfg(feature = "smb")]
+            let smb_connections = cfg.smb_connection_count;
+            #[cfg(not(feature = "smb"))]
+            let smb_connections = 0usize;
             let stats = crate::backup::verify::verify_backup(
-                source_dir,
+                &cfg.source,
+                &cfg.source.base_path(),
                 &staged_repo,
                 cfg.aggregate_config,
+                cfg.copy_buffer_size,
+                smb_connections,
+                false,
             )
             .map_err(|e| {
                 let _ = std::fs::remove_dir_all(&staged);
@@ -415,6 +420,17 @@ impl BackupRestoreJob for FileBackupJob {
                 ))));
             }
             log::info!("Verification passed: {} file(s) checked", stats.checked);
+        }
+
+        if let Some(base) = &prepared_base {
+            if let Some(staging) = &base.staging {
+                if !std::env::var("FPT_KEEP_TEMP")
+                    .map(|v| v == "1")
+                    .unwrap_or(false)
+                {
+                    let _ = std::fs::remove_dir_all(staging);
+                }
+            }
         }
 
         #[cfg(any(feature = "nfs", feature = "smb"))]
@@ -457,6 +473,111 @@ struct SubtaskExecResult {
     failed: usize,
     total_files: u64,
     total_bytes: u64,
+}
+
+struct PreparedIncrementalBase {
+    /// Local path to the base copy root (real local path or staged remote copy).
+    local_root: PathBuf,
+    /// Folder name of the base copy (`COPY_*`), used in manifest chains.
+    folder_name: String,
+    /// Temporary staging directory for a remote base.
+    staging: Option<PathBuf>,
+}
+
+fn prepare_incremental_base(
+    cfg: &BackupJobConfig,
+    base: &CopyRef,
+) -> Result<PreparedIncrementalBase, BackupJobError> {
+    let _ = cfg;
+    let location = base.to_data_location().map_err(|e| {
+        BackupJobError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    })?;
+    let folder_name = base.folder_name().ok_or_else(|| {
+        BackupJobError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("cannot determine copy folder name from incremental base {base}"),
+        ))
+    })?;
+
+    match location {
+        DataLocation::Local(path) => Ok(PreparedIncrementalBase {
+            local_root: path,
+            folder_name,
+            staging: None,
+        }),
+        #[cfg(feature = "nfs")]
+        DataLocation::Nfs(loc) => {
+            if !cfg.aggregate_config.enabled && !cfg.target.is_local() {
+                return Err(BackupJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "common permanent incremental requires a local target",
+                )));
+            }
+            let staging = cfg
+                .temp_config
+                .temp_base
+                .join(format!("INCREMENTAL_BASE_{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&staging).map_err(BackupJobError::Io)?;
+            let scope = if cfg.aggregate_config.enabled {
+                crate::nfs::download::DownloadScope::MetadataOnly
+            } else {
+                crate::nfs::download::DownloadScope::Full
+            };
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(BackupJobError::Io)?;
+            if let Err(e) = rt.block_on(crate::nfs::download::download_tree_with_scope(
+                &loc, &staging, scope,
+            )) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(BackupJobError::Io(std::io::Error::other(format!(
+                    "stage incremental base from NFS: {e}"
+                ))));
+            }
+            Ok(PreparedIncrementalBase {
+                local_root: staging.clone(),
+                folder_name,
+                staging: Some(staging),
+            })
+        }
+        #[cfg(feature = "smb")]
+        DataLocation::Smb(loc) => {
+            if !cfg.aggregate_config.enabled && !cfg.target.is_local() {
+                return Err(BackupJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "common permanent incremental requires a local target",
+                )));
+            }
+            let staging = cfg
+                .temp_config
+                .temp_base
+                .join(format!("INCREMENTAL_BASE_{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&staging).map_err(BackupJobError::Io)?;
+            let scope = if cfg.aggregate_config.enabled {
+                crate::smb::download::DownloadScope::MetadataOnly
+            } else {
+                crate::smb::download::DownloadScope::Full
+            };
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(BackupJobError::Io)?;
+            if let Err(e) = rt.block_on(crate::smb::download::download_tree_with_scope(
+                &loc, &staging, scope,
+            )) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(BackupJobError::Io(std::io::Error::other(format!(
+                    "stage incremental base from SMB: {e}"
+                ))));
+            }
+            Ok(PreparedIncrementalBase {
+                local_root: staging.clone(),
+                folder_name,
+                staging: Some(staging),
+            })
+        }
+    }
 }
 
 /// Clone the base snapshot's D_REPO into the new copy before applying the
@@ -547,15 +668,15 @@ fn append_sub_path(sub_path: &str, folder: &str) -> String {
 /// The chain is oldest-first and always ends with the current copy UUID. Base
 /// manifests written by older versions may not have a chain; in that case the
 /// base copy UUID is derived from its directory name.
-fn build_manifest_chain(cfg: &BackupJobConfig, repo: &RepoLayout) -> (Vec<String>, Vec<String>) {
+fn build_manifest_chain(
+    repo: &RepoLayout,
+    prepared_base: Option<&PreparedIncrementalBase>,
+) -> (Vec<String>, Vec<String>) {
     let mut chain = Vec::new();
     let mut chain_copies = Vec::new();
-    if let Some(base) = &cfg.incremental_base {
-        let base_repo = RepoLayout::from_existing(base.clone());
-        let base_folder = base
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+    if let Some(base) = prepared_base {
+        let base_repo = RepoLayout::from_existing(base.local_root.clone());
+        let base_folder = base.folder_name.clone();
         match std::fs::read_to_string(base_repo.manifest_path())
             .ok()
             .and_then(|text| serde_json::from_str::<BackupManifest>(&text).ok())
@@ -573,7 +694,7 @@ fn build_manifest_chain(cfg: &BackupJobConfig, repo: &RepoLayout) -> (Vec<String
                 chain_copies.push(base_folder);
             }
             None => {
-                if let Some(uuid) = copy_uuid_from_folder(base) {
+                if let Some(uuid) = copy_uuid_from_folder(&base.local_root) {
                     chain.push(uuid);
                     chain_copies.push(base_folder);
                 }
@@ -715,6 +836,8 @@ fn run_backup_phases(
                     }),
                     retry_policy: cfg.retry_policy,
                     cancel: cfg.cancel.clone(),
+                    io_mode: cfg.io_mode,
+                    special_file_policy: cfg.special_file_policy,
                     direction: crate::job::subtask::SubtaskDirection::Backup {
                         source: cfg.source.clone(),
                         target: cfg.target.clone(),
@@ -729,11 +852,7 @@ fn run_backup_phases(
 
                 let phase = *phase;
                 let handle = thread::spawn(move || {
-                    crate::job::subtask::run_backup_phase_subtask(
-                        &subtask_cfg,
-                        &repo_clone,
-                        phase,
-                    )
+                    crate::job::subtask::run_backup_phase_subtask(&subtask_cfg, &repo_clone, phase)
                 });
                 subtask_records.push(SubtaskRecord {
                     id: subtask_uuid.clone(),

@@ -16,11 +16,9 @@ pub mod scanner;
 
 // Re-export commonly used types for backward compatibility.
 pub use connection::{connect_client, new_dir_cache, DirCache, SmbClientPool};
-pub use backup::metrics::SmbCopyMetrics;
 pub use path_util::{join_relative, normalize_relative_path, target_relative_path};
 
 pub(crate) const SMB_DEFAULT_WRITE_CHUNK: usize = 256 * 1024;
-pub(crate) const SMB_DEFAULT_READ_CHUNK: usize = 1024 * 1024;
 pub(crate) const SMB_MAX_SAFE_WRITE_CHUNK: usize = 256 * 1024;
 pub const SMB_MAX_SAFE_READ_CHUNK: usize = 2 * 1024 * 1024;
 

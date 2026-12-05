@@ -439,7 +439,11 @@ fn file_meta_to_sattr3(fcb: &FileControlBlock) -> sattr3 {
         mode: set_mode3::Some(meta.mode),
         uid: set_uid3::Some(meta.uid),
         gid: set_gid3::Some(meta.gid),
-        size: nfs3_client::nfs3_types::nfs3::set_size3::None,
+        size: if fcb.dst_offset + fcb.buffer_len as u64 >= fcb.meta.size {
+            nfs3_client::nfs3_types::nfs3::set_size3::Some(fcb.meta.size)
+        } else {
+            nfs3_client::nfs3_types::nfs3::set_size3::None
+        },
         atime: nfs3_client::nfs3_types::nfs3::set_atime::SET_TO_CLIENT_TIME(
             nfs3_client::nfs3_types::nfs3::nfstime3 {
                 seconds: meta.atime,

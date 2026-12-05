@@ -1,5 +1,7 @@
 use crate::backup::{aggregate::AggregateConfig, stats::BackupStats};
 use crate::core::control_files::classify_control_file_name;
+use crate::core::io_mode::IoMode;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::failure::{FailureLogConfig, FailureRecorder, RetryPolicy};
 use log::info;
 use std::{
@@ -44,7 +46,6 @@ pub(crate) mod aio {
     }
     pub mod entry;
     pub mod local_fs;
-    pub mod orchestrator;
     pub mod phases_trait;
     pub mod restore_ops;
     pub mod source;
@@ -98,6 +99,13 @@ pub struct BackupOption {
 
     /// Cooperative cancellation token.
     pub cancel: crate::cancel::CancelToken,
+
+    /// Local I/O engine preference.
+    pub io_mode: IoMode,
+
+    /// Special-file handling policy.
+    pub special_file_policy: SpecialFilePolicy,
+
     /// Number of SMB client connections per SMB endpoint.
     #[cfg(feature = "smb")]
     pub smb_connection_count: usize,
@@ -172,6 +180,8 @@ impl BackupOption {
             aggregate_config: AggregateConfig::default(),
             target_prefix: None,
             cancel: crate::cancel::CancelToken::default(),
+            io_mode: IoMode::Auto,
+            special_file_policy: SpecialFilePolicy::default(),
             #[cfg(feature = "smb")]
             smb_connection_count: crate::backup::aio::DEFAULT_SMB_POOL_SIZE,
             #[cfg(feature = "smb")]
@@ -256,6 +266,18 @@ impl BackupOption {
         self
     }
 
+    /// Select the local I/O engine.
+    pub fn io_mode(mut self, mode: IoMode) -> Self {
+        self.io_mode = mode;
+        self
+    }
+
+    /// Select how special files are handled.
+    pub fn special_file_policy(mut self, policy: SpecialFilePolicy) -> Self {
+        self.special_file_policy = policy;
+        self
+    }
+
     /// Set the failure log configuration. When `Some`, failed operations are
     /// recorded to a structured log file for post-mortem analysis.
     pub fn failure_log(mut self, config: Option<FailureLogConfig>) -> Self {
@@ -323,6 +345,13 @@ impl BackupTask {
         let meta_dir = self.option.meta_dir.clone();
         let ctrl_dir = self.option.ctrl_dir.clone();
         let phase_flags = self.option.phase_flags;
+        log::debug!(
+            "backup pipeline flags: hardlink={} delete={} mtime={} io_mode={:?}",
+            phase_flags.hardlink,
+            phase_flags.delete,
+            phase_flags.mtime,
+            self.option.io_mode
+        );
         let stats = Arc::new(BackupStats::default());
         let shared_state = Arc::new(SharedState::default());
         let terminate_indicator = Arc::new(AtomicBool::new(false));
@@ -338,8 +367,13 @@ impl BackupTask {
         #[cfg(feature = "smb")]
         let smb_copy_task_count = self.option.smb_copy_task_count;
 
-        // Use the generic orchestrator for all remote-involved directions.
-        if !self.option.source.is_local() || !self.option.target.is_local() {
+        // Use the generic orchestrator for remote-involved directions, or when
+        // the caller explicitly requests the async engine for local-to-local.
+        #[cfg(any(feature = "nfs", feature = "smb"))]
+        if self.option.io_mode == IoMode::Aio
+            || !self.option.source.is_local()
+            || !self.option.target.is_local()
+        {
             let params = crate::backup::aio::orchestrator::BackupPipelineParams {
                 control_file,
                 meta_dir,
@@ -353,6 +387,8 @@ impl BackupTask {
                 stats: Arc::clone(&stats),
                 phase_flags,
                 cancel: self.option.cancel.clone(),
+                io_mode: self.option.io_mode,
+                special_file_policy: self.option.special_file_policy,
                 #[cfg(feature = "smb")]
                 smb_connection_count,
                 #[cfg(feature = "smb")]
@@ -384,6 +420,7 @@ impl BackupTask {
             retry_policy,
             failure_recorder,
             self.option.aggregate_config,
+            self.option.special_file_policy,
             phase_flags,
             Arc::clone(&shared_state),
             Arc::clone(&stats),
@@ -512,6 +549,10 @@ pub struct RestoreOption {
     pub restore_mtime: bool,
     /// Cooperative cancellation token.
     pub cancel: crate::cancel::CancelToken,
+    /// Local I/O engine preference.
+    pub io_mode: IoMode,
+    /// Special-file handling policy.
+    pub special_file_policy: SpecialFilePolicy,
 }
 
 impl RestoreOption {
@@ -540,6 +581,8 @@ impl RestoreOption {
             restore_hardlinks: false,
             restore_mtime: true,
             cancel: crate::cancel::CancelToken::default(),
+            io_mode: IoMode::Auto,
+            special_file_policy: SpecialFilePolicy::default(),
         }
     }
 
@@ -589,6 +632,18 @@ impl RestoreOption {
 
     pub fn cancel(mut self, token: crate::cancel::CancelToken) -> Self {
         self.cancel = token;
+        self
+    }
+
+    /// Select the local I/O engine.
+    pub fn io_mode(mut self, mode: IoMode) -> Self {
+        self.io_mode = mode;
+        self
+    }
+
+    /// Select how special files are handled.
+    pub fn special_file_policy(mut self, policy: SpecialFilePolicy) -> Self {
+        self.special_file_policy = policy;
         self
     }
 }
@@ -751,6 +806,7 @@ fn run_restore_copy_phase(
         .build()
         .map_err(RestoreError::IoError)?;
 
+    #[cfg(any(feature = "nfs", feature = "smb"))]
     use crate::core::location::DataLocation;
 
     let source = if option.remote_copy_chain.is_empty() {
@@ -828,116 +884,34 @@ fn run_restore_copy_phase(
         }
     };
 
-    match &option.target {
-        #[cfg(feature = "nfs")]
-        DataLocation::Nfs(nfs_target) => {
-            let nfs_target = nfs_target.clone();
-            return rt.block_on(async {
-                let pool = crate::nfs::connection::NfsConnectionPool::new(&nfs_target)
-                    .await
-                    .map_err(|e| {
-                        RestoreError::IoError(std::io::Error::new(
-                            std::io::ErrorKind::Other,
-                            e.to_string(),
-                        ))
-                    })?;
-                let root_fh = pool.root_fh();
-                let write_chunk = pool.server_wtmax.max(4096);
-                let dir_cache = crate::nfs::backup::writer::new_dir_handle_cache();
-                let restore_ops = crate::nfs::backup::restore_ops::NfsRestoreOps {
-                    pool: std::sync::Arc::clone(&pool),
-                    root_fh: root_fh.clone(),
-                    dir_cache: dir_cache.clone(),
-                };
-                let target = crate::nfs::backup::transport::NfsTarget {
-                    pool,
-                    dir_cache,
-                    root_fh,
-                    write_chunk,
-                    buffer_size: crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
-                };
-                restore_pipeline::run_restore_copy_pipeline(
-                    option.control_file.clone(),
-                    option.meta_dir.clone(),
-                    option.original_source_base.clone(),
-                    source,
-                    target,
-                    restore_ops,
-                    None,
-                    option.policy,
-                    option.sync_writes,
-                    stats,
-                    "restore-copy-nfs",
-                    option.worker_count,
-                    option.cancel.clone(),
-                )
-                .await;
-                Ok::<(), RestoreError>(())
-            });
-        }
-        #[cfg(feature = "smb")]
-        DataLocation::Smb(smb_target) => {
-            let smb_target = smb_target.clone();
-            return rt.block_on(async {
-                let pool =
-                    crate::smb::SmbClientPool::connect(&smb_target, option.worker_count.max(1))
-                        .await
-                        .map_err(|e| {
-                            RestoreError::IoError(std::io::Error::new(std::io::ErrorKind::Other, e))
-                        })?;
-                let restore_ops = crate::smb::backup::restore_ops::SmbRestoreOps {
-                    location: smb_target.clone(),
-                    pool: std::sync::Arc::clone(&pool),
-                };
-                let target = crate::smb::backup::transport::SmbTarget {
-                    location: smb_target,
-                    pool,
-                    dir_cache: crate::smb::new_dir_cache(),
-                    buffer_size: crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
-                };
-                restore_pipeline::run_restore_copy_pipeline(
-                    option.control_file.clone(),
-                    option.meta_dir.clone(),
-                    option.original_source_base.clone(),
-                    source,
-                    target,
-                    restore_ops,
-                    None,
-                    option.policy,
-                    option.sync_writes,
-                    stats,
-                    "restore-copy-smb",
-                    option.worker_count,
-                    option.cancel.clone(),
-                )
-                .await;
-                Ok::<(), RestoreError>(())
-            });
-        }
-        DataLocation::Local(_) => {}
-    }
-
-    let target = crate::backup::aio::transport::LocalTarget {
-        base: option.target_dir_base.clone(),
-    };
-    rt.block_on(async {
-        restore_pipeline::run_restore_copy_pipeline(
-            option.control_file.clone(),
-            option.meta_dir.clone(),
-            option.original_source_base.clone(),
-            source,
-            target,
-            crate::backup::local::restore_ops::LocalRestoreOps,
-            Some(option.target_dir_base.clone()),
-            option.policy,
-            option.sync_writes,
-            stats,
-            "restore-copy-local",
-            option.worker_count,
-            option.cancel.clone(),
-        )
-        .await;
-    });
+    let target = rt
+        .block_on(crate::backup::aio::target::BackupTarget::connect(
+            &option.target,
+            #[cfg(feature = "smb")]
+            option.worker_count.max(1),
+            crate::backup::aio::transport::DEFAULT_COPY_BUFFER_SIZE,
+            option.io_mode,
+        ))
+        .map_err(|e| RestoreError::IoError(std::io::Error::other(e)))?;
+    let restore_ops = crate::backup::aio::restore_ops::AnyRestoreOps::for_target(&target)
+        .map_err(|e| RestoreError::IoError(std::io::Error::other(e)))?;
+    let target_local_base = option.target.local_path().cloned();
+    rt.block_on(restore_pipeline::run_restore_copy_pipeline(
+        option.control_file.clone(),
+        option.meta_dir.clone(),
+        option.original_source_base.clone(),
+        source,
+        target,
+        restore_ops,
+        target_local_base,
+        option.policy,
+        option.special_file_policy,
+        option.sync_writes,
+        stats,
+        "restore-copy",
+        option.worker_count,
+        option.cancel.clone(),
+    ));
     Ok(())
 }
 

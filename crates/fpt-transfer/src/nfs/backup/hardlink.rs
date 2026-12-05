@@ -11,13 +11,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use log::{debug, error, warn};
-use nfs3_client::nfs3_types::nfs3::{diropargs3, filename3, nfs_fh3, LINK3args, Nfs3Result};
+use nfs3_client::nfs3_types::nfs3::{
+    diropargs3, filename3, nfs_fh3, nfsstat3, LINK3args, Nfs3Result, REMOVE3args,
+};
 
 use crate::backup::phase_runner::{run_hardlink_phase, HardlinkPhaseOps};
+use crate::core::stats::HardlinkPhaseStats;
 use crate::nfs::backup::reader::{resolve_path, FileHandleCache};
 use crate::nfs::backup::writer::{get_or_create_dir, DirHandleCache};
 use crate::nfs::connection::NfsConnectionPool;
-use crate::core::stats::HardlinkPhaseStats;
 
 /// Phase statistics for this transport.
 pub type NfsHardlinkStats = crate::core::stats::HardlinkPhaseStats;
@@ -113,12 +115,40 @@ async fn process_group(
             }
         };
 
+        // The copy phase already created the secondary as a regular file.
+        // Remove it before creating the hard link. NFS LINK fails with
+        // NFS3ERR_EXIST otherwise.
+        let remove_res = {
+            let mut conn = pool.acquire().await;
+            conn.remove(&REMOVE3args {
+                object: diropargs3 {
+                    dir: parent_fh.clone(),
+                    name: filename3::from(link_name.as_bytes()),
+                },
+            })
+            .await
+        };
+        match remove_res {
+            Ok(Nfs3Result::Ok(_)) => {}
+            Ok(Nfs3Result::Err((nfsstat3::NFS3ERR_NOENT, _))) => {}
+            Ok(Nfs3Result::Err((stat, _))) => {
+                error!("{label} hardlink: remove existing {nfs_path}: NFS error {stat}");
+                stats.hardlinks_failed += 1;
+                continue;
+            }
+            Err(e) => {
+                error!("{label} hardlink: remove existing {nfs_path}: {e}");
+                stats.hardlinks_failed += 1;
+                continue;
+            }
+        }
+
         let link_res = {
             let mut conn = pool.acquire().await;
             conn.link(&LINK3args {
                 file: primary_fh.clone(),
                 link: diropargs3 {
-                    dir: parent_fh,
+                    dir: parent_fh.clone(),
                     name: filename3::from(link_name.as_bytes()),
                 },
             })

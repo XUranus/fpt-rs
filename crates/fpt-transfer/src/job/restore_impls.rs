@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use crate::backup::aggregate::AggregateConfig;
 use crate::backup::{RestoreOption, RestoreTask};
+use crate::core::io_mode::IoMode;
 use crate::core::location::DataLocation;
 use crate::core::policy::RestorePolicy;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::job::traits::{FileRestore, TransferStats};
 
 // ---------------------------------------------------------------------------
@@ -49,6 +51,10 @@ pub struct RestoreConfig {
     pub aggregate_config: AggregateConfig,
     /// Cooperative cancellation token.
     pub cancel: crate::cancel::CancelToken,
+    /// Local I/O engine preference.
+    pub io_mode: IoMode,
+    /// Special-file handling policy.
+    pub special_file_policy: SpecialFilePolicy,
 }
 
 impl RestoreConfig {
@@ -75,6 +81,8 @@ impl RestoreConfig {
             remote_copy_chain: Vec::new(),
             aggregate_config: AggregateConfig::default(),
             cancel: crate::cancel::CancelToken::default(),
+            io_mode: IoMode::Auto,
+            special_file_policy: SpecialFilePolicy::default(),
         }
     }
 
@@ -117,6 +125,16 @@ impl RestoreConfig {
 
     pub fn cancel(mut self, token: crate::cancel::CancelToken) -> Self {
         self.cancel = token;
+        self
+    }
+
+    pub fn io_mode(mut self, mode: IoMode) -> Self {
+        self.io_mode = mode;
+        self
+    }
+
+    pub fn special_file_policy(mut self, policy: SpecialFilePolicy) -> Self {
+        self.special_file_policy = policy;
         self
     }
 }
@@ -185,7 +203,9 @@ impl FileRestore for FileRestoreExecutor {
         .sync_writes(cfg.sync_writes)
         .remote_copy_chain(cfg.remote_copy_chain.clone())
         .aggregate_config(cfg.aggregate_config)
-        .cancel(cfg.cancel.clone());
+        .cancel(cfg.cancel.clone())
+        .io_mode(cfg.io_mode)
+        .special_file_policy(cfg.special_file_policy);
 
         run_restore_task(option)
     }

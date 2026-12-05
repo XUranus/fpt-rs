@@ -25,6 +25,7 @@ use crate::backup::copy_block::CopyBlock;
 use crate::backup::copy_plan::{produce_copy_plan, CopyPlanEntry, FileCopyPlan};
 use crate::backup::RestoreStats;
 use crate::core::policy::RestorePolicy;
+use crate::core::special_file_policy::SpecialFilePolicy;
 use crate::scanner::metadata::FileMeta;
 
 #[derive(Clone)]
@@ -512,6 +513,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
     restore_ops: R,
     target_local_base: Option<PathBuf>,
     policy: RestorePolicy,
+    special_file_policy: SpecialFilePolicy,
     sync_writes: bool,
     stats: Arc<Mutex<RestoreStats>>,
     log_prefix: &'static str,
@@ -620,29 +622,41 @@ pub async fn run_restore_copy_pipeline<T, R>(
                 }
 
                 if crate::scanner::metadata::is_special_mode(meta.common.mode) {
-                    if let Some(base) = target_local_base.as_ref() {
-                        let full = base.join(&dst_path);
-                        if let Some(parent) = full.parent() {
-                            let _ = tokio::fs::create_dir_all(parent).await;
+                    match (special_file_policy, target_local_base.as_ref()) {
+                        (SpecialFilePolicy::Skip, _) => {
+                            debug!("{log_prefix}: skipping special file {:?}", dst_path);
                         }
-                        match crate::backup::local::local_metadata::create_special_node(
-                            &full, &meta,
-                        ) {
-                            Ok(()) => {
-                                restore_ops.restore_metadata(&full, &meta.common);
-                                stats.lock().unwrap().files_restored += 1;
+                        (_, Some(base)) => {
+                            let full = base.join(&dst_path);
+                            if let Some(parent) = full.parent() {
+                                let _ = tokio::fs::create_dir_all(parent).await;
                             }
-                            Err(e) => {
-                                error!("{log_prefix}: special {:?}: {e}", full);
-                                stats.lock().unwrap().files_failed += 1;
+                            match crate::backup::local::local_metadata::create_special_node(
+                                &full, &meta,
+                            ) {
+                                Ok(()) => {
+                                    restore_ops.restore_metadata(&full, &meta.common);
+                                    stats.lock().unwrap().files_restored += 1;
+                                }
+                                Err(e) => {
+                                    error!("{log_prefix}: special {:?}: {e}", full);
+                                    stats.lock().unwrap().files_failed += 1;
+                                }
                             }
                         }
-                    } else {
-                        error!(
-                            "{log_prefix}: remote target cannot recreate special file {:?}",
-                            dst_path
-                        );
-                        stats.lock().unwrap().files_failed += 1;
+                        (SpecialFilePolicy::Fail, None) => {
+                            error!(
+                                "{log_prefix}: remote target cannot recreate special file {:?}",
+                                dst_path
+                            );
+                            stats.lock().unwrap().files_failed += 1;
+                        }
+                        (SpecialFilePolicy::MetadataOnly, None) => {
+                            debug!(
+                                "{log_prefix}: metadata-only special file skipped on remote target: {:?}",
+                                dst_path
+                            );
+                        }
                     }
                     continue;
                 }
