@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use futures_util::StreamExt;
 use smb_client::{
-    CreateDisposition, CreateOptions, DirAccessMask, Directory, FileAccessMask, FileAllInformation,
-    FileCreateArgs, FileIdBothDirectoryInformation, FileStandardInformation, Resource, UncPath,
+    CreateDisposition, CreateOptions, DirAccessMask, Directory, FileAllInformation, FileCreateArgs,
+    FileIdBothDirectoryInformation, Resource, UncPath,
 };
 use tokio::sync::mpsc;
 
@@ -74,14 +74,6 @@ impl SmbScanMetrics {
         );
     }
 
-    fn add_link_count(&self, started: Instant) {
-        self.link_count_calls.fetch_add(1, Ordering::Relaxed);
-        self.link_count_ns.fetch_add(
-            started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-            Ordering::Relaxed,
-        );
-    }
-
     fn log_summary(&self) {
         fn fmt_ms(total_ns: u64) -> String {
             format!("{:.3} ms", total_ns as f64 / 1_000_000.0)
@@ -134,7 +126,7 @@ struct DirTask {
 }
 
 struct DirScanOutput {
-    batch: Option<DirBatchScanResult>,
+    batches: Vec<DirBatchScanResult>,
     children: Vec<DirTask>,
 }
 
@@ -187,7 +179,7 @@ impl SmbScanner {
 
             match active.join_next().await {
                 Some(Ok(output)) => {
-                    if let Some(batch) = output.batch {
+                    for batch in output.batches {
                         let _ = tx.send(batch).await;
                     }
                     pending.extend(output.children);
@@ -210,7 +202,7 @@ impl SmbScanner {
         {
             if !filters.should_descend_dir(logical_path) {
                 return DirScanOutput {
-                    batch: None,
+                    batches: Vec::new(),
                     children: Vec::new(),
                 };
             }
@@ -241,7 +233,8 @@ impl SmbScanner {
             Err(e) => {
                 self.metrics.add_dir_open(open_started);
                 log::error!("SMB open dir {} failed: {}", task.path, e);
-                crate::scanner::engine::common::record_scan_failure(self.failure_recorder.as_ref(),
+                crate::scanner::engine::common::record_scan_failure(
+                    self.failure_recorder.as_ref(),
                     "open_dir",
                     FailureItemType::Directory,
                     &task.path,
@@ -250,17 +243,21 @@ impl SmbScanner {
                 );
                 if let Some(seed) = task.seed {
                     return DirScanOutput {
-                        batch: Some(DirBatchScanResult {
+                        batches: vec![DirBatchScanResult {
                             dir: smb_seed_to_dir_meta(&seed, &task.path, self.devno),
                             files: Vec::new(),
                             partial: false,
                             complete: true,
-                        }),
+                            batch_num: 0,
+                            batch_total: 1,
+                            is_continuation: false,
+                            is_last: true,
+                        }],
                         children: Vec::new(),
                     };
                 }
                 return DirScanOutput {
-                    batch: None,
+                    batches: Vec::new(),
                     children: Vec::new(),
                 };
             }
@@ -273,7 +270,7 @@ impl SmbScanner {
                 log::warn!("SMB path {} did not resolve to a directory", task.path);
                 let _ = crate::smb::close_resource(other).await;
                 return DirScanOutput {
-                    batch: None,
+                    batches: Vec::new(),
                     children: Vec::new(),
                 };
             }
@@ -283,14 +280,23 @@ impl SmbScanner {
             smb_seed_to_dir_meta(seed, &task.path, self.devno)
         } else {
             let query_info_started = Instant::now();
-            match crate::scanner::engine::common::retry_async(self.retry_policy, || dir.query_info::<FileAllInformation>()).await.map_err(|e| e.to_string()) {
+            match crate::scanner::engine::common::retry_async(self.retry_policy, || {
+                dir.query_info::<FileAllInformation>()
+            })
+            .await
+            .map_err(|e| e.to_string())
+            {
                 Ok(info) => {
                     self.metrics.add_dir_query_info(query_info_started);
                     smb_all_info_to_dir_meta(&info, &task.path, self.devno)
                 }
                 Err(e) => {
                     self.metrics.add_dir_query_info(query_info_started);
-                    log::warn!("SMB query_info failed for {} (continuing with defaults): {}", task.path, e);
+                    log::warn!(
+                        "SMB query_info failed for {} (continuing with defaults): {}",
+                        task.path,
+                        e
+                    );
                     // Fallback: create a minimal DirMeta from the path.
                     // query_info can fail on some SMB servers (e.g. Windows local shares)
                     // due to deserialization issues, but directory enumeration still works.
@@ -306,37 +312,52 @@ impl SmbScanner {
                             ..Default::default()
                         },
                         path: task.path.clone(),
-        xmeta: None,
+                        xmeta: None,
                     }
                 }
             }
         };
+        let batch_size = if scan_option.target_dir.prev_meta_dir.is_some()
+            || scan_option.scan_batch_files == 0
+        {
+            usize::MAX
+        } else {
+            scan_option.scan_batch_files
+        };
+        let mut batches = Vec::new();
+        let mut batch_num: u32 = 0;
         let mut batch = DirBatchScanResult {
             dir: batch_dir,
             files: Vec::new(),
             partial: false,
             complete: true,
+            batch_num: 0,
+            batch_total: 1,
+            is_continuation: false,
+            is_last: true,
         };
         let mut children = Vec::new();
 
         let dir = Arc::new(dir);
         {
             let query_started = Instant::now();
-            let query_result = crate::scanner::engine::common::retry_async(self.retry_policy, || {
-                Directory::query_with_options::<FileIdBothDirectoryInformation>(
-                    &dir,
-                    "*",
-                    scan_option.smb_query_buffer_size,
-                )
-            })
-            .await
-            .map_err(|e| e.to_string());
+            let query_result =
+                crate::scanner::engine::common::retry_async(self.retry_policy, || {
+                    Directory::query_with_options::<FileIdBothDirectoryInformation>(
+                        &dir,
+                        "*",
+                        scan_option.smb_query_buffer_size,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string());
             self.metrics.add_dir_query(query_started);
             let mut stream = match query_result {
                 Ok(stream) => stream,
                 Err(e) => {
                     log::error!("SMB query dir failed for {}: {}", task.path, e);
-                    crate::scanner::engine::common::record_scan_failure(self.failure_recorder.as_ref(),
+                    crate::scanner::engine::common::record_scan_failure(
+                        self.failure_recorder.as_ref(),
                         "query_directory",
                         FailureItemType::Directory,
                         &task.path,
@@ -344,7 +365,7 @@ impl SmbScanner {
                         self.retry_policy.max_retries + 1,
                     );
                     return DirScanOutput {
-                        batch: Some(batch),
+                        batches: vec![batch],
                         children: Vec::new(),
                     };
                 }
@@ -355,7 +376,8 @@ impl SmbScanner {
                     Ok(entry) => entry,
                     Err(e) => {
                         log::warn!("SMB dir entry read failed in {}: {}", task.path, e);
-                        crate::scanner::engine::common::record_scan_failure(self.failure_recorder.as_ref(),
+                        crate::scanner::engine::common::record_scan_failure(
+                            self.failure_recorder.as_ref(),
                             "read_dir_entry",
                             FailureItemType::Unknown,
                             &task.path,
@@ -406,8 +428,14 @@ impl SmbScanner {
                     }
                 }
 
+                // Directory enumeration does not expose the NTFS link count, and
+                // probing each file with open+query+close costs ~3 SMB round trips
+                // per file (minutes for a 50k-file tree). SMB file IDs are shared
+                // by hardlinks, so mark every entry as a hardlink candidate and
+                // let HardlinkIndex group entries by (devno, id). Single-member
+                // groups are discarded by the control planner.
                 let links = if scan_option.meta_option.scan_hardlinks {
-                    self.query_link_count(&child_unc).await.unwrap_or(1)
+                    2
                 } else {
                     1
                 };
@@ -415,58 +443,45 @@ impl SmbScanner {
                 batch
                     .files
                     .push(smb_dir_info_to_file_meta(&entry, self.devno, None, links));
+
+                if batch.files.len() >= batch_size {
+                    let dir_meta = batch.dir.clone();
+                    let mut chunk = std::mem::take(&mut batch);
+                    chunk.batch_num = batch_num;
+                    chunk.batch_total = 0;
+                    chunk.partial = true;
+                    chunk.complete = false;
+                    chunk.is_continuation = batch_num > 0;
+                    chunk.is_last = false;
+                    batches.push(chunk);
+                    batch = DirBatchScanResult {
+                        dir: dir_meta,
+                        ..DirBatchScanResult::default()
+                    };
+                    batch_num += 1;
+                }
             }
         }
 
         drop(dir);
         if let (Some(filters), Some(logical_path)) = (path_filters, current_logical_path.as_deref())
         {
-            if !filters.should_emit_dir(logical_path) && batch.files.is_empty() {
+            if !filters.should_emit_dir(logical_path) && batch_num == 0 && batch.files.is_empty() {
                 return DirScanOutput {
-                    batch: None,
+                    batches: Vec::new(),
                     children,
                 };
             }
         }
-        DirScanOutput {
-            batch: Some(batch),
-            children,
-        }
+        batch.batch_num = batch_num;
+        batch.batch_total = batch_num.saturating_add(1);
+        batch.partial = false;
+        batch.complete = true;
+        batch.is_continuation = batch_num > 0;
+        batch.is_last = true;
+        batches.push(batch);
+        DirScanOutput { batches, children }
     }
-
-    async fn query_link_count(&self, path: &UncPath) -> Result<u64, String> {
-        let started = Instant::now();
-        let open_args =
-            FileCreateArgs::make_open_existing(FileAccessMask::new().with_generic_read(true));
-        let resource = crate::scanner::engine::common::retry_async(self.retry_policy, || {
-            self.client.create_file(path, &open_args)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        let links = match &resource {
-            Resource::File(file) => {
-                let standard = crate::scanner::engine::common::retry_async(self.retry_policy, || {
-                    file.query_info::<FileStandardInformation>()
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-                u64::from(standard.number_of_links)
-            }
-            Resource::Directory(dir) => {
-                let standard = crate::scanner::engine::common::retry_async(self.retry_policy, || {
-                    dir.query_info::<FileStandardInformation>()
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-                u64::from(standard.number_of_links)
-            }
-            Resource::Pipe(_) => 1,
-        };
-        crate::smb::close_resource(resource).await?;
-        self.metrics.add_link_count(started);
-        Ok(links)
-    }
-
 }
 
 fn should_skip(

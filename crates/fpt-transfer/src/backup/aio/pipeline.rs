@@ -74,7 +74,11 @@ pub async fn run_copy_pipeline<S, T>(
             break;
         }
         match item {
-            CopyPlanEntry::Directory { dst_path, .. } => {
+            CopyPlanEntry::Directory {
+                dst_path,
+                is_continuation,
+                ..
+            } => {
                 let target2 = target.clone();
                 let stats2 = Arc::clone(&stats);
                 let task_sem2 = Arc::clone(&task_sem);
@@ -87,7 +91,9 @@ pub async fn run_copy_pipeline<S, T>(
                     let _permit = permit;
                     match retry_create_dir(&target2, path.clone(), retry_policy).await {
                         Ok(()) => {
-                            stats2.dirs_created.fetch_add(1, Ordering::Relaxed);
+                            if !is_continuation {
+                                stats2.dirs_created.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                         Err((e, attempts)) => {
                             error!("{log_prefix}: mkdir {:?}: {e}", path);
@@ -146,13 +152,25 @@ pub async fn run_copy_pipeline<S, T>(
         }
     }
 
-    if let Err(e) = source.finish().await {
-        error!("{log_prefix}: source finalization failed: {e}");
-        stats.files_failed.fetch_add(1, Ordering::Relaxed);
+    // Closing remote clients can block indefinitely on some SMB servers (the
+    // SMB client waits for its notification worker). The data path is already
+    // complete at this point, so bound finalization instead of wedging the
+    // whole backup job.
+    match tokio::time::timeout(std::time::Duration::from_secs(15), source.finish()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            error!("{log_prefix}: source finalization failed: {e}");
+            stats.files_failed.fetch_add(1, Ordering::Relaxed);
+        }
+        Err(_) => error!("{log_prefix}: source finalization timed out"),
     }
-    if let Err(e) = target.finish().await {
-        error!("{log_prefix}: target finalization failed: {e}");
-        stats.files_failed.fetch_add(1, Ordering::Relaxed);
+    match tokio::time::timeout(std::time::Duration::from_secs(15), target.finish()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            error!("{log_prefix}: target finalization failed: {e}");
+            stats.files_failed.fetch_add(1, Ordering::Relaxed);
+        }
+        Err(_) => error!("{log_prefix}: target finalization timed out"),
     }
 
     info!(

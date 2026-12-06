@@ -9,8 +9,8 @@ pub(crate) mod transport;
 pub(crate) mod writer;
 
 /// Maximum concurrent SMB file copy tasks.
-pub(crate) const SMB_TASKS_PER_CONNECTION: usize = 8;
-pub(crate) const SMB_MAX_CONCURRENT_TASKS: usize = 32;
+pub(crate) const SMB_TASKS_PER_CONNECTION: usize = 2;
+pub(crate) const SMB_MAX_CONCURRENT_TASKS: usize = 16;
 
 pub(crate) fn smb_copy_task_limit(pool_size: usize, configured_tasks: usize) -> usize {
     if configured_tasks > 0 {
