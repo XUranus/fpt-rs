@@ -1,7 +1,7 @@
 //! Aggregate index for shard-based aggregated backups.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -129,10 +129,38 @@ fn persist_binary_index(
         std::fs::create_dir_all(parent)?;
     }
 
+    let bytes = encode_records(records)?;
     let temp_path = path.with_extension("tmp");
-    let mut file = std::fs::File::create(&temp_path)?;
-    file.write_all(BINARY_INDEX_MAGIC)?;
+    std::fs::write(&temp_path, bytes)?;
+    std::fs::rename(temp_path, path)?;
+    Ok(())
+}
 
+/// Encode an immutable binary index from aggregate blob metadata.
+pub fn encode_blobs(blobs: &[AggregateBlobMeta]) -> Result<Vec<u8>, AggregateIndexError> {
+    let mut records: HashMap<String, AggregateRestoreInfo> = HashMap::new();
+    for blob in blobs {
+        for entry in &blob.files {
+            records.insert(
+                entry.relative_path.clone(),
+                AggregateRestoreInfo {
+                    blob_path: blob.blob_path.clone(),
+                    offset: entry.offset,
+                    size: entry.size,
+                    mtime: entry.mtime,
+                    mode: entry.mode,
+                    xattrs: entry.xattrs.clone(),
+                    acl: entry.acl.clone(),
+                },
+            );
+        }
+    }
+    encode_records(&records)
+}
+
+fn encode_records(
+    records: &HashMap<String, AggregateRestoreInfo>,
+) -> Result<Vec<u8>, AggregateIndexError> {
     let mut entries = Vec::with_capacity(records.len());
     for (relative_path, info) in records {
         entries.push(BinaryIndexRecord {
@@ -146,12 +174,11 @@ fn persist_binary_index(
             acl: info.acl.clone(),
         });
     }
-    bincode::serialize_into(&mut file, &entries)
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(BINARY_INDEX_MAGIC);
+    bincode::serialize_into(&mut bytes, &entries)
         .map_err(|e| AggregateIndexError::Other(format!("encode aggregate index: {e}")))?;
-    file.flush()?;
-    drop(file);
-    std::fs::rename(temp_path, path)?;
-    Ok(())
+    Ok(bytes)
 }
 
 #[derive(Debug)]

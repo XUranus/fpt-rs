@@ -22,8 +22,7 @@ When the copy lives on NFS or SMB, Fpt stages part or all of it locally.
 
 - `Full` — everything;
 - `MetadataOnly` — manifest/M_REPO/C_REPO;
-- `MetadataAndIndexes` — metadata + `AGGREGATE_INDEX.bidx` /
-  `AGGREGATE_IDX.sqlite`, no blobs.
+- `MetadataAndIndexes` — metadata + `AGGREGATE_INDEX.bidx`, no blobs.
 
 Downloads enable hidden traversal so `.AGGR` / `.AGGR_DIR` indexes are included.
 

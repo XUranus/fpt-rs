@@ -58,6 +58,9 @@ pub struct ScanOption {
     /// Default: 4.
     pub writer_count: usize,
 
+    /// Maximum files emitted per directory scan batch. 0 disables chunking.
+    pub scan_batch_files: usize,
+
     /// Output directories for generated artifacts.
     pub target_dir: TargetDirOption,
 
@@ -242,6 +245,10 @@ impl Default for ScanOption {
             max_depth: None, // unlimited depth
             worker_count: 8,
             writer_count: 4,
+            scan_batch_files: std::env::var("FPT_SCAN_BATCH_FILES")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(100_000),
             meta_option: MetaScanOption::default(),
             target_dir: TargetDirOption {
                 ctrl_dir: PathBuf::from("/tmp/fpt/ctrl"),
@@ -324,6 +331,12 @@ impl ScanOption {
     /// Sets the number of writer threads for metadata serialization.
     pub fn writer_count(mut self, count: usize) -> Self {
         self.writer_count = count;
+        self
+    }
+
+    /// Set the maximum files emitted per directory scan batch (0 disables).
+    pub fn scan_batch_files(mut self, count: usize) -> Self {
+        self.scan_batch_files = count;
         self
     }
 

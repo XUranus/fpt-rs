@@ -41,7 +41,7 @@ fpt-rs uses Cargo feature flags to include optional transport backends. This kee
 cargo build --release
 ```
 
-This produces the standard binaries (`fptcli`, `fsscan`, `fsbackup`, `fsdiff`, `metainspect`) with local filesystem support and SQLite metadata storage.
+This produces the standard binaries (`fptcli`, `fsscan`, `fsbackup`, `fsdiff`, `metainspect`) with local filesystem support and ProtectManager SQLite storage.
 
 ### With NFS Support
 
@@ -67,11 +67,22 @@ cargo build --release --features "nfs smb"
 
 Includes both NFS and SMB support in a single binary.
 
+### ProtectManager Web UI
+
+```bash
+cd web/manager
+npm ci
+npm run build
+```
+
+Then run `fpt-manager --ui-dir web/manager/dist ...` or install the output to
+`/usr/local/share/fpt/manager`.
+
 ## Feature Flags Reference
 
 | Feature | Default | Dependencies | What It Enables |
 |---|---|---|---|
-| `sqlite` | Yes | `rusqlite` (bundled) | SQLite-based metadata and cache storage |
+| `sqlite` | Yes | `rusqlite` (bundled) | ProtectManager SQLite database (backup metadata/indexes are binary) |
 | `nfs` | No | `nfs3_client`, `async-channel` | NFS v3 scanner, backup, and restore via `nfs://` URLs |
 | `smb` | No | `smb_client`, `sspi` | SMB/CIFS scanner, backup, and restore via `smb://` URLs; builds `smbprobe` |
 

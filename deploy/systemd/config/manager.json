@@ -7,6 +7,11 @@
   "protect_server_ca": "/etc/fpt/tls/ca.crt",
   "protect_server_cert": "/etc/fpt/tls/manager-client.crt",
   "protect_server_key": "/etc/fpt/tls/manager-client.key",
+  "agent_ca": "/etc/fpt/tls/ca.crt",
+  "agent_cert": "/etc/fpt/tls/manager-client.crt",
+  "agent_key": "/etc/fpt/tls/manager-client.key",
+  "agent_check_timeout_secs": 3,
   "sla_tick_secs": 5,
+  "ui_dir": "/usr/local/share/fpt/manager",
   "audit_log": "/var/log/fpt/manager-audit.jsonl"
 }

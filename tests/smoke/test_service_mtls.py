@@ -81,9 +81,9 @@ def _request(port: int, method: str, path: str, body=None, token=None):
 def test_split_services_mtls(tmp_workspace: FptCli, fptbin: Path):
     if shutil.which("openssl") is None:
         pytest.skip("openssl not available")
-    fsm_bin, server_bin, manager_bin = (fptbin / bin_name(name) for name in
-                                        ("fpt-fsm", "fptserver", "fpt-manager"))
-    if not all(p.exists() for p in (fsm_bin, server_bin, manager_bin)):
+    fsm_bin, server_bin, manager_bin, agent_bin = (fptbin / bin_name(name) for name in
+                                                   ("fpt-fsm", "fptserver", "fpt-manager", "fpt-agent"))
+    if not all(p.exists() for p in (fsm_bin, server_bin, manager_bin, agent_bin)):
         pytest.skip("split service binaries not built")
 
     fpt = tmp_workspace
@@ -92,6 +92,11 @@ def test_split_services_mtls(tmp_workspace: FptCli, fptbin: Path):
     certs_dir.mkdir()
     ca, fsm_crt, fsm_key, ps_crt, ps_key, client_crt, client_key = _certs(certs_dir)
     fsm_port, server_port, manager_port = _free_port(), _free_port(), _free_port()
+    agent_port = _free_port()
+    agent_proc = subprocess.Popen([
+        str(agent_bin), "serve", "--host", "127.0.0.1", "--port", str(agent_port),
+        "--runtime-dir", str(fpt.work_dir / "mtls_agent_runtime"),
+    ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     fsm_root = fpt.work_dir / "mtls_fsm"
     fsm_proc = subprocess.Popen([
         str(fsm_bin), "--host", "127.0.0.1", "--port", str(fsm_port),
@@ -118,11 +123,12 @@ def test_split_services_mtls(tmp_workspace: FptCli, fptbin: Path):
     try:
         for name, port, proc in (("fsm", fsm_port, fsm_proc),
                                  ("server", server_port, server_proc),
-                                 ("manager", manager_port, manager_proc)):
+                                 ("manager", manager_port, manager_proc),
+                                 ("agent", agent_port, agent_proc)):
             last_error = None
             for _ in range(300):
                 try:
-                    if name == "manager":
+                    if name in ("manager", "agent"):
                         _request(port, "GET", "/health")
                     else:
                         _health_https(port, ca, client_crt, client_key)
@@ -166,7 +172,8 @@ def test_split_services_mtls(tmp_workspace: FptCli, fptbin: Path):
                 )
 
         host = _request(manager_port, "POST", "/pm/hosts",
-                        {"name": "agent", "address": "127.0.0.1"}, token="pm-token")
+                        {"name": "agent", "address": "127.0.0.1",
+                         "agent_url": f"http://127.0.0.1:{agent_port}"}, token="pm-token")
         protection = _request(manager_port, "POST", "/pm/protections", {
             "host_id": host["id"], "name": "data", "source": str(fpt.source_dir),
             "target": "/unused", "format": "common", "retention_secs": 0,

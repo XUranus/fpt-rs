@@ -1,11 +1,10 @@
 """Smoke test: aggregate backup format.
 
 Tests fptcli backup --aggregate with various layouts, then restore
-and verify content integrity. Also verifies blob files and SQLite index.
+and verify content integrity. Also verifies blob files and the binary index.
 """
 
 import os
-import sqlite3
 import pytest
 from pathlib import Path
 
@@ -41,24 +40,10 @@ def test_aggregate_backup_restore(tmp_workspace: FptCli, layout: str):
     else:
         print(f"[{layout}] No blob files found (aggregation may produce them differently)")
 
-    # --- verify SQLite aggregate index ---
-    sqlite_files = list(copy_dir.rglob("*.sqlite"))
-    if sqlite_files:
-        for idx_path in sqlite_files:
-            try:
-                conn = sqlite3.connect(str(idx_path))
-                cursor = conn.cursor()
-                cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
-                tables = [row[0] for row in cursor.fetchall()]
-                for table in tables:
-                    cursor.execute(f"SELECT COUNT(*) FROM {table}")
-                    count = cursor.fetchone()[0]
-                    print(f"[{layout}] SQLite index {idx_path.name} table '{table}': {count} entries")
-                conn.close()
-            except sqlite3.Error as e:
-                print(f"[{layout}] SQLite read error for {idx_path.name}: {e}")
-    else:
-        print(f"[{layout}] No SQLite index files found")
+    # --- verify binary aggregate index; SQLite must not be used ---
+    assert not list(copy_dir.rglob("*.sqlite")), "aggregate copy must not contain SQLite"
+    index_files = list(copy_dir.rglob("AGGREGATE_INDEX.bidx"))
+    assert index_files, f"[{layout}] binary aggregate index missing"
 
     # restore
     restore_target = fpt.restore_dir / "restored"

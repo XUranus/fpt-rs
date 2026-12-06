@@ -1,16 +1,14 @@
 //! Transport-agnostic aggregation decorator for async target writers.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tempfile::tempdir;
-
-use crate::backup::aggregate::aggregate_dir_index::{write_dir_index, SQLITE_INDEX_FILE_NAME};
+use crate::backup::aggregate::aggregate_dir_index::BINARY_DIR_INDEX_FILE_NAME;
 use crate::backup::aggregate::aggregate_engine::parent_dir_of;
-use crate::backup::aggregate::aggregate_index::{AggregateIndex, BINARY_INDEX_FILE_NAME};
+use crate::backup::aggregate::aggregate_index::{encode_blobs, BINARY_INDEX_FILE_NAME};
 use crate::backup::aggregate::{
     should_aggregate, AggregateBlobMeta, AggregateConfig, AggregateFileEntry, AggregateLayout,
     PendingFile, ThreadSafeSnowflake, AGGREGATE_DIR_NAME, AGGREGATE_ROOT_DIR,
@@ -193,21 +191,7 @@ impl<T: TargetWriter> AggregatingTarget<T> {
             return Ok(());
         }
 
-        let temp = tempdir().map_err(|e| e.to_string())?;
-        let temp_index_path = temp.path().join(BINARY_INDEX_FILE_NAME);
-        {
-            let index = AggregateIndex::open(&temp_index_path).map_err(|e| e.to_string())?;
-            for blob in &snapshot {
-                index.add_blob(blob).map_err(|e| e.to_string())?;
-            }
-            index.flush().map_err(|e| e.to_string())?;
-        }
-
-        let mut bytes = Vec::new();
-        std::fs::File::open(&temp_index_path)
-            .map_err(|e| e.to_string())?
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
+        let bytes = encode_blobs(&snapshot).map_err(|e| e.to_string())?;
         let index_dir = self.repo_prefix.join(AGGREGATE_ROOT_DIR);
         self.inner.create_dir(index_dir.clone()).await?;
         let idx_fcb = synthetic_fcb(index_dir.join(BINARY_INDEX_FILE_NAME), bytes, 0o644);
@@ -227,20 +211,13 @@ impl<T: TargetWriter> AggregatingTarget<T> {
         }
 
         for (dir_key, blobs) in blobs_by_dir {
-            let temp = tempdir().map_err(|e| e.to_string())?;
-            let temp_index_path = temp.path().join(SQLITE_INDEX_FILE_NAME);
-            write_dir_index(&temp_index_path, &blobs)?;
-            let mut bytes = Vec::new();
-            std::fs::File::open(&temp_index_path)
-                .map_err(|e| e.to_string())?
-                .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
+            let bytes = encode_blobs(&blobs).map_err(|e| e.to_string())?;
             let layout_idx_rel = if dir_key.is_empty() {
-                PathBuf::from(AGGREGATE_DIR_NAME).join(SQLITE_INDEX_FILE_NAME)
+                PathBuf::from(AGGREGATE_DIR_NAME).join(BINARY_DIR_INDEX_FILE_NAME)
             } else {
                 PathBuf::from(&dir_key)
                     .join(AGGREGATE_DIR_NAME)
-                    .join(SQLITE_INDEX_FILE_NAME)
+                    .join(BINARY_DIR_INDEX_FILE_NAME)
             };
             let idx_rel = if self.repo_prefix.as_os_str().is_empty() {
                 layout_idx_rel

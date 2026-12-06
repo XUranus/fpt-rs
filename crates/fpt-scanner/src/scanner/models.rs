@@ -36,6 +36,18 @@ pub struct DirBatchScanResult {
     pub partial: bool,
     /// Indicates whether the directory scan is now fully complete.
     pub complete: bool,
+    /// Zero-based batch number for a chunked directory.
+    #[serde(default)]
+    pub batch_num: u32,
+    /// Total batches for the directory; 0 while unknown (streaming scan).
+    #[serde(default)]
+    pub batch_total: u32,
+    /// True for every batch after the first chunk of a directory.
+    #[serde(default)]
+    pub is_continuation: bool,
+    /// True only for the final chunk of a directory.
+    #[serde(default)]
+    pub is_last: bool,
 }
 
 /// A directory entry queued for traversal.

@@ -36,7 +36,7 @@ pub fn should_aggregate(file_size: u64, config: &AggregateConfig) -> bool {
 
 ### DIR_LEVEL 布局
 
-在 DIR_LEVEL 布局中，聚合是**按目录**的。每个包含聚合文件的目录都有自己的 `.AGGR_DIR/` 子目录，其中包含 blob 文件和 SQLite 索引。
+在 DIR_LEVEL 布局中，聚合是**按目录**的。每个包含聚合文件的目录都有自己的 `.AGGR_DIR/` 子目录，其中包含 blob 文件和二进制索引 `AGGREGATE_INDEX.bidx`。
 
 ### SHARD 布局
 

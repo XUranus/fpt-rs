@@ -316,5 +316,5 @@ pub fn root_fh_of(pool: &NfsConnectionPool) -> nfs_fh3 {
 
 
 fn is_aggregate_index_name(name: &str) -> bool {
-    name == "AGGREGATE_INDEX.bidx" || name == "AGGREGATE_IDX.sqlite"
+    name == "AGGREGATE_INDEX.bidx"
 }

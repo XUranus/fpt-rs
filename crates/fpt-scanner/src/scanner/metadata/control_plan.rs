@@ -184,6 +184,10 @@ fn generate_restore_plan(
             meta_fid: dir.dcache.meta_loc.0,
             meta_offset: dir.dcache.meta_loc.1,
             files_count: file_entries.len() as u32,
+            batch_num: 0,
+            batch_total: 1,
+            is_continuation: false,
+            is_last: true,
         };
         sharded_copy.write_directory(&dir_entry, None)?;
         emitted_any_copy = true;
@@ -437,8 +441,15 @@ fn source_layout_from_spec(spec: &str) -> SourceLayout {
 /// needs the logical root and physical prefix, not a live NFS/SMB client.
 enum SourceSpec {
     Local(PathBuf),
-    Nfs { export: String, sub: String },
-    Smb { host: String, share: String, sub: String },
+    Nfs {
+        export: String,
+        sub: String,
+    },
+    Smb {
+        host: String,
+        share: String,
+        sub: String,
+    },
 }
 
 impl SourceSpec {

@@ -12,10 +12,8 @@ use chrono::Utc;
 
 use crate::agent::io::{read_json_file, write_json_file, write_status_file};
 use crate::agent::runtime::run_request;
+use crate::agent::spec::{TaskEnvelope, TaskKind, TaskState, TaskStats, TaskStatusSnapshot};
 use crate::cancel::CancelToken;
-use crate::agent::spec::{
-    TaskEnvelope, TaskKind, TaskState, TaskStats, TaskStatusSnapshot,
-};
 
 struct State {
     pending: VecDeque<TaskEnvelope>,
@@ -223,9 +221,7 @@ impl Scheduler {
                 }
                 Ok(result)
             }
-            state_name => Err(format!(
-                "cannot cancel task {uuid} in state {state_name:?}"
-            )),
+            state_name => Err(format!("cannot cancel task {uuid} in state {state_name:?}")),
         }
     }
 
@@ -276,7 +272,9 @@ impl Scheduler {
                     .spawn(move || scheduler.monitor_child(&uuid))
                     .expect("failed to spawn child monitor");
             }
-            Err(err) => self.finish_after_spawn_error(&envelope.uuid, format!("spawn worker: {err}")),
+            Err(err) => {
+                self.finish_after_spawn_error(&envelope.uuid, format!("spawn worker: {err}"))
+            }
         }
     }
 
@@ -351,7 +349,10 @@ impl Scheduler {
                 snapshot.exit_code = file_snapshot.exit_code;
                 if matches!(
                     file_snapshot.state,
-                    TaskState::Completed | TaskState::Failed | TaskState::Killed | TaskState::Stopped
+                    TaskState::Completed
+                        | TaskState::Failed
+                        | TaskState::Killed
+                        | TaskState::Stopped
                 ) {
                     snapshot.state = file_snapshot.state;
                 } else if cancelled {
@@ -380,7 +381,11 @@ impl Scheduler {
             self.persist(&result);
             append_log(
                 &self.task_dir(uuid).join("agent.log"),
-                &format!("finished: {:?} {}", result.state, result.message.clone().unwrap_or_default()),
+                &format!(
+                    "finished: {:?} {}",
+                    result.state,
+                    result.message.clone().unwrap_or_default()
+                ),
             );
             return;
         }
@@ -519,9 +524,7 @@ impl Scheduler {
     }
 
     fn persist(&self, snapshot: &TaskStatusSnapshot) {
-        let path = self
-            .task_dir(&snapshot.uuid)
-            .join("status.json");
+        let path = self.task_dir(&snapshot.uuid).join("status.json");
         let _ = write_status_file(&path, snapshot);
     }
 }
@@ -550,19 +553,21 @@ fn recover_tasks(runtime_dir: &PathBuf, state: &mut State) {
             continue;
         };
         let status_path = dir.join("status.json");
-        let mut snapshot = read_json_file::<TaskStatusSnapshot>(&status_path)
-            .unwrap_or_else(|_| TaskStatusSnapshot {
-                uuid: envelope.uuid.clone(),
-                kind: envelope.request.kind(),
-                state: TaskState::Created,
-                pid: None,
-                created_at: Utc::now().to_rfc3339(),
-                started_at: None,
-                finished_at: None,
-                message: Some("recovered task".to_string()),
-                exit_code: None,
-                stats: TaskStats::None,
-                request: envelope.request.clone(),
+        let mut snapshot =
+            read_json_file::<TaskStatusSnapshot>(&status_path).unwrap_or_else(|_| {
+                TaskStatusSnapshot {
+                    uuid: envelope.uuid.clone(),
+                    kind: envelope.request.kind(),
+                    state: TaskState::Created,
+                    pid: None,
+                    created_at: Utc::now().to_rfc3339(),
+                    started_at: None,
+                    finished_at: None,
+                    message: Some("recovered task".to_string()),
+                    exit_code: None,
+                    stats: TaskStats::None,
+                    request: envelope.request.clone(),
+                }
             });
         snapshot.request = envelope.request.clone();
         snapshot.kind = envelope.request.kind();
@@ -588,7 +593,9 @@ fn recover_tasks(runtime_dir: &PathBuf, state: &mut State) {
         state.tasks.insert(snapshot.uuid.clone(), snapshot);
     }
     recovered.sort_by(|a, b| a.0.cmp(&b.0));
-    state.pending.extend(recovered.into_iter().map(|(_, envelope)| envelope));
+    state
+        .pending
+        .extend(recovered.into_iter().map(|(_, envelope)| envelope));
 }
 
 #[cfg(test)]
@@ -602,6 +609,7 @@ mod tests {
             uuid: uuid.to_string(),
             request: TaskRequest::Scan(ScanTaskSpec {
                 source: "/definitely/missing".into(),
+                agent_url: None,
                 ctrl_dir: PathBuf::from("/tmp/fpt-scheduler-test/ctrl"),
                 meta_dir: PathBuf::from("/tmp/fpt-scheduler-test/meta"),
                 temp_dir: PathBuf::from("/tmp/fpt-scheduler-test/tmp"),
@@ -704,8 +712,7 @@ mod tests {
         perms.set_mode(0o755);
         fs::set_permissions(&worker, perms).unwrap();
 
-        let scheduler =
-            Arc::new(Scheduler::new_subprocess(tmp.path(), 1, 1, worker).unwrap());
+        let scheduler = Arc::new(Scheduler::new_subprocess(tmp.path(), 1, 1, worker).unwrap());
         scheduler.start();
         scheduler.submit(missing_scan("task-long")).unwrap();
         for _ in 0..100 {

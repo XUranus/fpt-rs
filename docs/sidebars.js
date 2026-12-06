@@ -69,6 +69,7 @@ const sidebars = {
       items: [
         'reference/fptcli',
         'reference/fptserver',
+        'reference/fpt-manager',
         'reference/fpt-agent',
         'reference/fsscan',
         'reference/fsdiff',

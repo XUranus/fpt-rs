@@ -31,17 +31,13 @@ impl RestoreOps for SmbRestoreOps {
             let dir_cache = crate::smb::new_dir_cache();
             if let Some((parent, _)) = rel.rsplit_once('/') {
                 crate::smb::backup::writer::ensure_relative_directory(
-                    &client,
-                    &location,
-                    &dir_cache,
-                    parent,
+                    &client, &location, &dir_cache, parent,
                 )
                 .await?;
             }
-            let _ = crate::smb::backup::delete::mark_delete_pending(
-                &client, &location, &rel, false,
-            )
-            .await;
+            let _ =
+                crate::smb::backup::delete::mark_delete_pending(&client, &location, &rel, false)
+                    .await;
 
             let unc = relative_unc_path(&location, &rel)?;
             let args = smb_client::FileCreateArgs::make_overwrite(
@@ -123,16 +119,12 @@ fn reparse_data(target: &str) -> Vec<u8> {
 }
 
 fn is_absolute_symlink_target(target: &str) -> bool {
-    target.starts_with('/')
-        || target.starts_with('\\')
-        || target.as_bytes().get(1) == Some(&b':')
+    target.starts_with('/') || target.starts_with('\\') || target.as_bytes().get(1) == Some(&b':')
 }
 
 fn is_windows_absolute_target(target: &str) -> bool {
     let bytes = target.as_bytes();
-    (bytes.len() >= 3
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/'))
+    (bytes.len() >= 3 && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/'))
         || target.starts_with("\\\\")
 }
 

@@ -115,7 +115,7 @@ The policy is enforced by `should_skip_restore()` (`crates/fpt-transfer/src/back
 
 The `LocalRepoRestoreSource` (`crates/fpt-transfer/src/backup/restore_pipeline.rs`) implements the `SourceReader` trait and handles two cases:
 
-1. **Aggregated files** -- Queries the aggregate index (binary or SQLite depending on layout), reads the file's data from the correct blob at the recorded offset and size
+1. **Aggregated files** -- Queries the layout-specific binary aggregate index, reads the file's data from the correct blob at the recorded offset and size
 2. **Regular files** -- Reads the file directly from the D_REPO path
 
 ```rust
@@ -132,7 +132,7 @@ The index lookup is layout-aware:
 
 | Layout | Index Location | Index Type |
 |---|---|---|
-| `DirLevel` | `<dir>/.AGGR_DIR/index.db` | SQLite |
+| `DirLevel` | `<dir>/.AGGR_DIR/AGGREGATE_INDEX.bidx` | Binary |
 | `Shard` | `.AGGR/index.bin` | Binary (`AggregateIndex`) |
 
 An internal `index_cache` avoids re-opening index files for every file lookup.
@@ -150,7 +150,7 @@ impl SourceReader for LocalRepoRestoreSource {
                     this.get_or_open_index(&index_path)?.query_file(&rel_path_string)
                 }
                 AggregateLayout::DirLevel => {
-                    // Query per-directory SQLite index
+                    // Query per-directory binary index
                     read_dir_index(&index_path, file_name, &blob_dir)
                 }
             };

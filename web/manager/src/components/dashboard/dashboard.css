@@ -1,0 +1,215 @@
+.topo-shell {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  min-height: 360px;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(34, 211, 238, 0.14), transparent 38%),
+    radial-gradient(circle at 50% 50%, rgba(59, 130, 246, 0.08), transparent 70%),
+    #06111f;
+}
+
+.topo-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.05) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: radial-gradient(circle at center, black, transparent 82%);
+  pointer-events: none;
+}
+
+.topo-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  position: relative;
+  z-index: 1;
+}
+
+.topo-node {
+  filter: url(#nodeGlow);
+}
+
+.node-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nodePulse 2.8s ease-out infinite;
+}
+
+.node-core {
+  animation: coreGlow 3.2s ease-in-out infinite;
+}
+
+.flow-base {
+  fill: none;
+  stroke-width: 1;
+  opacity: 0.28;
+}
+
+.flow-line {
+  fill: none;
+  stroke-width: 1.7;
+  stroke-dasharray: 7 10;
+  animation: dashFlow 1.6s linear infinite;
+}
+
+.flow-line.dim {
+  opacity: 0.38;
+  animation-duration: 4.2s;
+}
+
+.scanline {
+  fill: url(#scanGradient);
+  animation: scanMove 7s linear infinite;
+}
+
+.radar-sweep {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: radar 5s linear infinite;
+}
+
+.hud-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hud-stat {
+  border: 1px solid rgba(94, 234, 212, 0.16);
+  background: linear-gradient(180deg, rgba(15, 35, 55, 0.82), rgba(7, 18, 32, 0.7));
+  border-radius: 14px;
+  padding: 12px 14px;
+  position: relative;
+  overflow: hidden;
+}
+
+.hud-stat::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 20%, rgba(94, 234, 212, 0.08) 50%, transparent 80%);
+  transform: translateX(-100%);
+  animation: sheen 5s ease-in-out infinite;
+}
+
+.hud-value {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+}
+
+.mode-badge {
+  align-items: center;
+  border: 1px solid rgba(94, 234, 212, 0.35);
+  background: rgba(13, 45, 52, 0.62);
+  color: #99f6e4;
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: 11px;
+  font-weight: 800;
+  gap: 7px;
+  letter-spacing: 0.12em;
+  padding: 5px 11px;
+  text-transform: uppercase;
+}
+
+.mode-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: #5eead4;
+  box-shadow: 0 0 0 0 rgba(94, 234, 212, 0.7);
+  animation: ledPulse 2s infinite;
+}
+
+.pipeline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pipeline-line {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(94, 234, 212, 0.1), rgba(94, 234, 212, 0.8), rgba(94, 234, 212, 0.1));
+  position: relative;
+  overflow: hidden;
+}
+
+.pipeline-line::after {
+  content: '';
+  position: absolute;
+  width: 32px;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, #99f6e4, transparent);
+  animation: pipeFlow 1.8s linear infinite;
+}
+
+@keyframes nodePulse {
+  0% { transform: scale(0.7); opacity: 0.7; }
+  80%, 100% { transform: scale(1.65); opacity: 0; }
+}
+
+@keyframes coreGlow {
+  0%, 100% { opacity: 0.76; }
+  50% { opacity: 1; }
+}
+
+@keyframes dashFlow {
+  to { stroke-dashoffset: -34; }
+}
+
+@keyframes scanMove {
+  0% { transform: translateY(-10px); opacity: 0; }
+  8% { opacity: 0.9; }
+  92% { opacity: 0.3; }
+  100% { transform: translateY(440px); opacity: 0; }
+}
+
+@keyframes radar {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ledPulse {
+  0% { box-shadow: 0 0 0 0 rgba(94, 234, 212, 0.65); }
+  70% { box-shadow: 0 0 0 8px rgba(94, 234, 212, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(94, 234, 212, 0); }
+}
+
+@keyframes sheen {
+  0%, 55% { transform: translateX(-100%); }
+  85%, 100% { transform: translateX(100%); }
+}
+
+@keyframes pipeFlow {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(400%); }
+}
+
+@media (max-width: 1100px) {
+  .hud-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .hud-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-pulse,
+  .node-core,
+  .flow-line,
+  .scanline,
+  .radar-sweep,
+  .hud-stat::after,
+  .pipeline-line::after,
+  .mode-led {
+    animation: none !important;
+  }
+}

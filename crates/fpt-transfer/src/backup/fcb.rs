@@ -84,6 +84,14 @@ pub struct DirControlBlock {
     pub src_path: PathBuf,
     /// Absolute path to the target file.
     pub dst_path: PathBuf,
+    /// Zero-based directory chunk number.
+    pub batch_num: u32,
+    /// Total directory chunks.
+    pub batch_total: u32,
+    /// True for continuation chunks of a chunked directory.
+    pub is_continuation: bool,
+    /// True for the final chunk.
+    pub is_last: bool,
 }
 
 #[derive(Debug)]
@@ -126,6 +134,10 @@ impl From<DirMeta> for DirControlBlock {
             meta: Box::new(dmeta),
             src_path: PathBuf::new(),
             dst_path: PathBuf::new(),
+            batch_num: 0,
+            batch_total: 1,
+            is_continuation: false,
+            is_last: true,
         }
     }
 }

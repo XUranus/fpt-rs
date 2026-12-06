@@ -62,6 +62,19 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
     fsm_token = "split-fsm-token"
     rpc_token = "split-rpc-token"
     fsm_port, server_port, manager_port = _free_port(), _free_port(), _free_port()
+    agent_port = _free_port()
+    agent_proc = subprocess.Popen(
+        [
+            str(agent_bin),
+            "serve",
+            "--host", "127.0.0.1",
+            "--port", str(agent_port),
+            "--runtime-dir", str(fpt.work_dir / "split_agent_runtime"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
     fsm_root = fpt.work_dir / "split_fsm"
     fsm_proc = subprocess.Popen(
         [
@@ -112,6 +125,7 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
             ("fsm", fsm_port, fsm_proc),
             ("server", server_port, server_proc),
             ("manager", manager_port, manager_proc),
+            ("agent", agent_port, agent_proc),
         ):
             for _ in range(200):
                 try:
@@ -140,7 +154,11 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
             manager_port,
             "POST",
             "/pm/hosts",
-            {"name": "agent-1", "address": "127.0.0.1", "agent_url": ""},
+            {
+                "name": "agent-1",
+                "address": "127.0.0.1",
+                "agent_url": f"http://127.0.0.1:{agent_port}",
+            },
             token=token,
         )
         protection = _request(
@@ -189,8 +207,45 @@ def test_split_services_backup(tmp_workspace: FptCli, fptbin: Path):
             time.sleep(0.05)
         else:
             raise AssertionError(f"PM job not completed: {jobs}")
+
+        manual = _request(
+            manager_port,
+            "POST",
+            "/pm/backups",
+            {
+                "host_id": host["id"],
+                "source": str(fpt.source_dir),
+                "target": "/unused",
+                "format": "common",
+                "retention_secs": 0,
+                "verify": True,
+            },
+            token=token,
+        )
+        assert "uuid" in manual, manual
+        manual_id = manual["uuid"]
+        for _ in range(1200):
+            snapshot = _rpc(server_port, "task.get", {"uuid": manual_id}, token=rpc_token)
+            assert "result" in snapshot, snapshot
+            state = snapshot["result"]["state"]
+            if state in ("completed", "failed", "killed", "stopped"):
+                assert state == "completed", snapshot["result"].get("message")
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("manual backup task timed out")
+
+        for _ in range(200):
+            jobs = _request(manager_port, "GET", "/pm/jobs", token=token)
+            job = next((job for job in jobs if job["id"] == manual_id), None)
+            if job and job["state"] == "completed":
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"PM manual job not completed: {jobs}")
+        assert job["protection_id"] == "", job
     finally:
-        for proc in (manager_proc, server_proc, fsm_proc):
+        for proc in (manager_proc, server_proc, fsm_proc, agent_proc):
             proc.terminate()
             try:
                 proc.wait(timeout=15)

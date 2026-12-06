@@ -5,12 +5,22 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use argon2::password_hash::{
+    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+};
+use argon2::Argon2;
+use rand::RngCore;
 use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::auth::Role;
 use crate::protect_manager::model::{
-    CreateHost, CreateProtection, CreateSla, Host, JobRecord, Protection, Sla, UpdateHost,
-    UpdateProtection, UpdateSla,
+    CreateHost, CreateProtection, CreateSla, CreateUser, Host, JobRecord, Protection, Sla,
+    UpdateHost, UpdateProtection, UpdateSla, UpdateUser, User,
+};
+use crate::protect_manager::validation::{
+    normalize_host, normalize_protection, validate_agent_url, validate_sla_interval,
 };
 
 #[derive(Debug)]
@@ -100,14 +110,33 @@ impl PmStore {
             CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY,
                 protection_id TEXT NOT NULL DEFAULT '',
+                group_id TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT '',
                 kind TEXT NOT NULL,
                 state TEXT NOT NULL,
                 message TEXT NOT NULL DEFAULT '',
                 created_at_unix INTEGER NOT NULL,
                 updated_at_unix INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at_unix INTEGER NOT NULL,
+                updated_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                expires_at_unix INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions(user_id);
             "#,
         )?;
+        ensure_jobs_columns(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -120,14 +149,13 @@ impl PmStore {
     }
 
     pub fn create_host(&self, request: CreateHost) -> Result<Host, PmError> {
-        if request.name.trim().is_empty() {
-            return Err(PmError::Invalid("host name is required".into()));
-        }
+        let (name, address, agent_url) =
+            normalize_host(&request.name, &request.address, &request.agent_url)?;
         let host = Host {
             id: Uuid::new_v4().to_string(),
-            name: request.name,
-            address: request.address,
-            agent_url: request.agent_url,
+            name,
+            address,
+            agent_url,
             status: "registered".to_string(),
             created_at_unix: now_unix(),
         };
@@ -149,9 +177,6 @@ impl PmStore {
     pub fn update_host(&self, id: &str, request: UpdateHost) -> Result<Host, PmError> {
         let mut host = self.get_host(id)?;
         if let Some(name) = request.name {
-            if name.trim().is_empty() {
-                return Err(PmError::Invalid("host name is required".into()));
-            }
             host.name = name;
         }
         if let Some(address) = request.address {
@@ -160,14 +185,41 @@ impl PmStore {
         if let Some(agent_url) = request.agent_url {
             host.agent_url = agent_url;
         }
-        if let Some(status) = request.status {
-            host.status = status;
-        }
+        let (name, address, agent_url) =
+            normalize_host(&host.name, &host.address, &host.agent_url)?;
+        host.name = name;
+        host.address = address;
+        host.agent_url = agent_url;
         self.lock().execute(
-            "UPDATE hosts SET name=?2,address=?3,agent_url=?4,status=?5 WHERE id=?1",
-            params![id, host.name, host.address, host.agent_url, host.status],
+            "UPDATE hosts SET name=?2,address=?3,agent_url=?4 WHERE id=?1",
+            params![id, host.name, host.address, host.agent_url],
         )?;
         Ok(host)
+    }
+
+    pub fn set_host_status(&self, id: &str, status: &str) -> Result<Host, PmError> {
+        let allowed = [
+            "registered",
+            "online",
+            "offline",
+            "unreachable",
+            "unconfigured",
+        ];
+        if !allowed.contains(&status) {
+            return Err(PmError::Invalid(format!("invalid host status: {status}")));
+        }
+        let changed = self.lock().execute(
+            "UPDATE hosts SET status=?2 WHERE id=?1",
+            params![id, status],
+        )?;
+        if changed == 0 {
+            return Err(PmError::NotFound(format!("host {id}")));
+        }
+        self.get_host(id)
+    }
+
+    pub fn normalize_agent_url(&self, agent_url: &str) -> Result<String, PmError> {
+        validate_agent_url(agent_url)
     }
 
     pub fn delete_host(&self, id: &str) -> Result<(), PmError> {
@@ -228,19 +280,21 @@ impl PmStore {
     }
 
     pub fn create_protection(&self, request: CreateProtection) -> Result<Protection, PmError> {
-        if request.name.trim().is_empty() || request.source.trim().is_empty() {
-            return Err(PmError::Invalid(
-                "protection name and source are required".into(),
-            ));
-        }
         self.get_host(&request.host_id)?;
+        let (name, source, target, format) = normalize_protection(
+            &request.name,
+            &request.source,
+            &request.target,
+            &request.format,
+            request.retention_secs,
+        )?;
         let protection = Protection {
             id: Uuid::new_v4().to_string(),
             host_id: request.host_id,
-            name: request.name,
-            source: request.source,
-            target: request.target,
-            format: request.format,
+            name,
+            source,
+            target,
+            format,
             retention_secs: request.retention_secs,
             enabled: request.enabled,
             created_at_unix: now_unix(),
@@ -340,6 +394,17 @@ impl PmStore {
         if let Some(enabled) = request.enabled {
             protection.enabled = enabled;
         }
+        let (name, source, target, format) = normalize_protection(
+            &protection.name,
+            &protection.source,
+            &protection.target,
+            &protection.format,
+            protection.retention_secs,
+        )?;
+        protection.name = name;
+        protection.source = source;
+        protection.target = target;
+        protection.format = format;
         self.lock().execute(
             "UPDATE protections SET name=?2, source=?3, target=?4, format=?5,
              retention_secs=?6, enabled=?7 WHERE id=?1",
@@ -367,9 +432,7 @@ impl PmStore {
     }
 
     pub fn create_sla(&self, request: CreateSla) -> Result<Sla, PmError> {
-        if request.interval_secs == 0 {
-            return Err(PmError::Invalid("sla interval must be > 0".into()));
-        }
+        validate_sla_interval(request.interval_secs)?;
         self.get_protection(&request.protection_id)?;
         let now = now_unix();
         let sla = Sla {
@@ -414,9 +477,7 @@ impl PmStore {
             .optional()?
             .ok_or_else(|| PmError::NotFound(format!("sla {id}")))?;
         if let Some(interval) = request.interval_secs {
-            if interval == 0 {
-                return Err(PmError::Invalid("sla interval must be > 0".into()));
-            }
+            validate_sla_interval(interval)?;
             sla.interval_secs = interval;
         }
         if let Some(enabled) = request.enabled {
@@ -444,6 +505,18 @@ impl PmStore {
             return Err(PmError::NotFound(format!("sla {id}")));
         }
         Ok(())
+    }
+
+    pub fn get_sla(&self, id: &str) -> Result<Sla, PmError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id,protection_id,interval_secs,enabled,last_run_unix,next_run_unix,created_at_unix
+             FROM slas WHERE id=?1",
+            params![id],
+            map_sla,
+        )
+        .optional()?
+        .ok_or_else(|| PmError::NotFound(format!("sla {id}")))
     }
 
     pub fn list_slas(&self) -> Result<Vec<Sla>, PmError> {
@@ -495,12 +568,35 @@ impl PmStore {
         kind: &str,
         state: &str,
     ) -> Result<(), PmError> {
+        self.record_job_with_meta(id, protection_id, "", "", kind, state)
+    }
+
+    pub fn record_job_with_meta(
+        &self,
+        id: &str,
+        protection_id: &str,
+        group_id: &str,
+        source: &str,
+        kind: &str,
+        state: &str,
+    ) -> Result<(), PmError> {
         let now = now_unix();
         self.lock().execute(
-            "INSERT INTO jobs (id,protection_id,kind,state,message,created_at_unix,updated_at_unix)
-             VALUES (?1,?2,?3,?4,'',?5,?5)
-             ON CONFLICT(id) DO UPDATE SET state=excluded.state, updated_at_unix=excluded.updated_at_unix",
-            params![id, protection_id, kind, state, now as i64],
+            "INSERT INTO jobs
+             (id,protection_id,group_id,source,kind,state,message,created_at_unix,updated_at_unix)
+             VALUES (?1,?2,?3,?4,?5,?6,'',?7,?7)
+             ON CONFLICT(id) DO UPDATE SET state=excluded.state,
+             protection_id=excluded.protection_id, group_id=excluded.group_id,
+             source=excluded.source, updated_at_unix=excluded.updated_at_unix",
+            params![
+                id,
+                protection_id,
+                group_id,
+                source,
+                kind,
+                state,
+                now as i64
+            ],
         )?;
         Ok(())
     }
@@ -517,18 +613,20 @@ impl PmStore {
     pub fn list_jobs(&self) -> Result<Vec<JobRecord>, PmError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id,protection_id,kind,state,message,created_at_unix,updated_at_unix
+            "SELECT id,protection_id,group_id,source,kind,state,message,created_at_unix,updated_at_unix
              FROM jobs ORDER BY created_at_unix DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(JobRecord {
                 id: row.get(0)?,
                 protection_id: row.get(1)?,
-                kind: row.get(2)?,
-                state: row.get(3)?,
-                message: row.get(4)?,
-                created_at_unix: row.get::<_, i64>(5)? as u64,
-                updated_at_unix: row.get::<_, i64>(6)? as u64,
+                group_id: row.get(2)?,
+                source: row.get(3)?,
+                kind: row.get(4)?,
+                state: row.get(5)?,
+                message: row.get(6)?,
+                created_at_unix: row.get::<_, i64>(7)? as u64,
+                updated_at_unix: row.get::<_, i64>(8)? as u64,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -537,24 +635,361 @@ impl PmStore {
     pub fn get_job(&self, id: &str) -> Result<JobRecord, PmError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id,protection_id,kind,state,message,created_at_unix,updated_at_unix
+            "SELECT id,protection_id,group_id,source,kind,state,message,created_at_unix,updated_at_unix
              FROM jobs WHERE id=?1",
             params![id],
             |row| {
                 Ok(JobRecord {
                     id: row.get(0)?,
                     protection_id: row.get(1)?,
-                    kind: row.get(2)?,
-                    state: row.get(3)?,
-                    message: row.get(4)?,
-                    created_at_unix: row.get::<_, i64>(5)? as u64,
-                    updated_at_unix: row.get::<_, i64>(6)? as u64,
+                    group_id: row.get(2)?,
+                    source: row.get(3)?,
+                    kind: row.get(4)?,
+                    state: row.get(5)?,
+                    message: row.get(6)?,
+                    created_at_unix: row.get::<_, i64>(7)? as u64,
+                    updated_at_unix: row.get::<_, i64>(8)? as u64,
                 })
             },
         )
         .optional()?
         .ok_or_else(|| PmError::NotFound(format!("job {id}")))
     }
+}
+
+impl PmStore {
+    pub fn count_users(&self) -> Result<u64, PmError> {
+        let count: i64 = self
+            .lock()
+            .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?;
+        Ok(count as u64)
+    }
+
+    pub fn bootstrap_admin(
+        &self,
+        username: &str,
+        password: Option<&str>,
+    ) -> Result<Option<String>, PmError> {
+        if self.count_users()? != 0 {
+            return Ok(None);
+        }
+        let generated = password.is_none();
+        let password = password
+            .map(str::to_string)
+            .unwrap_or_else(|| random_token(18));
+        self.create_user(CreateUser {
+            username: username.to_string(),
+            password: password.clone(),
+            role: Role::Admin,
+            enabled: true,
+        })?;
+        Ok(generated.then_some(password))
+    }
+
+    pub fn list_users(&self) -> Result<Vec<User>, PmError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id,username,role,enabled,created_at_unix,updated_at_unix
+             FROM users ORDER BY username COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], map_user)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_user(&self, id: &str) -> Result<User, PmError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id,username,role,enabled,created_at_unix,updated_at_unix
+             FROM users WHERE id=?1",
+            params![id],
+            map_user,
+        )
+        .optional()?
+        .ok_or_else(|| PmError::NotFound(format!("user {id}")))
+    }
+
+    pub fn create_user(&self, request: CreateUser) -> Result<User, PmError> {
+        validate_username(&request.username)?;
+        validate_password(&request.password)?;
+        let now = now_unix();
+        let user = User {
+            id: Uuid::new_v4().to_string(),
+            username: request.username.trim().to_string(),
+            role: request.role,
+            enabled: request.enabled,
+            created_at_unix: now,
+            updated_at_unix: now,
+        };
+        let password_hash = hash_password(&request.password)?;
+        self.lock()
+            .execute(
+                "INSERT INTO users
+             (id,username,password_hash,role,enabled,created_at_unix,updated_at_unix)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    user.id,
+                    user.username,
+                    password_hash,
+                    user.role.as_str(),
+                    user.enabled as i64,
+                    user.created_at_unix as i64,
+                    user.updated_at_unix as i64
+                ],
+            )
+            .map_err(|err| match err {
+                rusqlite::Error::SqliteFailure(_, Some(message)) if message.contains("UNIQUE") => {
+                    PmError::Invalid("username already exists".into())
+                }
+                other => PmError::Db(other),
+            })?;
+        Ok(user)
+    }
+
+    pub fn update_user(&self, id: &str, request: UpdateUser) -> Result<User, PmError> {
+        let mut user = self.get_user(id)?;
+        if let Some(password) = request.password {
+            validate_password(&password)?;
+            let hash = hash_password(&password)?;
+            self.lock().execute(
+                "UPDATE users SET password_hash=?2, updated_at_unix=?3 WHERE id=?1",
+                params![id, hash, now_unix() as i64],
+            )?;
+        }
+        if let Some(role) = request.role {
+            user.role = role;
+        }
+        if let Some(enabled) = request.enabled {
+            user.enabled = enabled;
+        }
+        if !user.enabled || user.role != Role::Admin {
+            ensure_not_last_admin(&self.lock(), id)?;
+        }
+        self.lock().execute(
+            "UPDATE users SET role=?2,enabled=?3,updated_at_unix=?4 WHERE id=?1",
+            params![
+                id,
+                user.role.as_str(),
+                user.enabled as i64,
+                now_unix() as i64
+            ],
+        )?;
+        user.updated_at_unix = now_unix();
+        Ok(user)
+    }
+
+    pub fn delete_user(&self, id: &str) -> Result<(), PmError> {
+        let user = self.get_user(id)?;
+        if user.role == Role::Admin && user.enabled {
+            ensure_not_last_admin(&self.lock(), id)?;
+        }
+        let conn = self.lock();
+        conn.execute("DELETE FROM sessions WHERE user_id=?1", params![id])?;
+        let changed = conn.execute("DELETE FROM users WHERE id=?1", params![id])?;
+        if changed == 0 {
+            return Err(PmError::NotFound(format!("user {id}")));
+        }
+        Ok(())
+    }
+
+    pub fn authenticate(&self, username: &str, password: &str) -> Result<Option<User>, PmError> {
+        let conn = self.lock();
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT id,password_hash FROM users WHERE username=?1 AND enabled=1",
+                params![username.trim()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        drop(conn);
+        let Some((id, password_hash)) = row else {
+            return Ok(None);
+        };
+        if verify_password(password, &password_hash)? {
+            self.get_user(&id).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn create_session(&self, user_id: &str, ttl_secs: u64) -> Result<String, PmError> {
+        self.get_user(user_id)?;
+        let token = random_token(32);
+        let now = now_unix();
+        self.lock().execute(
+            "INSERT INTO sessions (token_hash,user_id,created_at_unix,expires_at_unix)
+             VALUES (?1,?2,?3,?4)",
+            params![
+                hash_token(&token),
+                user_id,
+                now as i64,
+                now.saturating_add(ttl_secs) as i64
+            ],
+        )?;
+        Ok(token)
+    }
+
+    pub fn session_user(&self, token: &str) -> Result<Option<User>, PmError> {
+        let conn = self.lock();
+        let row: Option<(String, u64)> = conn
+            .query_row(
+                "SELECT user_id,expires_at_unix FROM sessions WHERE token_hash=?1",
+                params![hash_token(token)],
+                |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)),
+            )
+            .optional()?;
+        drop(conn);
+        let Some((user_id, expires_at)) = row else {
+            return Ok(None);
+        };
+        if expires_at <= now_unix() {
+            self.delete_session(token)?;
+            return Ok(None);
+        }
+        match self.get_user(&user_id) {
+            Ok(user) if user.enabled => Ok(Some(user)),
+            Ok(_) => Ok(None),
+            Err(PmError::NotFound(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn delete_session(&self, token: &str) -> Result<(), PmError> {
+        self.lock().execute(
+            "DELETE FROM sessions WHERE token_hash=?1",
+            params![hash_token(token)],
+        )?;
+        Ok(())
+    }
+
+    pub fn cleanup_sessions(&self) -> Result<(), PmError> {
+        self.lock().execute(
+            "DELETE FROM sessions WHERE expires_at_unix<=?1",
+            params![now_unix() as i64],
+        )?;
+        Ok(())
+    }
+}
+
+fn map_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
+    let role: String = row.get(2)?;
+    Ok(User {
+        id: row.get(0)?,
+        username: row.get(1)?,
+        role: role.parse().map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                2,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, err)),
+            )
+        })?,
+        enabled: row.get::<_, i64>(3)? != 0,
+        created_at_unix: row.get::<_, i64>(4)? as u64,
+        updated_at_unix: row.get::<_, i64>(5)? as u64,
+    })
+}
+
+fn validate_username(username: &str) -> Result<(), PmError> {
+    let username = username.trim();
+    if username.len() < 3 {
+        return Err(PmError::Invalid(
+            "username must be at least 3 characters".into(),
+        ));
+    }
+    if username.len() > 64
+        || !username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
+    {
+        return Err(PmError::Invalid(
+            "username may contain letters, numbers, . _ - @ only".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_password(password: &str) -> Result<(), PmError> {
+    if password.len() < 8 {
+        return Err(PmError::Invalid(
+            "password must be at least 8 characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_not_last_admin(conn: &Connection, user_id: &str) -> Result<(), PmError> {
+    let is_admin: bool = conn
+        .query_row(
+            "SELECT role='admin' AND enabled=1 FROM users WHERE id=?1",
+            params![user_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !is_admin {
+        return Ok(());
+    }
+    let admins: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1",
+        [],
+        |row| row.get(0),
+    )?;
+    if admins <= 1 {
+        return Err(PmError::Invalid(
+            "cannot remove or disable the last admin user".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn hash_password(password: &str) -> Result<String, PmError> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|err| PmError::Invalid(format!("failed to hash password: {err}")))
+}
+
+fn verify_password(password: &str, password_hash: &str) -> Result<bool, PmError> {
+    let hash = PasswordHash::new(password_hash)
+        .map_err(|err| PmError::Invalid(format!("invalid password hash: {err}")))?;
+    Ok(Argon2::default()
+        .verify_password(password.as_bytes(), &hash)
+        .is_ok())
+}
+
+fn random_token(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    OsRng.fill_bytes(&mut buf);
+    hex(&buf)
+}
+
+fn hash_token(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    hex(&hasher.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn ensure_jobs_columns(conn: &Connection) -> Result<(), PmError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(jobs)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !columns.iter().any(|name| name == "group_id") {
+        conn.execute_batch("ALTER TABLE jobs ADD COLUMN group_id TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !columns.iter().any(|name| name == "source") {
+        conn.execute_batch("ALTER TABLE jobs ADD COLUMN source TEXT NOT NULL DEFAULT ''")?;
+    }
+    Ok(())
 }
 
 fn map_sla(row: &rusqlite::Row<'_>) -> rusqlite::Result<Sla> {
@@ -601,12 +1036,14 @@ mod tests {
                     name: Some("agent-2".into()),
                     address: Some("10.0.0.2".into()),
                     agent_url: None,
-                    status: Some("online".into()),
                 },
             )
             .unwrap();
         assert_eq!(host.name, "agent-2");
-        assert_eq!(host.status, "online");
+        assert_eq!(
+            pm.set_host_status(&host.id, "online").unwrap().status,
+            "online"
+        );
 
         let protection = pm
             .create_protection(CreateProtection {
@@ -630,10 +1067,7 @@ mod tests {
         assert_eq!(pm.list_hosts().unwrap().len(), 1);
         assert_eq!(pm.list_protections().unwrap().len(), 1);
         assert_eq!(pm.list_slas().unwrap().len(), 1);
-        assert_eq!(
-            pm.due_slas(i64::MAX as u64).unwrap()[0].id,
-            sla.id
-        );
+        assert_eq!(pm.due_slas(i64::MAX as u64).unwrap()[0].id, sla.id);
 
         pm.mark_sla_run(&sla.id, now_unix()).unwrap();
         assert!(pm.due_slas(now_unix()).unwrap().is_empty());
@@ -642,7 +1076,8 @@ mod tests {
     #[test]
     fn job_state_updates() {
         let pm = store();
-        pm.record_job("job-1", "prot-1", "backup", "starting").unwrap();
+        pm.record_job("job-1", "prot-1", "backup", "starting")
+            .unwrap();
         pm.update_job("job-1", "completed", "done").unwrap();
         let job = pm.get_job("job-1").unwrap();
         assert_eq!(job.state, "completed");
@@ -656,7 +1091,7 @@ mod tests {
             .create_host(CreateHost {
                 name: "agent-1".into(),
                 address: String::new(),
-                agent_url: String::new(),
+                agent_url: "http://127.0.0.1:3900".into(),
             })
             .unwrap();
         let host = pm
@@ -666,12 +1101,14 @@ mod tests {
                     name: Some("agent-2".into()),
                     address: Some("10.0.0.2".into()),
                     agent_url: None,
-                    status: Some("online".into()),
                 },
             )
             .unwrap();
         assert_eq!(host.name, "agent-2");
-        assert_eq!(host.status, "online");
+        assert_eq!(
+            pm.set_host_status(&host.id, "online").unwrap().status,
+            "online"
+        );
 
         let protection = pm
             .create_protection(CreateProtection {
@@ -709,7 +1146,7 @@ mod tests {
         let sla = pm
             .create_sla(CreateSla {
                 protection_id: protection.id.clone(),
-                interval_secs: 10,
+                interval_secs: 60,
                 enabled: true,
                 start_immediately: false,
             })
@@ -718,12 +1155,12 @@ mod tests {
             .update_sla(
                 &sla.id,
                 UpdateSla {
-                    interval_secs: Some(20),
+                    interval_secs: Some(120),
                     enabled: Some(false),
                 },
             )
             .unwrap();
-        assert_eq!(sla.interval_secs, 20);
+        assert_eq!(sla.interval_secs, 120);
         assert!(!sla.enabled);
         pm.delete_sla(&sla.id).unwrap();
         assert!(pm.list_slas().unwrap().is_empty());
@@ -740,10 +1177,69 @@ mod tests {
         assert!(pm
             .create_sla(CreateSla {
                 protection_id: "missing".into(),
-                interval_secs: 10,
+                interval_secs: 60,
                 enabled: true,
                 start_immediately: false,
             })
             .is_err());
+    }
+
+    #[test]
+    fn user_login_session_and_rbac_guards() {
+        let pm = store();
+        let admin = pm
+            .create_user(CreateUser {
+                username: "admin".into(),
+                password: "password123".into(),
+                role: Role::Admin,
+                enabled: true,
+            })
+            .unwrap();
+        assert!(pm.authenticate("admin", "wrong").unwrap().is_none());
+        assert_eq!(
+            pm.authenticate("admin", "password123").unwrap().unwrap().id,
+            admin.id
+        );
+
+        let token = pm.create_session(&admin.id, 3600).unwrap();
+        assert_eq!(pm.session_user(&token).unwrap().unwrap().id, admin.id);
+        pm.delete_session(&token).unwrap();
+        assert!(pm.session_user(&token).unwrap().is_none());
+
+        let viewer = pm
+            .create_user(CreateUser {
+                username: "viewer".into(),
+                password: "password123".into(),
+                role: Role::Viewer,
+                enabled: true,
+            })
+            .unwrap();
+        assert_eq!(pm.list_users().unwrap().len(), 2);
+        assert!(pm
+            .update_user(
+                &admin.id,
+                UpdateUser {
+                    password: None,
+                    role: Some(Role::Viewer),
+                    enabled: Some(true),
+                }
+            )
+            .is_err());
+        assert!(pm.delete_user(&admin.id).is_err());
+        pm.delete_user(&viewer.id).unwrap();
+        assert_eq!(pm.list_users().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bootstrap_admin_is_one_shot_and_hashes_password() {
+        let pm = store();
+        let generated = pm.bootstrap_admin("admin", None).unwrap();
+        assert!(generated.is_some());
+        assert!(pm
+            .bootstrap_admin("admin", Some("password123"))
+            .unwrap()
+            .is_none());
+        let user = pm.get_user(&pm.list_users().unwrap()[0].id).unwrap();
+        assert_eq!(user.role, Role::Admin);
     }
 }

@@ -1,0 +1,607 @@
+import { useEffect, useMemo, useState } from 'react'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Card from '@mui/material/Card'
+import CardContent from '@mui/material/CardContent'
+import Chip from '@mui/material/Chip'
+import Dialog from '@mui/material/Dialog'
+import DialogActions from '@mui/material/DialogActions'
+import DialogContent from '@mui/material/DialogContent'
+import DialogTitle from '@mui/material/DialogTitle'
+import Drawer from '@mui/material/Drawer'
+import FormControlLabel from '@mui/material/FormControlLabel'
+import IconButton from '@mui/material/IconButton'
+import InputAdornment from '@mui/material/InputAdornment'
+import LinearProgress from '@mui/material/LinearProgress'
+import MenuItem from '@mui/material/MenuItem'
+import Stack from '@mui/material/Stack'
+import Switch from '@mui/material/Switch'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableContainer from '@mui/material/TableContainer'
+import TableHead from '@mui/material/TableHead'
+import TableRow from '@mui/material/TableRow'
+import TextField from '@mui/material/TextField'
+import Typography from '@mui/material/Typography'
+import AddIcon from '@mui/icons-material/Add'
+import CloseIcon from '@mui/icons-material/Close'
+import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined'
+import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined'
+import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined'
+import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined'
+import { useTranslation } from 'react-i18next'
+import { api } from '../api/client'
+import type { JobRecord } from '../api/types'
+import { useAuth } from '../auth/AuthContext'
+import { FilePickerDialog } from '../components/FilePickerDialog'
+import { ErrorBlock, LoadingBlock, Toast } from '../components/Feedback'
+import { JobMonitor } from '../components/JobMonitor'
+import { PageHeader } from '../components/PageHeader'
+import { StatusChip } from '../components/StatusChip'
+import { useApiData } from '../hooks/useApiData'
+import { errorMessage, formatUnix } from '../utils'
+import { validateLocation, validateRetentionDays } from '../validation'
+
+const states = ['', 'starting', 'running', 'completed', 'failed', 'stopped', 'killed']
+const terminal = new Set(['completed', 'failed', 'killed', 'stopped'])
+const active = new Set(['created', 'starting', 'running', 'stopping'])
+
+type BackupForm = {
+  host_id: string
+  paths: string[]
+  target: string
+  format: string
+  retention_days: string
+  verify: boolean
+  hardlink: boolean
+  delete: boolean
+  mtime: boolean
+  sync: boolean
+}
+
+type JobGroup = {
+  key: string
+  jobs: JobRecord[]
+}
+
+const emptyBackupForm: BackupForm = {
+  host_id: '',
+  paths: [],
+  target: '',
+  format: 'common',
+  retention_days: '',
+  verify: false,
+  hardlink: false,
+  delete: false,
+  mtime: false,
+  sync: false,
+}
+
+function groupState(jobs: JobRecord[]) {
+  if (jobs.some((job) => active.has(job.state))) {
+    return jobs.find((job) => active.has(job.state))?.state ?? 'running'
+  }
+  if (jobs.some((job) => job.state === 'failed')) return 'failed'
+  if (jobs.some((job) => job.state === 'killed')) return 'killed'
+  if (jobs.some((job) => job.state === 'stopped')) return 'stopped'
+  if (jobs.length > 0 && jobs.every((job) => job.state === 'completed')) return 'completed'
+  return jobs[0]?.state ?? 'unknown'
+}
+
+function groupProgress(jobs: JobRecord[]) {
+  if (jobs.length === 0) return 0
+  const finished = jobs.filter((job) => terminal.has(job.state)).length
+  return Math.round((finished / jobs.length) * 100)
+}
+
+function JobGroupDetail({ group, onClose }: { group: JobGroup; onClose: () => void }) {
+  const { t } = useTranslation()
+  const [selectedId, setSelectedId] = useState(group.jobs[0]?.id ?? '')
+  useEffect(() => {
+    setSelectedId(group.jobs[0]?.id ?? '')
+  }, [group])
+  const selected = group.jobs.find((job) => job.id === selectedId) ?? group.jobs[0]
+  const state = groupState(group.jobs)
+  const done = group.jobs.filter((job) => terminal.has(job.state)).length
+  return (
+    <Box sx={{ p: 3 }}>
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', mb: 2 }}>
+        <Box>
+          <Typography variant="h2" sx={{ fontSize: '1.3rem' }}>
+            {group.jobs.length > 1 ? t('jobs.multiPath') : t('jobs.details')}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            {group.jobs.length > 1
+              ? t('jobs.pathProgress', { done, total: group.jobs.length })
+              : group.jobs[0].id}
+          </Typography>
+        </Box>
+        <IconButton onClick={onClose}>
+          <CloseIcon />
+        </IconButton>
+      </Box>
+
+      <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 2 }}>
+        <StatusChip status={state} />
+        {group.jobs.length > 1 && (
+          <Chip size="small" variant="outlined" label={t('jobs.pathsCount', { count: group.jobs.length })} />
+        )}
+      </Box>
+      {group.jobs.length > 1 && (
+        <>
+          <LinearProgress variant="determinate" value={groupProgress(group.jobs)} sx={{ height: 7, borderRadius: 99 }} />
+          <Stack spacing={0.7} sx={{ mt: 1.5, mb: 2 }}>
+            {group.jobs.map((job) => (
+              <Box
+                key={job.id}
+                onClick={() => setSelectedId(job.id)}
+                sx={{
+                  display: 'flex',
+                  gap: 1,
+                  alignItems: 'center',
+                  px: 1.2,
+                  py: 0.9,
+                  borderRadius: 2,
+                  border: 1,
+                  borderColor: job.id === selected?.id ? 'primary.main' : 'divider',
+                  cursor: 'pointer',
+                }}
+              >
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography variant="body2" noWrap title={job.source}>
+                    {job.source || job.id}
+                  </Typography>
+                </Box>
+                <StatusChip status={job.state} />
+              </Box>
+            ))}
+          </Stack>
+        </>
+      )}
+      {selected && <JobMonitor job={selected} />}
+    </Box>
+  )
+}
+
+export function JobsPage() {
+  const { t } = useTranslation()
+  const { user } = useAuth()
+  const { data, loading, error, reload } = useApiData(async () => {
+    const [jobs, protections, hosts] = await Promise.all([
+      api.listJobs(),
+      api.listProtections(),
+      api.listHosts(),
+    ])
+    return { jobs, protections, hosts }
+  }, [])
+  const [query, setQuery] = useState('')
+  const [state, setState] = useState('')
+  const [selectedGroup, setSelectedGroup] = useState<JobGroup | null>(null)
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [backupForm, setBackupForm] = useState<BackupForm>(emptyBackupForm)
+  const [backupTouched, setBackupTouched] = useState({ paths: false, target: false, retention_days: false })
+  const [saving, setSaving] = useState(false)
+  const [toast, setToast] = useState<{ message: string; severity: 'success' | 'error' } | null>(null)
+
+  const jobs = data?.jobs ?? []
+  const protections = data?.protections ?? []
+  const hosts = data?.hosts ?? []
+  const protectionName = (id: string) =>
+    id ? protections.find((item) => item.id === id)?.name ?? id : t('jobs.manual')
+  const canWrite = user?.role !== 'viewer'
+  const pathError = backupForm.paths.length === 0 ? 'jobs.pathsRequired' : null
+  const targetError = validateLocation(backupForm.target, false)
+  const retentionError = validateRetentionDays(backupForm.retention_days)
+  const backupHasErrors = Boolean(!backupForm.host_id || pathError || targetError || retentionError)
+
+  const groups = useMemo(() => {
+    const map = new Map<string, JobRecord[]>()
+    for (const job of jobs) {
+      const key = job.group_id || job.id
+      const list = map.get(key) ?? []
+      list.push(job)
+      map.set(key, list)
+    }
+    return [...map.entries()]
+      .map(([key, groupJobs]) => ({
+        key,
+        jobs: [...groupJobs].sort((left, right) => left.source.localeCompare(right.source)),
+      }))
+      .sort((left, right) => {
+        const leftTime = Math.max(...left.jobs.map((job) => job.created_at_unix))
+        const rightTime = Math.max(...right.jobs.map((job) => job.created_at_unix))
+        return rightTime - leftTime
+      })
+  }, [jobs])
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return groups.filter((group) => {
+      if (state && groupState(group.jobs) !== state) return false
+      if (!needle) return true
+      return group.jobs.some(
+        (job) =>
+          job.id.toLowerCase().includes(needle) ||
+          job.state.toLowerCase().includes(needle) ||
+          job.kind.toLowerCase().includes(needle) ||
+          job.message.toLowerCase().includes(needle) ||
+          job.source.toLowerCase().includes(needle) ||
+          protectionName(job.protection_id).toLowerCase().includes(needle),
+      )
+    })
+  }, [groups, query, state, protections])
+
+  const openBackupDialog = () => {
+    setBackupForm({ ...emptyBackupForm, host_id: hosts[0]?.id ?? '' })
+    setBackupTouched({ paths: false, target: false, retention_days: false })
+    setDialogOpen(true)
+  }
+
+  const submitBackup = async () => {
+    if (backupHasErrors) {
+      setBackupTouched({ paths: true, target: true, retention_days: true })
+      return
+    }
+    setSaving(true)
+    try {
+      const result = await api.createBackupTask({
+        host_id: backupForm.host_id,
+        paths: backupForm.paths,
+        target: backupForm.target,
+        format: backupForm.format,
+        retention_secs: backupForm.retention_days
+          ? Number(backupForm.retention_days) * 86_400
+          : null,
+        verify: backupForm.verify,
+        hardlink: backupForm.hardlink,
+        delete: backupForm.delete,
+        mtime: backupForm.mtime,
+        sync: backupForm.sync,
+      })
+      setDialogOpen(false)
+      setToast({
+        message: t('jobs.tasksQueued', { count: result.tasks.length }),
+        severity: 'success',
+      })
+      reload()
+    } catch (err) {
+      setToast({ message: errorMessage(err), severity: 'error' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        title={t('jobs.title')}
+        subtitle={t('jobs.subtitle')}
+        action={
+          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+            {canWrite && (
+              <Button variant="contained" startIcon={<AddIcon />} onClick={openBackupDialog}>
+                {t('jobs.newBackup')}
+              </Button>
+            )}
+            <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={reload}>
+              {t('common.refresh')}
+            </Button>
+          </Box>
+        }
+      />
+
+      <Box sx={{ display: 'flex', gap: 2, mb: 2, flexDirection: { xs: 'column', sm: 'row' } }}>
+        <TextField
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={t('jobs.search')}
+          InputProps={{
+            startAdornment: (
+              <InputAdornment position="start">
+                <SearchOutlinedIcon fontSize="small" />
+              </InputAdornment>
+            ),
+          }}
+          sx={{ maxWidth: { sm: 420 } }}
+        />
+        <TextField
+          select
+          value={state}
+          onChange={(event) => setState(event.target.value)}
+          sx={{ width: { xs: '100%', sm: 190 } }}
+          label={t('jobs.state')}
+        >
+          {states.map((item) => (
+            <MenuItem key={item || 'all'} value={item}>
+              {item ? t(`jobs.states.${item}`, { defaultValue: item }) : t('common.all')}
+            </MenuItem>
+          ))}
+        </TextField>
+      </Box>
+
+      {loading ? (
+        <LoadingBlock />
+      ) : error ? (
+        <ErrorBlock message={error} />
+      ) : filtered.length === 0 ? (
+        <Card sx={{ border: 1, borderColor: 'divider' }}>
+          <CardContent sx={{ py: 8, textAlign: 'center' }}>
+            <HistoryOutlinedIcon sx={{ fontSize: 48, color: 'text.secondary', mb: 1 }} />
+            <Typography color="text.secondary">{t('jobs.empty')}</Typography>
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          <Card sx={{ border: 1, borderColor: 'divider', display: { xs: 'none', md: 'block' } }}>
+            <TableContainer>
+              <Table>
+                <TableHead>
+                  <TableRow>
+                    <TableCell>{t('jobs.kind')}</TableCell>
+                    <TableCell>{t('jobs.source')}</TableCell>
+                    <TableCell>{t('jobs.state')}</TableCell>
+                    <TableCell>{t('jobs.progress')}</TableCell>
+                    <TableCell>{t('jobs.started')}</TableCell>
+                    <TableCell>{t('jobs.updated')}</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {filtered.map((group) => {
+                    const primary = group.jobs[0]
+                    const state = groupState(group.jobs)
+                    const progress = groupProgress(group.jobs)
+                    return (
+                      <TableRow
+                        key={group.key}
+                        hover
+                        onClick={() => setSelectedGroup(group)}
+                        sx={{ cursor: 'pointer' }}
+                      >
+                        <TableCell>
+                          <Typography fontWeight={600} sx={{ textTransform: 'capitalize' }}>
+                            {primary.kind || 'job'}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {group.jobs.length > 1
+                              ? t('jobs.pathsCount', { count: group.jobs.length })
+                              : primary.id.slice(0, 8)}
+                          </Typography>
+                        </TableCell>
+                        <TableCell sx={{ maxWidth: 380 }}>
+                          <Typography variant="body2" noWrap title={group.jobs.map((job) => job.source).join('\n')}>
+                            {group.jobs.length > 1
+                              ? `${primary.source} +${group.jobs.length - 1}`
+                              : primary.source || protectionName(primary.protection_id)}
+                          </Typography>
+                        </TableCell>
+                        <TableCell>
+                          <StatusChip status={state} />
+                        </TableCell>
+                        <TableCell sx={{ minWidth: 150 }}>
+                          <LinearProgress variant="determinate" value={progress} sx={{ height: 6, borderRadius: 99 }} />
+                          <Typography variant="caption" color="text.secondary">
+                            {progress}%
+                          </Typography>
+                        </TableCell>
+                        <TableCell>{formatUnix(primary.created_at_unix)}</TableCell>
+                        <TableCell>{formatUnix(primary.updated_at_unix)}</TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Card>
+
+          <Stack spacing={2} sx={{ display: { xs: 'flex', md: 'none' } }}>
+            {filtered.map((group) => {
+              const primary = group.jobs[0]
+              const state = groupState(group.jobs)
+              return (
+                <Card
+                  key={group.key}
+                  sx={{ border: 1, borderColor: 'divider', cursor: 'pointer' }}
+                  onClick={() => setSelectedGroup(group)}
+                >
+                  <CardContent>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1 }}>
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography fontWeight={700} sx={{ textTransform: 'capitalize' }}>
+                          {primary.kind || 'job'}
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary" noWrap>
+                          {group.jobs.length > 1
+                            ? t('jobs.pathsCount', { count: group.jobs.length })
+                            : primary.source || protectionName(primary.protection_id)}
+                        </Typography>
+                      </Box>
+                      <StatusChip status={state} />
+                    </Box>
+                    <LinearProgress variant="determinate" value={groupProgress(group.jobs)} sx={{ mt: 1.5, height: 6, borderRadius: 99 }} />
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+                      {formatUnix(primary.created_at_unix)}
+                    </Typography>
+                  </CardContent>
+                </Card>
+              )
+            })}
+          </Stack>
+        </>
+      )}
+
+      <Dialog
+        open={dialogOpen}
+        onClose={saving ? undefined : () => setDialogOpen(false)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>{t('jobs.createBackup')}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2.2} sx={{ pt: 1 }}>
+            <TextField
+              select
+              label={t('jobs.agent')}
+              value={backupForm.host_id}
+              onChange={(event) => setBackupForm({ ...backupForm, host_id: event.target.value })}
+              helperText={hosts.length === 0 ? t('protections.noHost') : t('jobs.agentHint')}
+              required
+            >
+              {hosts.map((host) => (
+                <MenuItem key={host.id} value={host.id}>
+                  {host.name} · {host.status}
+                </MenuItem>
+              ))}
+            </TextField>
+
+            <Box
+              sx={{
+                border: 1,
+                borderColor: backupTouched.paths && pathError ? 'error.main' : 'divider',
+                borderRadius: 2,
+                p: 1.5,
+              }}
+            >
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                <Box>
+                  <Typography fontWeight={700}>{t('jobs.backupPaths')}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {t('jobs.backupPathsHint')}
+                  </Typography>
+                </Box>
+                <Button
+                  variant="outlined"
+                  size="small"
+                  startIcon={<FolderOpenOutlinedIcon />}
+                  disabled={!backupForm.host_id}
+                  onClick={() => setPickerOpen(true)}
+                >
+                  {t('jobs.choosePaths')}
+                </Button>
+              </Box>
+              {backupForm.paths.length === 0 ? (
+                <Typography variant="body2" color={backupTouched.paths && pathError ? 'error.main' : 'text.secondary'} sx={{ mt: 1 }}>
+                  {t('jobs.pathsRequired')}
+                </Typography>
+              ) : (
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.8, mt: 1.2 }}>
+                  {backupForm.paths.map((path) => (
+                    <Chip
+                      key={path}
+                      size="small"
+                      label={path}
+                      onDelete={() =>
+                        setBackupForm({
+                          ...backupForm,
+                          paths: backupForm.paths.filter((item) => item !== path),
+                        })
+                      }
+                    />
+                  ))}
+                </Box>
+              )}
+            </Box>
+
+            <TextField
+              label={t('jobs.target')}
+              value={backupForm.target}
+              onChange={(event) => setBackupForm({ ...backupForm, target: event.target.value })}
+              onBlur={() => setBackupTouched({ ...backupTouched, target: true })}
+              error={backupTouched.target && Boolean(targetError)}
+              helperText={backupTouched.target && targetError ? t(targetError) : t('jobs.targetHint')}
+            />
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+              <TextField
+                select
+                label={t('jobs.format')}
+                value={backupForm.format}
+                onChange={(event) => setBackupForm({ ...backupForm, format: event.target.value })}
+              >
+                <MenuItem value="common">{t('protections.formatCommon')}</MenuItem>
+                <MenuItem value="aggregated">{t('protections.formatAggregated')}</MenuItem>
+              </TextField>
+              <TextField
+                label={t('jobs.retention')}
+                type="number"
+                value={backupForm.retention_days}
+                onChange={(event) =>
+                  setBackupForm({ ...backupForm, retention_days: event.target.value })
+                }
+                onBlur={() => setBackupTouched({ ...backupTouched, retention_days: true })}
+                error={backupTouched.retention_days && Boolean(retentionError)}
+                helperText={
+                  backupTouched.retention_days && retentionError
+                    ? t(retentionError)
+                    : t('jobs.retentionHint')
+                }
+                inputProps={{ min: 1, max: 36500 }}
+              />
+            </Box>
+            <Box>
+              <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                {t('jobs.options')}
+              </Typography>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: '1fr 1fr 1fr' }, gap: 0.5, mt: 0.5 }}>
+                {[
+                  ['verify', t('jobs.verify')],
+                  ['hardlink', t('jobs.hardlink')],
+                  ['delete', t('jobs.delete')],
+                  ['mtime', t('jobs.mtime')],
+                  ['sync', t('jobs.sync')],
+                ].map(([key, label]) => (
+                  <FormControlLabel
+                    key={key}
+                    control={
+                      <Switch
+                        size="small"
+                        checked={Boolean(backupForm[key as keyof BackupForm])}
+                        onChange={(event) =>
+                          setBackupForm({ ...backupForm, [key]: event.target.checked })
+                        }
+                      />
+                    }
+                    label={<Typography variant="body2">{label}</Typography>}
+                  />
+                ))}
+              </Box>
+            </Box>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDialogOpen(false)} disabled={saving}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="contained"
+            onClick={() => void submitBackup()}
+            disabled={saving || backupHasErrors}
+          >
+            {saving ? t('common.loading') : t('jobs.start')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <FilePickerDialog
+        open={pickerOpen}
+        hostId={backupForm.host_id}
+        initialPaths={backupForm.paths}
+        onClose={() => setPickerOpen(false)}
+        onConfirm={(paths) => setBackupForm({ ...backupForm, paths })}
+      />
+
+      <Toast message={toast?.message ?? null} severity={toast?.severity} onClose={() => setToast(null)} />
+
+      <Drawer
+        anchor="right"
+        open={Boolean(selectedGroup)}
+        onClose={() => setSelectedGroup(null)}
+        slotProps={{ paper: { sx: { width: { xs: '100%', sm: 720 } } } }}
+      >
+        {selectedGroup && (
+          <JobGroupDetail group={selectedGroup} onClose={() => setSelectedGroup(null)} />
+        )}
+      </Drawer>
+    </>
+  )
+}

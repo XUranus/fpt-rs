@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use log::{debug, info};
 
-use super::aggregate_dir_index::{write_dir_index, SQLITE_INDEX_FILE_NAME};
+use super::aggregate_dir_index::{write_dir_index, BINARY_DIR_INDEX_FILE_NAME};
 use super::aggregate_index::{AggregateIndex, BINARY_INDEX_FILE_NAME};
 use crate::backup::aggregate::{
     should_aggregate, AggregateBlobMeta, AggregateConfig, AggregateFileEntry, AggregateLayout,
@@ -142,7 +142,7 @@ impl AggregateBackupEngine {
                     let path = self
                         .target_base
                         .join(aggregate_dir_for(dir_rel))
-                        .join(SQLITE_INDEX_FILE_NAME);
+                        .join(BINARY_DIR_INDEX_FILE_NAME);
                     write_dir_index(&path, blobs).map_err(AggregateEngineError::Other)?;
                 }
                 info!("Aggregate dir-level indexes flushed");

@@ -132,9 +132,16 @@ fpt-manager --host 0.0.0.0 --port 3920 \
   --sla-tick-secs 5
 ```
 
-PM stores hosts/protections/SLAs/jobs locally and submits backups to
-ProtectServer via JSON-RPC. It polls `task.get` and updates its own Job records
-when tasks finish.
+PM stores hosts/protections/SLAs/jobs/users/sessions locally and submits
+backups to ProtectServer via JSON-RPC. Every task carries the selected Agent's
+`agent_url`, so one ProtectServer can route tasks to many Agents. It polls `task.get` and updates its own
+Job records when tasks finish. `fpt-manager` also serves the React management UI
+at `/`; build it with `npm ci && npm run build` in `web/manager` and pass
+`--ui-dir /usr/local/share/fpt/manager`.
+
+Users sign in with a username and password. Sessions are opaque bearer tokens
+stored as SHA-256 hashes with a configurable expiry. Static role tokens remain
+supported for automation.
 
 ## Security Boundary
 
@@ -145,7 +152,8 @@ when tasks finish.
   and Manager `--protect-server-ca/--protect-server-cert/--protect-server-key`.
 - ProtectServer uses `--fsm-token` and
   `--fsm-ca/--fsm-cert/--fsm-key` when calling the standalone FSM.
-- Manager REST endpoints should use `--token` and/or a trusted reverse proxy.
+- Manager REST endpoints should use user sessions, `--token`, and/or a trusted
+  reverse proxy.
 - Tokens can be combined with mTLS: TLS authenticates the service, the token
   adds an application-level authorization check.
 

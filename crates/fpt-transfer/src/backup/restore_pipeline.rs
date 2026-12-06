@@ -15,7 +15,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use log::{debug, error, info, warn};
 use tokio::sync::{mpsc, Semaphore};
 
-use crate::backup::aggregate::aggregate_dir_index::{read_dir_index, SQLITE_INDEX_FILE_NAME};
+use crate::backup::aggregate::aggregate_dir_index::{read_dir_index, BINARY_DIR_INDEX_FILE_NAME};
 use crate::backup::aggregate::aggregate_index::{AggregateIndex, BINARY_INDEX_FILE_NAME};
 use crate::backup::aggregate::aggregate_restore::AggregateRestoreEngine;
 use crate::backup::aggregate::{AggregateLayout, AGGREGATE_DIR_NAME, AGGREGATE_ROOT_DIR};
@@ -89,10 +89,6 @@ impl SourceReader for LocalRepoRestoreSource {
                 }
                 AggregateLayout::DirLevel => {
                     let rel_path_obj = PathBuf::from(&rel_path_string);
-                    let file_name = rel_path_obj
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .ok_or_else(|| format!("invalid restore path {}", rel_path_string));
                     let parent = rel_path_obj.parent().unwrap_or_else(|| Path::new(""));
                     let blob_dir = if parent.as_os_str().is_empty() {
                         PathBuf::from(AGGREGATE_DIR_NAME)
@@ -102,18 +98,9 @@ impl SourceReader for LocalRepoRestoreSource {
                     let index_path = this
                         .d_repo_base
                         .join(&blob_dir)
-                        .join(SQLITE_INDEX_FILE_NAME);
-                    match file_name {
-                        Ok(name) => read_dir_index(
-                            &index_path,
-                            name,
-                            &blob_dir.to_string_lossy().replace('\\', "/"),
-                        )
-                        .map_err(|e| {
-                            format!("query dir aggregate index {}: {e}", index_path.display())
-                        }),
-                        Err(e) => Err(e),
-                    }
+                        .join(BINARY_DIR_INDEX_FILE_NAME);
+                    read_dir_index(&index_path, &rel_path_string)
+                    .map_err(|e| format!("query dir aggregate index {}: {e}", index_path.display()))
                 }
             };
 
@@ -296,10 +283,6 @@ impl SourceReader for RemoteRepoRestoreSource {
                 }
                 AggregateLayout::DirLevel => {
                     let rel_path_obj = PathBuf::from(&rel_path_string);
-                    let file_name = rel_path_obj
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .ok_or_else(|| format!("invalid restore path {}", rel_path_string));
                     let parent = rel_path_obj.parent().unwrap_or_else(|| Path::new(""));
                     let blob_dir = if parent.as_os_str().is_empty() {
                         PathBuf::from(AGGREGATE_DIR_NAME)
@@ -309,18 +292,9 @@ impl SourceReader for RemoteRepoRestoreSource {
                     let index_path = this
                         .d_repo_base
                         .join(&blob_dir)
-                        .join(SQLITE_INDEX_FILE_NAME);
-                    match file_name {
-                        Ok(name) => read_dir_index(
-                            &index_path,
-                            name,
-                            &blob_dir.to_string_lossy().replace('\\', "/"),
-                        )
-                        .map_err(|e| {
-                            format!("query dir aggregate index {}: {e}", index_path.display())
-                        }),
-                        Err(e) => Err(e),
-                    }
+                        .join(BINARY_DIR_INDEX_FILE_NAME);
+                    read_dir_index(&index_path, &rel_path_string)
+                    .map_err(|e| format!("query dir aggregate index {}: {e}", index_path.display()))
                 }
             };
 
@@ -566,7 +540,11 @@ pub async fn run_restore_copy_pipeline<T, R>(
             break;
         }
         match item {
-            CopyPlanEntry::Directory { dst_path, .. } => {
+            CopyPlanEntry::Directory {
+                dst_path,
+                is_continuation,
+                ..
+            } => {
                 let target2 = target.clone();
                 let stats2 = Arc::clone(&stats);
                 let task_sem2 = Arc::clone(&task_sem);
@@ -576,7 +554,9 @@ pub async fn run_restore_copy_pipeline<T, R>(
                     let _permit = permit;
                     match target2.create_dir(path.clone()).await {
                         Ok(()) => {
-                            stats2.lock().unwrap().dirs_created += 1;
+                            if !is_continuation {
+                                stats2.lock().unwrap().dirs_created += 1;
+                            }
                         }
                         Err(e) => {
                             error!("{log_prefix}: mkdir {:?}: {e}", path);

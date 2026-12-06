@@ -4,9 +4,10 @@ Recommended Linux deployment uses four systemd services and mTLS between them.
 
 ## 1. Install binaries and directories
 
-Build release binaries:
+Build the ProtectManager UI and release binaries:
 
 ```bash
+(cd web/manager && npm ci && npm run build)
 cargo +1.89.0 build --release --features nfs,smb --bins
 ```
 
@@ -19,6 +20,8 @@ sudo install -d -m 0750 /srv/fpt /etc/fpt /etc/fpt/tls
 sudo install -m 0755 target/release/fpt{server,agent,fsm,manager} /usr/local/bin/
 sudo install -m 0644 deploy/systemd/*.service /etc/systemd/system/
 sudo install -m 0640 deploy/systemd/config/*.json /etc/fpt/
+sudo install -d /usr/local/share/fpt/manager
+sudo cp -a web/manager/dist/. /usr/local/share/fpt/manager/
 sudo systemctl daemon-reload
 ```
 

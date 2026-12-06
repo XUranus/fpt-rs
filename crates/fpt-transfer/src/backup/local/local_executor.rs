@@ -25,7 +25,11 @@ pub(crate) fn execute_local_plan_entry(
     failure_recorder: Option<&FailureRecorder>,
 ) -> io::Result<bool> {
     match entry {
-        CopyPlanEntry::Directory { meta, dst_path } => {
+        CopyPlanEntry::Directory {
+            meta,
+            dst_path,
+            is_continuation,
+        } => {
             if let Err(e) = retry_local_io(retry_policy, || std::fs::create_dir_all(&dst_path)) {
                 error!("Failed to create target directory {:?}: {}", dst_path, e);
                 stats.inc_dirs_failed();
@@ -41,7 +45,9 @@ pub(crate) fn execute_local_plan_entry(
                 }
             } else {
                 restore_common_metadata(&dst_path, &meta.common);
-                stats.inc_dirs_created();
+                if !is_continuation {
+                    stats.inc_dirs_created();
+                }
             }
             Ok(true)
         }

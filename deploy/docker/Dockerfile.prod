@@ -17,6 +17,7 @@ COPY target/release/fptserver /opt/fpt/fptserver
 COPY target/release/fpt-agent /opt/fpt/fpt-agent
 COPY target/release/fpt-fsm /opt/fpt/fpt-fsm
 COPY target/release/fpt-manager /opt/fpt/fpt-manager
+COPY web/manager/dist /usr/local/share/fpt/manager
 RUN chmod 0755 /opt/fpt/fptserver /opt/fpt/fpt-agent /opt/fpt/fpt-fsm /opt/fpt/fpt-manager \
     && useradd --system --home-dir /var/lib/fpt --shell /usr/bin/nologin fpt \
     && install -d -o fpt -g fpt -m 0750 /var/lib/fpt /var/log/fpt \

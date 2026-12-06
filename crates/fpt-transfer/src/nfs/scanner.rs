@@ -58,6 +58,7 @@ struct NfsScanShared {
     path_filters: Option<ScanPathFilterSet>,
     retry_policy: RetryPolicy,
     failure_recorder: Option<FailureRecorder>,
+    batch_files: usize,
 }
 
 /// Channel and progress handles used by one NFS worker.
@@ -141,6 +142,13 @@ impl NfsScanner {
             path_filters: scan_option.meta_option.path_filters.clone(),
             retry_policy: self.retry_policy,
             failure_recorder: self.failure_recorder.clone(),
+            batch_files: if scan_option.target_dir.prev_meta_dir.is_some()
+                || scan_option.scan_batch_files == 0
+            {
+                usize::MAX
+            } else {
+                scan_option.scan_batch_files
+            },
         };
         // Shared work queue: (dir_fh, dir_path)
         let (work_tx, work_rx) = async_channel::unbounded::<(nfs_fh3, String)>();
@@ -370,6 +378,7 @@ async fn scan_one_dir(request: NfsDirScan<'_>) -> Result<(), NfsError> {
 
     // Enumerate directory entries via readdirplus with cookie pagination.
     let mut files = Vec::new();
+    let mut batch_num: u32 = 0;
     let mut cookie = nfs3::cookie3::default();
     let mut cookieverf = nfs3::cookieverf3::default();
 
@@ -529,6 +538,23 @@ async fn scan_one_dir(request: NfsDirScan<'_>) -> Result<(), NfsError> {
                     files.push(meta);
                 }
             }
+
+            if files.len() >= shared.batch_files {
+                let batch = DirBatchScanResult {
+                    dir: dir_meta.clone(),
+                    files: std::mem::take(&mut files),
+                    partial: true,
+                    complete: false,
+                    batch_num,
+                    batch_total: 0,
+                    is_continuation: batch_num > 0,
+                    is_last: false,
+                };
+                if result_tx.send(batch).await.is_err() {
+                    return Err(NfsError::Path("result channel closed".to_string()));
+                }
+                batch_num += 1;
+            }
         }
 
         if eof {
@@ -542,16 +568,20 @@ async fn scan_one_dir(request: NfsDirScan<'_>) -> Result<(), NfsError> {
         cookieverf = new_cookieverf;
     }
 
-    // Emit the result for this directory.
+    // Emit the final result for this directory.
     let result = DirBatchScanResult {
         dir: dir_meta,
         files,
         partial: false,
         complete: true,
+        batch_num,
+        batch_total: batch_num.saturating_add(1),
+        is_continuation: batch_num > 0,
+        is_last: true,
     };
     if let Some(filters) = path_filters {
         let logical_dir = logical_path_from_physical(&shared.control_path, dir_path.as_ref());
-        if !filters.should_emit_dir(&logical_dir) && result.files.is_empty() {
+        if !filters.should_emit_dir(&logical_dir) && batch_num == 0 && result.files.is_empty() {
             return Ok(());
         }
     }

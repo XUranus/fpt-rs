@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::auth::Role;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Host {
     pub id: String,
@@ -29,8 +31,6 @@ pub struct UpdateHost {
     pub address: Option<String>,
     #[serde(default)]
     pub agent_url: Option<String>,
-    #[serde(default)]
-    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +111,8 @@ pub struct CreateSla {
 pub struct JobRecord {
     pub id: String,
     pub protection_id: String,
+    pub group_id: String,
+    pub source: String,
     pub kind: String,
     pub state: String,
     pub message: String,
@@ -124,4 +126,38 @@ fn default_true() -> bool {
 
 fn default_format() -> String {
     "common".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: String,
+    pub username: String,
+    pub role: Role,
+    pub enabled: bool,
+    pub created_at_unix: u64,
+    pub updated_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateUser {
+    pub username: String,
+    pub password: String,
+    #[serde(default = "default_role")]
+    pub role: Role,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateUser {
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub role: Option<Role>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+fn default_role() -> Role {
+    Role::Operator
 }

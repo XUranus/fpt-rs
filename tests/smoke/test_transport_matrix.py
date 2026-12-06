@@ -274,10 +274,12 @@ def test_aggregate_transport_matrix(
         copy_dir = find_copy_dir(backup_root)
         assert copy_dir is not None, f"No COPY_* dir found on {tgt_transport.value}"
         assert list(copy_dir.rglob("*.blob")), "aggregated backup produced no blobs"
-        assert (
-            list(copy_dir.rglob("AGGREGATE_INDEX.bidx"))
-            or list(copy_dir.rglob("AGGREGATE_IDX.sqlite"))
-        ), "aggregated backup produced no index"
+        assert list(copy_dir.rglob("AGGREGATE_INDEX.bidx")), (
+            "aggregated backup produced no binary index"
+        )
+        assert not list(copy_dir.rglob("*.sqlite")), (
+            "aggregate copies must not contain SQLite"
+        )
 
         if tgt_transport == Transport.LOCAL:
             copy_loc = str(copy_dir)

@@ -457,6 +457,7 @@ Create a new backup task.
 {
   "source": "/opt/dataset",
   "target": "/backup/dataset",
+  "agent_url": "http://10.0.0.12:3900",
   "format": "common",
   "incremental_base": null,
   "temp_dir": "/tmp/fpt",
@@ -484,6 +485,10 @@ Create a new backup task.
 }
 ```
 
+If `agent_url` is present, ProtectServer routes this task to that Agent using the
+configured `--agent-ca/--agent-cert/--agent-key` TLS material. Otherwise it uses
+the global `--agent-url`, falling back to a local worker process.
+
 **Result:** `CreateTaskResponse`
 
 #### `task.create_restore`
@@ -496,6 +501,7 @@ Create a new restore task.
 {
   "copy_source": "/backup/copy1",
   "target": "/restore",
+  "agent_url": "http://10.0.0.12:3900",
   "policy": "replace",
   "temp_dir": "/tmp/fpt",
   "jobs": 4,
@@ -526,7 +532,8 @@ shared copy.
 
 #### `task.stop`
 
-Stop a task. With `--agent-url`, sends `task.cancel` to the agent. The agent
+Stop a task. For an Agent-routed task, sends `task.cancel` to the Agent that
+executed it. The agent
 cancels queued tasks immediately; running tasks receive cooperative
 cancellation via `SIGTERM` and a 5-second grace period before force-kill. The
 local-spawn fallback sends `SIGTERM` to the worker process.

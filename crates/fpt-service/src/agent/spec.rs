@@ -136,6 +136,9 @@ impl RetryPolicySpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanTaskSpec {
     pub source: String,
+    /// Optional ProtectAgent URL selected by the control plane for this task.
+    #[serde(default)]
+    pub agent_url: Option<String>,
     pub ctrl_dir: PathBuf,
     pub meta_dir: PathBuf,
     #[serde(default = "default_scan_temp_dir")]
@@ -222,6 +225,9 @@ impl Default for AggregateOptionsSpec {
 pub struct BackupTaskSpec {
     pub source: String,
     pub target: String,
+    /// Optional ProtectAgent URL selected by the control plane for this task.
+    #[serde(default)]
+    pub agent_url: Option<String>,
     /// Protection identifier used by ProtectServer/FSM resource allocation.
     #[serde(default)]
     pub protection_id: Option<String>,
@@ -293,6 +299,7 @@ impl Default for BackupTaskSpec {
         Self {
             source: String::new(),
             target: String::new(),
+            agent_url: None,
             protection_id: None,
             copy_name: None,
             capacity_hint: None,
@@ -355,6 +362,9 @@ impl ScanPathFilterSpec {
 pub struct RestoreTaskSpec {
     pub copy_source: String,
     pub target: String,
+    /// Optional ProtectAgent URL selected by the control plane for this task.
+    #[serde(default)]
+    pub agent_url: Option<String>,
     /// FSM-managed copy selector fields. When `copy_id` or `copy_name` is set,
     /// ProtectServer attaches the existing copy and overrides `copy_source`.
     #[serde(default)]

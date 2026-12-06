@@ -24,6 +24,13 @@ for exe in fptserver fpt-agent fpt-fsm fpt-manager; do
 done
 
 install -m 0644 "$ROOT/deploy/systemd/"*.service /etc/systemd/system/
+if [ -d "$ROOT/web/manager/dist" ]; then
+    install -d -o root -g fpt -m 0755 "$PREFIX/share/fpt/manager"
+    cp -a "$ROOT/web/manager/dist/." "$PREFIX/share/fpt/manager/"
+    chown -R root:fpt "$PREFIX/share/fpt/manager"
+else
+    echo "warning: web/manager/dist not found; ProtectManager UI will not be installed" >&2
+fi
 for cfg in "$ROOT/deploy/systemd/config/"*.json; do
     target="/etc/fpt/$(basename "$cfg")"
     if [ -e "$target" ]; then
@@ -34,6 +41,9 @@ for cfg in "$ROOT/deploy/systemd/config/"*.json; do
 done
 if [ ! -e /etc/fpt/fsm.env.example ]; then
     install -m 0640 "$ROOT/deploy/systemd/config/fsm.env.example" /etc/fpt/fsm.env.example
+fi
+if [ ! -e /etc/fpt/manager.env.example ]; then
+    install -m 0640 "$ROOT/deploy/systemd/config/manager.env.example" /etc/fpt/manager.env.example
 fi
 chown -R root:fpt /etc/fpt
 

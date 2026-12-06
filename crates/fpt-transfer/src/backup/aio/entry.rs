@@ -125,6 +125,10 @@ where
                     map_control_path(&mapping.dir_source, &current_dir, &logical_source_root);
                 dcb.dst_path =
                     map_control_path(&mapping.dir_target, &current_dir, &logical_source_root);
+                dcb.batch_num = dentry.batch_num;
+                dcb.batch_total = dentry.batch_total;
+                dcb.is_continuation = dentry.is_continuation;
+                dcb.is_last = dentry.is_last;
                 ControlBlockVarient::DirControlBlock(dcb)
             }
             ControlEntry::File(fentry) => {

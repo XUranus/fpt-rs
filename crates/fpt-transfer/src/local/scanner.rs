@@ -266,6 +266,25 @@ fn process_special_file_entry(
     }
 }
 
+fn emit_dir_batch(
+    context: &ScanWorkerContext,
+    dir_result: &mut DirBatchScanResult,
+    batch_num: u32,
+    batch_total: u32,
+    is_last: bool,
+) {
+    let dir_meta = dir_result.dir.clone();
+    let mut batch = std::mem::take(dir_result);
+    batch.batch_num = batch_num;
+    batch.batch_total = batch_total;
+    batch.is_continuation = batch_num > 0;
+    batch.is_last = is_last;
+    batch.partial = !is_last;
+    batch.complete = is_last;
+    let _ = context.output_queue.push(batch);
+    dir_result.dir = dir_meta;
+}
+
 /// Processes a single directory entry: reads its contents, collects file metadata,
 /// and enqueues subdirectories for further scanning.
 ///
@@ -280,10 +299,17 @@ fn process_special_file_entry(
 /// Errors during file statting are logged but do not halt the scan.
 fn process_dir_entry(dir_entry: DirScanEntry, context: &ScanWorkerContext) {
     let stats = &context.stats;
-    let output_queue = &context.output_queue;
     let scan_option = &context.scan_option;
 
     let mut dir_result = DirBatchScanResult::default();
+    let batch_size = if scan_option.target_dir.prev_meta_dir.is_some()
+        || scan_option.scan_batch_files == 0
+    {
+        usize::MAX
+    } else {
+        scan_option.scan_batch_files
+    };
+    let mut batch_num: u32 = 0;
     let depth = dir_entry.depth;
     let path_filters = scan_option.meta_option.path_filters.as_ref();
     let current_logical_path = path_filters
@@ -424,6 +450,11 @@ fn process_dir_entry(dir_entry: DirScanEntry, context: &ScanWorkerContext) {
                         &mut dir_result,
                     );
                 }
+
+                if dir_result.files.len() >= batch_size {
+                    emit_dir_batch(context, &mut dir_result, batch_num, 0, false);
+                    batch_num += 1;
+                }
             }
         }
         Err(e) => {
@@ -442,14 +473,19 @@ fn process_dir_entry(dir_entry: DirScanEntry, context: &ScanWorkerContext) {
     }
 
     if let (Some(filters), Some(logical_path)) = (path_filters, current_logical_path.as_deref()) {
-        if !filters.should_emit_dir(logical_path) && dir_result.files.is_empty() {
+        if !filters.should_emit_dir(logical_path) && batch_num == 0 && dir_result.files.is_empty() {
             debug!("Dropping filtered directory batch: {:?}", dir_entry.path);
             return;
         }
     }
 
-    dir_result.complete = true;
-    let _ = output_queue.push(dir_result);
+    emit_dir_batch(
+        context,
+        &mut dir_result,
+        batch_num,
+        batch_num.saturating_add(1),
+        true,
+    );
 }
 
 /// Spawns a pool of worker threads to perform parallel directory scanning.

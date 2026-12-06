@@ -312,6 +312,19 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
 
     // Check if incremental backup is requested
     if let Some(ref prev_meta_dir) = target_option.prev_meta_dir {
+        // The streaming diff path assumes one dcache record per directory.
+        // Chunked directories require external merge grouping; reject instead
+        // of silently producing an incomplete incremental copy.
+        let prev_chunks = count_directory_chunks(prev_meta_dir)?;
+        let curr_chunks = count_directory_chunks(&meta_dir)?;
+        if prev_chunks.values().any(|&count| count > 1)
+            || curr_chunks.values().any(|&count| count > 1)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "incremental backup from a chunked directory is not supported yet; run a full backup",
+            ));
+        }
         info!("Generating incremental control files...");
         info!("  Previous metadata: {}", prev_meta_dir.display());
         info!("  Current metadata: {}", meta_dir.display());
@@ -383,7 +396,19 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
 
     // Full backup mode - generate copy control files with all entries marked as NN
     let meta_reader = MetaRepoReader::new(meta_dir).unwrap();
-    let mut copy_writer = if scan_option.shard_option.enabled {
+
+    // A chunked directory has multiple dcache entries with the same inode.
+    // Count them first so each D record can carry the correct batch marker.
+    let dir_chunk_counts = count_directory_chunks(&dcache_dir)?;
+    let needs_batching = dir_chunk_counts.values().any(|&count| count > 1);
+    let use_sharded = scan_option.shard_option.enabled || needs_batching;
+    let num_shards = if scan_option.shard_option.enabled {
+        scan_option.shard_option.num_shards.max(1)
+    } else {
+        1
+    };
+
+    let mut copy_writer = if use_sharded {
         None
     } else {
         Some(
@@ -394,18 +419,18 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
             .unwrap(),
         )
     };
-    let mut sharded_copy = if scan_option.shard_option.enabled {
+    let mut sharded_copy = if use_sharded {
         Some(
-            crate::scanner::metadata::ShardedControlFileManager::with_policy(
+            crate::scanner::metadata::ShardedControlFileManager::with_policy_and_header(
                 ctrl_dir.clone(),
                 "copy".to_string(),
-                scan_option.shard_option.num_shards.max(1),
+                num_shards,
                 crate::scanner::metadata::ShardSplitPolicy::MaxSize {
                     max_size: scan_option.shard_option.max_size,
                     max_entries: scan_option.shard_option.max_entries_copy,
                 },
-            )?
-            .max_files_per_batch(u32::MAX),
+                ctrl_header.clone(),
+            )?,
         )
     } else {
         None
@@ -424,6 +449,8 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
         .map(|f| f.path())
         .collect();
 
+    let mut seen_chunks: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+
     for dcache in dcaches {
         let dcache_iter: DirCacheIterator =
             DirCacheIterator::from(DirCacheRandomReader::open(dcache).unwrap());
@@ -432,54 +459,79 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
             let (fcache_fid, fcache_offset) = (dcache_entry.fcache_fid, dcache_entry.fcache_offset);
             let files_count = dcache_entry.files_count;
             let dmeta = meta_reader.get_dmeta(dcache_entry.meta_loc).unwrap();
+
+            let total_chunks = dir_chunk_counts
+                .get(&dcache_entry.id)
+                .copied()
+                .unwrap_or(1)
+                .max(1);
+            let batch_num = *seen_chunks.entry(dcache_entry.id).or_insert(0);
+            seen_chunks.insert(dcache_entry.id, batch_num.saturating_add(1));
+            let is_continuation = batch_num > 0;
+            let is_last = batch_num.saturating_add(1) >= total_chunks;
+
             let dctrl_entry = DirControlEntry {
                 path: dmeta.path.clone(),
                 diff: DirDiff::New,
                 meta_fid: dcache_entry.meta_loc.0,
                 meta_offset: dcache_entry.meta_loc.1,
-                files_count: files_count,
-            };
-            if let Some(copy_writer) = copy_writer.as_mut() {
-                copy_writer.write_dir(&dctrl_entry).unwrap();
-            } else if let Some(sharded_copy) = sharded_copy.as_mut() {
-                sharded_copy.write_directory(&dctrl_entry, None)?;
-            }
-
-            // Write mtime entry for directory
-            let mtime_entry = MtimeDirEntry {
-                path: dmeta.path,
-                mode: dmeta.common.mode,
-                uid: dmeta.common.uid,
-                gid: dmeta.common.gid,
-                atime: dmeta.common.atime as u64,
-                mtime: dmeta.common.mtime as u64,
-            };
-            mtime_writer.write_dir(&mtime_entry).unwrap();
-
-            if files_count == 0 {
-                continue;
-            }
-
-            // read file cache
-            let fcache_path = crate::scanner::metadata::file_cache_path(&fcache_dir, fcache_fid);
-            let fcache_iter: FileCacheIterator = FileCacheIterator::from(
-                FileCacheRandomReader::open(fcache_path).unwrap(),
                 files_count,
-                fcache_offset / FileCacheEntry::SIZE as u32,
-            );
+                batch_num,
+                batch_total: total_chunks,
+                is_continuation,
+                is_last,
+            };
+            let batch_info = crate::scanner::metadata::BatchInfo {
+                batch_num,
+                total_batches: total_chunks,
+                is_continuation,
+                is_last,
+            };
 
-            for fcache_entry in fcache_iter {
-                let fmeta = meta_reader.get_fmeta(fcache_entry.meta_loc).unwrap();
-                let fctrl_entry = FileControlEntry {
-                    name: fmeta.common.name,
-                    diff: FileDiff::New,
-                    meta_fid: fcache_entry.meta_loc.0,
-                    meta_offset: fcache_entry.meta_loc.1,
+            // Directory mtime is identical for every chunk; write it once.
+            if batch_num == 0 {
+                let mtime_entry = MtimeDirEntry {
+                    path: dmeta.path,
+                    mode: dmeta.common.mode,
+                    uid: dmeta.common.uid,
+                    gid: dmeta.common.gid,
+                    atime: dmeta.common.atime as u64,
+                    mtime: dmeta.common.mtime as u64,
                 };
-                if let Some(copy_writer) = copy_writer.as_mut() {
-                    copy_writer.write_file(&fctrl_entry).unwrap();
-                } else if let Some(sharded_copy) = sharded_copy.as_mut() {
-                    sharded_copy.write_file(&dctrl_entry.path, &fctrl_entry)?;
+                mtime_writer.write_dir(&mtime_entry).unwrap();
+            }
+
+            let mut file_entries = Vec::with_capacity(files_count as usize);
+            if files_count > 0 {
+                let fcache_path =
+                    crate::scanner::metadata::file_cache_path(&fcache_dir, fcache_fid);
+                let fcache_iter: FileCacheIterator = FileCacheIterator::from(
+                    FileCacheRandomReader::open(fcache_path).unwrap(),
+                    files_count,
+                    fcache_offset / FileCacheEntry::SIZE as u32,
+                );
+                for fcache_entry in fcache_iter {
+                    let fmeta = meta_reader.get_fmeta(fcache_entry.meta_loc).unwrap();
+                    file_entries.push(FileControlEntry {
+                        name: fmeta.common.name,
+                        diff: FileDiff::New,
+                        meta_fid: fcache_entry.meta_loc.0,
+                        meta_offset: fcache_entry.meta_loc.1,
+                    });
+                }
+            }
+
+            if let Some(sharded_copy) = sharded_copy.as_mut() {
+                sharded_copy.write_batch(
+                    &dctrl_entry,
+                    &file_entries,
+                    batch_info,
+                    total_chunks > 1,
+                )?;
+            } else if let Some(copy_writer) = copy_writer.as_mut() {
+                copy_writer.write_dir(&dctrl_entry).unwrap();
+                for entry in &file_entries {
+                    copy_writer.write_file(entry).unwrap();
                 }
             }
         }
@@ -493,6 +545,27 @@ pub fn generate_control_files(scan_option: &ScanOption) -> Result<(), io::Error>
     }
     mtime_writer.finish().unwrap();
     Ok(())
+}
+
+fn count_directory_chunks(
+    dcache_dir: &std::path::Path,
+) -> io::Result<std::collections::HashMap<u64, u32>> {
+    let mut counts = std::collections::HashMap::new();
+    for entry in fs::read_dir(dcache_dir)? {
+        let path = entry?.path();
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("dcache_"))
+        {
+            continue;
+        }
+        let iter: DirCacheIterator = DirCacheIterator::from(DirCacheRandomReader::open(path)?);
+        for dcache_entry in iter {
+            *counts.entry(dcache_entry.id).or_insert(0) += 1;
+        }
+    }
+    Ok(counts)
 }
 
 fn split_copy_control_file(

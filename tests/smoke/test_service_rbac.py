@@ -88,7 +88,7 @@ def test_service_role_tokens(tmp_workspace: FptCli, fptbin: Path):
         assert _call(manager_port, "GET", "/pm/hosts", "viewer")[0] == 200
         assert _call(manager_port, "POST", "/pm/hosts", "viewer", {"name": "x"})[0] == 403
         status, host = _call(
-            manager_port, "POST", "/pm/hosts", "operator", {"name": "host"}
+            manager_port, "POST", "/pm/hosts", "operator", {"name": "host", "agent_url": "http://127.0.0.1:1"}
         )
         assert status == 200, host
         assert _call(manager_port, "DELETE", f"/pm/hosts/{host['id']}", "operator")[0] == 403

@@ -5,7 +5,7 @@ edition = "2021"
 
 [features]
 default = ["sqlite"]
-sqlite = ["fpt-transfer/sqlite", "fpt-service/sqlite"]
+sqlite = ["fpt-service/sqlite"]
 nfs = ["fpt-scanner/nfs", "fpt-transfer/nfs", "fpt-service/nfs"]
 smb = ["dep:smb_client", "dep:sspi", "fpt-scanner/smb", "fpt-transfer/smb", "fpt-service/smb"]
 
@@ -35,6 +35,7 @@ sha2 = "0.10"
 smb_client = { package = "smb", version = "0.11.2", default-features = false, features = ["async", "sign", "encrypt", "compress"], optional = true }
 sspi = { version = "0.19.2", optional = true }
 tokio = { version = "1.0", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
 uuid = { version = "1.0", features = ["v4"] }
 walkdir = "2.5"
 

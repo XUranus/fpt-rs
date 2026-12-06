@@ -386,6 +386,17 @@ copy_{hash_shard1_file0}.control.bin
 
 Sharding is configured via `ShardOption` in `ScanOption`. Each shard contains a subset of the copy entries, allowing parallel processing by subtask workers.
 
+When a single directory exceeds `--scan-batch-files` (default `100000`, also
+overridable with `FPT_SCAN_BATCH_FILES`), the scanner emits multiple directory
+batches. Each batch is written to a separate copy control file so that one
+control file equals one subtask. The repeated `D` records carry batch markers
+(`is_continuation`, `is_last`, `batch_total`); backup creates the directory
+idempotently but counts `dirs_created` only for the first batch.
+
+Incremental scans currently disable directory chunking. An incremental base
+produced from a chunked full copy is rejected with an explicit error until the
+diff engine gains external-merge directory grouping.
+
 ## manifest.json
 
 The `manifest.json` file is written at the copy root during the post-job phase. The `BackupManifest` struct is defined at `crates/fpt-transfer/src/job/postjob.rs:95`:

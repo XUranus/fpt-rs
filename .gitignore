@@ -28,3 +28,8 @@ __pycache__/
 
 dist/
 repo/
+
+# ProtectManager web UI
+node_modules/
+web/manager/dist/
+*.tsbuildinfo

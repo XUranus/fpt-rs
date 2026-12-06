@@ -328,6 +328,10 @@ impl IncrementalDiff {
                             meta_fid: curr_entry.meta_loc.0,
                             meta_offset: curr_entry.meta_loc.1,
                             files_count: curr_entry.files_count,
+                            batch_num: 0,
+                            batch_total: 1,
+                            is_continuation: false,
+                            is_last: true,
                         };
                         copy_writer.write_dir(&dctrl_entry)?;
 
@@ -360,6 +364,10 @@ impl IncrementalDiff {
                                 meta_fid: curr_entry.meta_loc.0,
                                 meta_offset: curr_entry.meta_loc.1,
                                 files_count: curr_entry.files_count,
+                                batch_num: 0,
+                                batch_total: 1,
+                                is_continuation: false,
+                                is_last: true,
                             };
                             copy_writer.write_dir(&dctrl_entry)?;
 

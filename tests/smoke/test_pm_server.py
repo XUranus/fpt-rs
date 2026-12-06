@@ -71,7 +71,14 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
     (fpt.source_dir / "a.txt").write_text("hello")
     (fpt.source_dir / "sub" / "b.txt").write_text("world")
 
-    port = _free_port()
+    port, agent_port = _free_port(), _free_port()
+    agent_proc = subprocess.Popen(
+        [
+            str(agent), "serve", "--host", "127.0.0.1", "--port", str(agent_port),
+            "--runtime-dir", str(fpt.work_dir / "pm_agent_runtime"),
+        ],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
     token = "test-pm-token"
     runtime = fpt.work_dir / "pm_runtime"
     fsm_root = fpt.work_dir / "pm_fsm"
@@ -93,16 +100,20 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
         text=True,
     )
     try:
-        for _ in range(200):
-            try:
-                _request(port, "GET", "/health")
-                break
-            except Exception:
-                if proc.poll() is not None:
-                    raise
-                time.sleep(0.05)
-        else:
-            raise AssertionError("server did not start")
+        for target_port, target_proc, name in (
+            (port, proc, "server"),
+            (agent_port, agent_proc, "agent"),
+        ):
+            for _ in range(200):
+                try:
+                    _request(target_port, "GET", "/health")
+                    break
+                except Exception:
+                    if target_proc.poll() is not None:
+                        raise AssertionError(f"{name} failed: {target_proc.stdout.read()}")
+                    time.sleep(0.05)
+            else:
+                raise AssertionError(f"{name} did not start")
 
         try:
             _request(port, "GET", "/pm/hosts")
@@ -114,7 +125,8 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
             port,
             "POST",
             "/pm/hosts",
-            {"name": "agent-1", "address": "127.0.0.1", "agent_url": ""},
+            {"name": "agent-1", "address": "127.0.0.1",
+             "agent_url": f"http://127.0.0.1:{agent_port}"},
             token=token,
         )
         protection = _request(
@@ -215,9 +227,10 @@ def test_pm_hosts_protections_jobs_and_sla(tmp_workspace: FptCli, fptbin: Path):
         jobs = _request(port, "GET", "/pm/jobs", token=token)
         assert any(job["kind"] == "restore" and job["id"] == restore_id for job in jobs), jobs
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        for process in (proc, agent_proc):
+            process.terminate()
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()

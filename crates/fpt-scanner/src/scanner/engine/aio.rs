@@ -57,10 +57,7 @@ pub struct AioScanResult {
 /// 5. Wait for scanner completion
 /// 6. Close queue, join writers, generate control files
 #[allow(dead_code)] // used when nfs or smb feature is enabled
-pub async fn run_aio_scan<S>(
-    scanner: S,
-    scan_option: ScanOption,
-) -> Result<AioScanResult, String>
+pub async fn run_aio_scan<S>(scanner: S, scan_option: ScanOption) -> Result<AioScanResult, String>
 where
     S: AsyncDirScanner,
 {
@@ -111,12 +108,15 @@ where
     while let Some(batch) = rx.recv().await {
         let file_count = batch.files.len();
         let batch_size: u64 = batch.files.iter().map(|f| f.size).sum();
+        let is_continuation = batch.is_continuation;
         let _ = oq.push(batch);
         for _ in 0..file_count {
             bridge_stats.inc_files();
         }
         bridge_stats.add_file_size(batch_size);
-        bridge_stats.inc_dirs();
+        if !is_continuation {
+            bridge_stats.inc_dirs();
+        }
     }
 
     // Wait for the scan task to complete.
@@ -150,4 +150,3 @@ where
         failed_dirs: snap.failed_dirs,
     })
 }
-

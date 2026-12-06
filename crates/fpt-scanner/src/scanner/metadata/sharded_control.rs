@@ -342,6 +342,53 @@ impl ShardedControlFileManager {
         Ok(1)
     }
 
+    /// Write one complete directory batch (D record + all F records) into a
+    /// single control file. Rollover is performed before the batch when needed,
+    /// so continuation files always start with a directory record.
+    pub fn write_batch(
+        &mut self,
+        entry: &DirControlEntry,
+        files: &[FileControlEntry],
+        batch: BatchInfo,
+        force_new_file: bool,
+    ) -> io::Result<()> {
+        let shard_id = self.compute_shard_id(&entry.path);
+        if force_new_file {
+            if let Some(old) = self.shards.remove(&shard_id) {
+                old.writer.finish()?;
+            }
+        }
+        let add_entries = 1 + files.len();
+        let add_size =
+            60usize + entry.path.len() + files.iter().map(|f| 50 + f.name.len()).sum::<usize>();
+
+        let rollover_before_batch = match self.shards.get(&shard_id) {
+            Some(shard) => {
+                shard.entry_count > 0
+                    && self.split_policy.needs_rollover(
+                        shard.file_size.saturating_add(add_size as u64),
+                        shard.entry_count.saturating_add(add_entries),
+                    )
+            }
+            None => false,
+        };
+        if rollover_before_batch {
+            if let Some(old) = self.shards.remove(&shard_id) {
+                old.writer.finish()?;
+            }
+        }
+
+        let shard = self.get_shard_writer(shard_id)?;
+        shard.writer.write_dir_with_batch(entry, batch)?;
+        for file in files {
+            shard.writer.write_file(file)?;
+        }
+        shard.entry_count += add_entries;
+        shard.file_size += add_size as u64;
+        *self.shard_entry_counts.entry(shard_id).or_insert(0) += add_entries;
+        Ok(())
+    }
+
     /// Writes a file entry.
     pub fn write_file(&mut self, dir_path: &str, entry: &FileControlEntry) -> io::Result<()> {
         let shard_id = self.compute_shard_id(dir_path);

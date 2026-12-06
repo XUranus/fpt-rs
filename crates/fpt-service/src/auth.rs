@@ -9,14 +9,37 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Viewer,
     Operator,
     Admin,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Operator => "operator",
+            Role::Admin => "admin",
+        }
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "viewer" => Ok(Role::Viewer),
+            "operator" => Ok(Role::Operator),
+            "admin" => Ok(Role::Admin),
+            other => Err(format!("invalid role: {other}")),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,8 +69,8 @@ impl Auth {
         }
         if let Some(path) = tokens_file {
             let content = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
-            let file: TokenFile =
-                serde_json::from_str(&content).map_err(|err| format!("invalid token file: {err}"))?;
+            let file: TokenFile = serde_json::from_str(&content)
+                .map_err(|err| format!("invalid token file: {err}"))?;
             for entry in file.tokens {
                 if entry.token.is_empty() {
                     return Err("token file contains an empty token".to_string());
@@ -97,7 +120,7 @@ impl Auth {
     }
 }
 
-fn required_role(method: &Method) -> Role {
+pub fn required_role(method: &Method) -> Role {
     match *method {
         Method::GET | Method::HEAD | Method::OPTIONS => Role::Viewer,
         Method::DELETE => Role::Admin,

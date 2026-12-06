@@ -88,7 +88,7 @@ entries (20 / 32 bytes). dcache shards are written sorted by inode.
 | Layout | Index | Blobs |
 |---|---|---|
 | `shard` | `D_REPO/.AGGR/AGGREGATE_INDEX.bidx` | `D_REPO/.AGGR/shard-*/` |
-| `dir-level` | `<dir>/.AGGR_DIR/AGGREGATE_IDX.sqlite` | `<dir>/.AGGR_DIR/` |
+| `dir-level` | `<dir>/.AGGR_DIR/AGGREGATE_INDEX.bidx` | `<dir>/.AGGR_DIR/` |
 
 ## Compatibility Rules
 

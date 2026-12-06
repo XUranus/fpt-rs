@@ -1,5 +1,6 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
+    http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
@@ -15,6 +16,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 use uuid::Uuid;
 
 #[derive(Parser, Debug)]
@@ -94,6 +96,29 @@ struct TaskIdParams {
     uuid: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct FsQuery {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct FsListing {
+    path: String,
+    parent: Option<String>,
+    entries: Vec<FsEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct FsEntry {
+    name: String,
+    path: String,
+    kind: &'static str,
+    is_symlink: bool,
+    size: Option<u64>,
+    modified_unix: Option<u64>,
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse_from(fpt::config_file::args_with_config(true)?);
     match cli.command {
@@ -129,6 +154,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
         .route("/tasks", get(get_tasks))
         .route("/tasks/:uuid", get(get_task))
         .route("/tasks/:uuid/logs", get(get_task_logs))
+        .route("/fs/list", get(list_filesystem))
         .with_state(state);
 
     let bind_addr = format!("{}:{}", args.host, args.port);
@@ -265,6 +291,89 @@ fn submit(state: &AppState, request: TaskRequest) -> Result<Value, (i64, String)
     };
     let snapshot = state.scheduler.submit(envelope).map_err(rpc_error)?;
     to_value(snapshot)
+}
+
+async fn list_filesystem(
+    Query(query): Query<FsQuery>,
+) -> Result<Json<FsListing>, (StatusCode, String)> {
+    let path = query
+        .path
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(default_browse_path);
+    let root = PathBuf::from(&path);
+    if !root.is_absolute() {
+        return Err((StatusCode::BAD_REQUEST, "path must be absolute".into()));
+    }
+    let metadata = std::fs::symlink_metadata(&root)
+        .map_err(|err| (StatusCode::BAD_REQUEST, format!("cannot open {path}: {err}")))?;
+    if metadata.file_type().is_symlink() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "cannot expand a symbolic link".into(),
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err((StatusCode::BAD_REQUEST, "path is not a directory".into()));
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(&root)
+        .map_err(|err| (StatusCode::BAD_REQUEST, format!("cannot list {path}: {err}")))?
+    {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        let entry_path = entry.path();
+        let metadata = match std::fs::symlink_metadata(&entry_path) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        let file_type = metadata.file_type();
+        let is_symlink = file_type.is_symlink();
+        let kind = if !is_symlink && file_type.is_dir() {
+            "dir"
+        } else {
+            "file"
+        };
+        let modified_unix = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs());
+        entries.push(FsEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            path: entry_path.to_string_lossy().into_owned(),
+            kind,
+            is_symlink,
+            size: if is_symlink || file_type.is_dir() {
+                None
+            } else {
+                Some(metadata.len())
+            },
+            modified_unix,
+        });
+    }
+    entries.sort_by(|left, right| {
+        let left_dir = left.kind == "dir";
+        let right_dir = right.kind == "dir";
+        right_dir
+            .cmp(&left_dir)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+    let parent = root.parent().map(|parent| parent.to_string_lossy().into_owned());
+    Ok(Json(FsListing {
+        path: root.to_string_lossy().into_owned(),
+        parent,
+        entries,
+    }))
+}
+
+fn default_browse_path() -> String {
+    if cfg!(windows) {
+        "C:\\".to_string()
+    } else {
+        "/".to_string()
+    }
 }
 
 async fn get_health(State(state): State<AppState>) -> Json<Value> {

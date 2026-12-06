@@ -41,6 +41,14 @@ pub struct DirControlEntry {
     pub meta_fid: u32,
     pub meta_offset: u32,
     pub files_count: u32,
+    /// Zero-based directory batch number.
+    pub batch_num: u32,
+    /// Total directory batches (0 = unknown/streaming).
+    pub batch_total: u32,
+    /// True for continuation chunks of a chunked directory.
+    pub is_continuation: bool,
+    /// True for the final chunk of a chunked directory.
+    pub is_last: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,7 +98,13 @@ impl ControlFileWriter {
     }
 
     pub fn write_dir(&mut self, entry: &DirControlEntry) -> io::Result<()> {
-        self.write_dir_record(entry, 0, 1, false, true)
+        self.write_dir_record(
+            entry,
+            entry.batch_num,
+            entry.batch_total.max(1),
+            entry.is_continuation,
+            entry.is_last,
+        )
     }
 
     pub fn write_dir_with_batch(
@@ -137,8 +151,9 @@ impl ControlFileWriter {
         put_u32(&mut payload, batch_total);
         put_u32(
             &mut payload,
-            u32::try_from(path.len())
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "directory path too long"))?,
+            u32::try_from(path.len()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "directory path too long")
+            })?,
         );
         put_bytes(&mut payload, path);
         write_record(&mut self.writer, &payload)?;
@@ -213,12 +228,11 @@ impl Iterator for ControlFileReader {
                     Ok(v) => v as usize,
                     Err(err) => return Some(Err(err)),
                 };
-                let name = match take_bytes(&payload, &mut cursor, path_len)
-                    .and_then(|bytes| {
-                        std::str::from_utf8(bytes)
-                            .map(|s| s.to_string())
-                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-                    }) {
+                let name = match take_bytes(&payload, &mut cursor, path_len).and_then(|bytes| {
+                    std::str::from_utf8(bytes)
+                        .map(|s| s.to_string())
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+                }) {
                     Ok(name) => name,
                     Err(err) => return Some(Err(err)),
                 };
@@ -238,31 +252,23 @@ impl Iterator for ControlFileReader {
                     Ok(v) => v,
                     Err(err) => return Some(Err(err)),
                 };
-                if flags & 0x04 != 0 {
-                    if let Err(err) = take_u32(&payload, &mut cursor) {
-                        return Some(Err(err));
-                    }
-                    if let Err(err) = take_u32(&payload, &mut cursor) {
-                        return Some(Err(err));
-                    }
-                } else {
-                    if let Err(err) = take_u32(&payload, &mut cursor) {
-                        return Some(Err(err));
-                    }
-                    if let Err(err) = take_u32(&payload, &mut cursor) {
-                        return Some(Err(err));
-                    }
-                }
+                let batch_num = match take_u32(&payload, &mut cursor) {
+                    Ok(v) => v,
+                    Err(err) => return Some(Err(err)),
+                };
+                let batch_total = match take_u32(&payload, &mut cursor) {
+                    Ok(v) => v,
+                    Err(err) => return Some(Err(err)),
+                };
                 let path_len = match take_u32(&payload, &mut cursor) {
                     Ok(v) => v as usize,
                     Err(err) => return Some(Err(err)),
                 };
-                let path = match take_bytes(&payload, &mut cursor, path_len)
-                    .and_then(|bytes| {
-                        std::str::from_utf8(bytes)
-                            .map(|s| s.to_string())
-                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-                    }) {
+                let path = match take_bytes(&payload, &mut cursor, path_len).and_then(|bytes| {
+                    std::str::from_utf8(bytes)
+                        .map(|s| s.to_string())
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+                }) {
                     Ok(path) => path,
                     Err(err) => return Some(Err(err)),
                 };
@@ -276,6 +282,10 @@ impl Iterator for ControlFileReader {
                     meta_fid,
                     meta_offset,
                     files_count,
+                    batch_num,
+                    batch_total,
+                    is_continuation: flags & 0x01 != 0,
+                    is_last: flags & 0x02 != 0,
                 })
             }
             _ => {
@@ -353,6 +363,10 @@ mod tests {
                 meta_fid: 1,
                 meta_offset: 2,
                 files_count: 3,
+                batch_num: 0,
+                batch_total: 1,
+                is_continuation: false,
+                is_last: true,
             })
             .unwrap();
         writer

@@ -62,6 +62,7 @@ mod tests {
             stats: TaskStats::None,
             request: TaskRequest::Scan(crate::agent::spec::ScanTaskSpec {
                 source: "/".into(),
+                agent_url: None,
                 ctrl_dir: PathBuf::from("/tmp/c"),
                 meta_dir: PathBuf::from("/tmp/m"),
                 temp_dir: PathBuf::from("/tmp"),

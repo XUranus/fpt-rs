@@ -5,7 +5,11 @@ use crate::backup::fcb::FileControlBlock;
 use crate::scanner::metadata::{DirMeta, FileMeta};
 
 pub(crate) enum CopyPlanEntry {
-    Directory { meta: DirMeta, dst_path: PathBuf },
+    Directory {
+        meta: DirMeta,
+        dst_path: PathBuf,
+        is_continuation: bool,
+    },
     File(FileCopyPlan),
 }
 
@@ -87,6 +91,7 @@ where
                 on_entry(CopyPlanEntry::Directory {
                     meta: *dcb.meta,
                     dst_path: dcb.dst_path,
+                    is_continuation: dcb.is_continuation,
                 })
             }
             crate::backup::fcb::ControlBlockVarient::FileControlBlock(fcb) => {

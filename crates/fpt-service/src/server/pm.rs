@@ -20,10 +20,14 @@ fn pm(state: &AppState) -> Result<&crate::protect_manager::PmStore, ApiError> {
         .ok_or_else(|| ApiError::server("ProtectManager is not enabled"))
 }
 
-pub(super) fn spec_for_protection(protection: &Protection) -> BackupTaskSpec {
+pub(super) fn spec_for_protection(
+    protection: &Protection,
+    agent_url: Option<String>,
+) -> BackupTaskSpec {
     BackupTaskSpec {
         source: protection.source.clone(),
         target: protection.target.clone(),
+        agent_url,
         protection_id: Some(protection.id.clone()),
         retention_secs: protection.retention_secs,
         format: match protection.format.as_str() {
@@ -157,11 +161,15 @@ pub(super) async fn trigger_protection(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<CreateTaskResponse>, ApiError> {
-    let protection = pm(&state)?.get_protection(&id).map_err(ApiError::server)?;
+    let store = pm(&state)?;
+    let protection = store.get_protection(&id).map_err(ApiError::server)?;
     if !protection.enabled {
         return Err(ApiError::server("protection is disabled"));
     }
-    let spec = spec_for_protection(&protection);
+    let host = store
+        .get_host(&protection.host_id)
+        .map_err(ApiError::server)?;
+    let spec = spec_for_protection(&protection, Some(host.agent_url));
     let snapshot = spawn_task(state, TaskRequest::Backup(spec))
         .await
         .map_err(|(code, message)| ApiError::server(format!("{code}: {message}")))?;

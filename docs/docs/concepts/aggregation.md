@@ -72,24 +72,24 @@ pub enum AggregateLayout {
 
 ### DIR_LEVEL Layout
 
-In DIR_LEVEL layout, aggregation is **per-directory**. Each directory that contains aggregated files gets its own `.AGGR_DIR/` subdirectory with blob files and a SQLite index.
+In DIR_LEVEL layout, aggregation is **per-directory**. Each directory that contains aggregated files gets its own `.AGGR_DIR/` subdirectory with blob files and a binary index.
 
 ```
 backup_root/
   docs/
     .AGGR_DIR/
-      AGGREGATE_IDX.sqlite <-- SQLite index for docs/
+      AGGREGATE_INDEX.bidx <-- binary index for docs/
       <snowflake>.blob  <-- blob files for docs/
     readme.md
     large-file.bin
   src/
     .AGGR_DIR/
-      AGGREGATE_IDX.sqlite
+      AGGREGATE_INDEX.bidx
       <snowflake>.blob
     main.rs
 ```
 
-The SQLite index (`AGGREGATE_IDX.sqlite`) maps `file name -> (blob_path, offset, size)` within each directory for fast lookup during restore.
+The binary index (`AGGREGATE_INDEX.bidx`) maps `relative path -> (blob_path, offset, size)` within each directory for fast lookup during restore. It uses the same immutable bincode layout as the shard index, so it can be written directly through NFS/SMB target writers without SQLite or local temp files.
 
 ### SHARD Layout
 
@@ -247,9 +247,9 @@ impl ThreadSafeSnowflake {
 
 ## Index Formats
 
-### SQLite Index (DIR_LEVEL)
+### Binary Index (DIR_LEVEL)
 
-Each `.AGGR_DIR/index.db` contains a single table mapping file names to blob locations. The restore pipeline queries this index per-directory.
+Each `.AGGR_DIR/AGGREGATE_INDEX.bidx` is an immutable binary index mapping relative paths to blob locations. The restore pipeline queries this index per-directory.
 
 ### Binary Index (SHARD)
 
@@ -279,7 +279,7 @@ The `AggregatingTarget<T>` wraps any `TargetWriter` and intercepts `write_block`
 3. On `finish()`, all remaining buffers are flushed and the index files are written
 4. Large files and symlinks pass through to the inner `TargetWriter` unchanged
 
-During restore, `LocalRepoRestoreSource` queries the appropriate index (SQLite for DIR_LEVEL, binary for SHARD) to locate each file's data within its blob.
+During restore, `LocalRepoRestoreSource` queries the appropriate binary index (DIR_LEVEL or SHARD) to locate each file's data within its blob.
 
 
 ## Restore and the Aggregate Chain

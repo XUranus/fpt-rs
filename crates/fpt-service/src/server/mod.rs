@@ -38,12 +38,20 @@ mod pm;
 use api::ApiError;
 use cli::{Cli, FsmBackendArg, ImageAccessArg};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct ManagedTask {
     snapshot: TaskStatusSnapshot,
     status_file: PathBuf,
     log_file: PathBuf,
     lease_id: Option<String>,
+    agent: Option<AgentClient>,
+}
+
+#[derive(Clone, Default)]
+struct AgentTls {
+    ca: Option<PathBuf>,
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -51,6 +59,7 @@ struct ServerConfig {
     runtime_dir: PathBuf,
     agent_bin: PathBuf,
     agent: Option<AgentClient>,
+    agent_tls: AgentTls,
     fsm: Option<FsHandle>,
     #[cfg(feature = "sqlite")]
     pm: Option<crate::protect_manager::PmStore>,
@@ -124,22 +133,20 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => path,
         None => default_agent_binary()?,
     };
+    if cli.agent_cert.is_some() != cli.agent_key.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--agent-cert and --agent-key must be provided together",
+        )
+        .into());
+    }
+    let agent_tls = AgentTls {
+        ca: cli.agent_ca.clone(),
+        cert: cli.agent_cert.clone(),
+        key: cli.agent_key.clone(),
+    };
     let agent = match cli.agent_url.clone() {
-        Some(url) => {
-            let client = match (&cli.agent_ca, &cli.agent_cert, &cli.agent_key) {
-                (Some(ca), Some(cert), Some(key)) => AgentClient::with_tls(url, ca, cert, key)?,
-                (Some(ca), None, None) => AgentClient::with_ca(url, ca)?,
-                (None, None, None) => AgentClient::new(url)?,
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "--agent-cert and --agent-key must be provided together",
-                    )
-                    .into())
-                }
-            };
-            Some(client)
-        }
+        Some(url) => Some(build_agent_client(&agent_tls, &url)?),
         None => None,
     };
 
@@ -276,6 +283,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             runtime_dir: cli.runtime_dir.clone(),
             agent_bin,
             agent,
+            agent_tls,
             fsm,
             #[cfg(feature = "sqlite")]
             pm,
@@ -425,14 +433,24 @@ fn record_task_job(state: &AppState, snapshot: &TaskStatusSnapshot) {
     let Some(pm) = state.config.pm.as_ref() else {
         return;
     };
-    let (kind, protection_id) = match &snapshot.request {
-        TaskRequest::Backup(spec) => ("backup", spec.protection_id.clone().unwrap_or_default()),
-        TaskRequest::Restore(spec) => ("restore", spec.protection_id.clone().unwrap_or_default()),
+    let (kind, protection_id, source) = match &snapshot.request {
+        TaskRequest::Backup(spec) => (
+            "backup",
+            spec.protection_id.clone().unwrap_or_default(),
+            spec.source.clone(),
+        ),
+        TaskRequest::Restore(spec) => (
+            "restore",
+            spec.protection_id.clone().unwrap_or_default(),
+            spec.copy_source.clone(),
+        ),
         TaskRequest::Scan(_) => return,
     };
-    if let Err(err) = pm.record_job(
+    if let Err(err) = pm.record_job_with_meta(
         &snapshot.uuid,
         &protection_id,
+        "",
+        &source,
         kind,
         task_state_name(snapshot.state),
     ) {
@@ -499,7 +517,11 @@ fn start_sla_scheduler(state: AppState, tick_secs: u64) {
                         continue;
                     }
                 };
-                let spec = pm::spec_for_protection(&protection);
+                let agent_url = pm
+                    .get_host(&protection.host_id)
+                    .ok()
+                    .map(|host| host.agent_url);
+                let spec = pm::spec_for_protection(&protection, agent_url);
                 if let Err((code, message)) =
                     spawn_task(state.clone(), TaskRequest::Backup(spec)).await
                 {
@@ -687,7 +709,7 @@ async fn get_task_logs(
     State(state): State<AppState>,
     Path(uuid): Path<String>,
 ) -> Result<String, ApiError> {
-    if let Some(agent) = state.config.agent.as_ref() {
+    if let Some(agent) = task_agent(&state, &uuid).await {
         return agent.logs(&uuid).await.map_err(ApiError::server);
     }
     let tasks = state.tasks.read().await;
@@ -695,6 +717,42 @@ async fn get_task_logs(
         .get(&uuid)
         .ok_or_else(|| ApiError::server(format!("task not found: {uuid}")))?;
     fs::read_to_string(&task.log_file).map_err(ApiError::server)
+}
+
+fn normalize_agent_url(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("agent URL is empty".to_string());
+    }
+    let mut url = reqwest::Url::parse(raw)
+        .map_err(|_| "agent URL must be a valid http:// or https:// URL".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("agent URL must use http:// or https://".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("agent URL must not contain credentials".to_string());
+    }
+    if url.host_str().is_none() {
+        return Err("agent URL must include a host".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("agent URL must not contain a query or fragment".to_string());
+    }
+    if url.path() != "/" && !url.path().is_empty() {
+        return Err("agent URL must not contain a path".to_string());
+    }
+    url.set_path("");
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+fn build_agent_client(tls: &AgentTls, raw_url: &str) -> Result<AgentClient, String> {
+    let url = normalize_agent_url(raw_url)?;
+    match (&tls.ca, &tls.cert, &tls.key) {
+        (Some(ca), Some(cert), Some(key)) => AgentClient::with_tls(url, ca, cert, key),
+        (Some(ca), None, None) => AgentClient::with_ca(url, ca),
+        (None, None, None) => AgentClient::new(url),
+        _ => Err("agent client certificate and key must be provided together".to_string()),
+    }
 }
 
 async fn spawn_task(
@@ -712,6 +770,19 @@ async fn spawn_task(
     let request_file = task_dir.join("request.json");
     let status_file = task_dir.join("status.json");
     let log_file = task_dir.join("worker.log");
+
+    let routed_agent = match &request {
+        TaskRequest::Scan(spec) => spec.agent_url.as_deref(),
+        TaskRequest::Backup(spec) => spec.agent_url.as_deref(),
+        TaskRequest::Restore(spec) => spec.agent_url.as_deref(),
+    };
+    let task_agent = match routed_agent {
+        Some(url) => Some(
+            build_agent_client(&state.config.agent_tls, url)
+                .map_err(|err| (-32003, format!("invalid agent route: {err}")))?,
+        ),
+        None => state.config.agent.clone(),
+    };
 
     // FSM-managed tasks receive resource access from the server. The guard
     // aborts/deletes newly allocated backup copies if the worker cannot spawn;
@@ -778,7 +849,7 @@ async fn spawn_task(
     };
     write_status_file(&status_file, &snapshot).map_err(io_to_rpc)?;
 
-    if let Some(agent) = state.config.agent.clone() {
+    if let Some(agent) = task_agent {
         let submitted = agent.submit(&envelope).await.map_err(|e| (-32003, e))?;
         let lease_id = lease_guard.as_mut().map(|guard| guard.disarm());
         if let (Some(fsm), Some(id)) = (state.config.fsm.as_ref(), lease_id.as_deref()) {
@@ -793,6 +864,7 @@ async fn spawn_task(
             status_file,
             log_file,
             lease_id,
+            agent: Some(agent.clone()),
         };
         {
             let mut tasks = state.tasks.write().await;
@@ -838,6 +910,7 @@ async fn spawn_task(
         status_file: status_file.clone(),
         log_file,
         lease_id,
+        agent: None,
     };
 
     {
@@ -1117,13 +1190,9 @@ async fn monitor_remote_task(state: AppState, agent: AgentClient, task_id: Strin
 
 async fn cancel_remote_task(
     state: AppState,
+    agent: AgentClient,
     task_id: &str,
 ) -> Result<TaskStatusSnapshot, (i64, String)> {
-    let agent = state
-        .config
-        .agent
-        .clone()
-        .ok_or_else(|| (-32003, "agent URL is not configured".to_string()))?;
     let snapshot = agent.cancel(task_id).await.map_err(|e| (-32003, e))?;
     {
         let mut tasks = state.tasks.write().await;
@@ -1239,9 +1308,19 @@ async fn reconcile_task_exit(
     Ok(())
 }
 
+async fn task_agent(state: &AppState, task_id: &str) -> Option<AgentClient> {
+    state
+        .tasks
+        .read()
+        .await
+        .get(task_id)
+        .and_then(|task| task.agent.clone())
+        .or_else(|| state.config.agent.clone())
+}
+
 async fn stop_task(state: AppState, task_id: &str) -> Result<TaskStatusSnapshot, (i64, String)> {
-    if state.config.agent.is_some() {
-        return cancel_remote_task(state, task_id).await;
+    if let Some(agent) = task_agent(&state, task_id).await {
+        return cancel_remote_task(state, agent, task_id).await;
     }
     signal_task(
         state,
@@ -1254,8 +1333,8 @@ async fn stop_task(state: AppState, task_id: &str) -> Result<TaskStatusSnapshot,
 }
 
 async fn kill_task(state: AppState, task_id: &str) -> Result<TaskStatusSnapshot, (i64, String)> {
-    if state.config.agent.is_some() {
-        return cancel_remote_task(state, task_id).await;
+    if let Some(agent) = task_agent(&state, task_id).await {
+        return cancel_remote_task(state, agent, task_id).await;
     }
     #[cfg(unix)]
     {

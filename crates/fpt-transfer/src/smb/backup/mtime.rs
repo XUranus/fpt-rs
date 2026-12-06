@@ -29,14 +29,7 @@ pub async fn run_smb_mtime_phase(
         client: &client,
         location,
     };
-    let stats = run_mtime_phase(
-        "SMB",
-        ctrl_dir,
-        source_dir_base,
-        target_prefix,
-        &ops,
-    )
-    .await;
+    let stats = run_mtime_phase("SMB", ctrl_dir, source_dir_base, target_prefix, &ops).await;
 
     if let Err(e) = client.close().await {
         warn!("SMB mtime phase: client close failed: {e}");

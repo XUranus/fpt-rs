@@ -293,5 +293,5 @@ pub fn _unused(_: Arc<()>) {}
 
 
 fn is_aggregate_index_name(name: &str) -> bool {
-    name == "AGGREGATE_INDEX.bidx" || name == "AGGREGATE_IDX.sqlite"
+    name == "AGGREGATE_INDEX.bidx"
 }
