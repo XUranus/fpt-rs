@@ -12,9 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nfs3_client::nfs3_types::nfs3::{
-    createhow3, diropargs3, filename3, nfs_fh3, nfsstat3, sattr3, sattrguard3, set_gid3, set_mode3,
-    set_mtime, set_uid3, stable_how, CREATE3args, MKDIR3args, Nfs3Option, Nfs3Result, SETATTR3args,
-    WRITE3args,
+    createhow3, diropargs3, filename3, nfs_fh3, nfsstat3, sattr3, set_gid3, set_mode3, set_mtime,
+    set_uid3, stable_how, CREATE3args, MKDIR3args, Nfs3Option, Nfs3Result, WRITE3args,
 };
 use nfs3_client::nfs3_types::xdr_codec::Opaque;
 use tokio::sync::RwLock;
@@ -88,14 +87,9 @@ pub async fn nfs_write_task(
                     dir: dir_fh.clone(),
                     name: filename3::from(file_name.as_bytes()),
                 },
-                how: createhow3::UNCHECKED(sattr3 {
-                    mode: set_mode3::Some(0o644),
-                    uid: set_uid3::None,
-                    gid: set_gid3::None,
-                    size: nfs3_client::nfs3_types::nfs3::set_size3::None,
-                    atime: nfs3_client::nfs3_types::nfs3::set_atime::SET_TO_SERVER_TIME,
-                    mtime: set_mtime::SET_TO_SERVER_TIME,
-                }),
+                // Apply the final mode/uid/gid/times in CREATE so the
+                // common per-file path avoids a separate SETATTR RPC.
+                how: createhow3::UNCHECKED(file_meta_to_sattr3(&fcb)),
             })
             .await
         },
@@ -186,21 +180,6 @@ pub async fn nfs_write_task(
                 );
             }
         }
-    }
-
-    // ------------------------------------------------------------------ 4. setattr
-    let new_attrs = file_meta_to_sattr3(&fcb);
-    let setattr_res = {
-        let mut conn = pool.acquire().await;
-        conn.setattr(&SETATTR3args {
-            object: file_fh.clone(),
-            new_attributes: new_attrs,
-            guard: sattrguard3::None,
-        })
-        .await
-    };
-    if let Err(e) = setattr_res {
-        log::warn!("setattr failed for {:?}: {e}", dst_path);
     }
 
     fcb.dst_state = if fcb.dst_offset >= fcb.meta.size {

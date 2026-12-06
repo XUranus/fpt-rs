@@ -183,18 +183,34 @@ link_count=58600 total=556333.025 ms avg=9.494 ms
 | `local→SMB` 恢复 common | 207.05 s / 24.0 MiB/s | 210.80 s / 23.6 MiB/s | 持平 |
 | `qcow2→NFS` 恢复 aggregated | 103.98 s / 47.8 MiB/s | 83.04 s / 59.9 MiB/s | 1.25x |
 
+### 6.6 NFS CREATE 内联文件元数据，消除逐文件 SETATTR
+
+问题：NFS 目标端每个文件都执行 `CREATE` → `WRITE` → `SETATTR`。其中 `SETATTR` 只用于补写 mode/uid/gid/mtime，对 5.86 万个小文件意味着多出 5.86 万次 RPC。
+
+修复：在 `CREATE UNCHECKED` 的 `sattr3` 中直接携带最终 mode/uid/gid/atime/mtime，成功创建后不再单独发 `SETATTR`。
+
+影响文件：`crates/fpt-transfer/src/nfs/backup/writer.rs`
+
+### 6.7 第三轮复测结果
+
+| 场景 | 优化前 | 优化后 | 提升 |
+|---|---:|---:|---:|
+| `local→NFS` 备份 common | 82.77 s / 60.1 MiB/s | 60.49 s / 82.2 MiB/s | 1.37x |
+| `NFS→NFS` 备份 common | 126.25 s / 39.4 MiB/s | 70.30 s / 70.7 MiB/s | 1.80x |
+| `local→NFS` 备份 aggregated | 46.22 s / 107.6 MiB/s | 41.02 s / 121.2 MiB/s | 1.13x |
+| `NFS→NFS` 备份 aggregated | 60.71 s / 81.9 MiB/s | 43.98 s / 113.1 MiB/s | 1.38x |
+
+数据校验：`local→NFS` common 副本恢复到本地后，`fsdiff` 检查 58,890 个条目全部一致，文件 mode/uid/gid/mtime 保持一致。
+
 ## 7. 下一步优化建议（按收益排序）
 
 1. **优化原生 SMB 小文件读取**
    - 现状：4K 文件约 83 文件/s，5 万文件需要约 10 分钟。
    - 方向：批量/流水线 open-read-close；评估按 `file_id` 打开；SMB→SMB 使用 server-side copy；必要时提供 CIFS 挂载快速路径。
-2. **优化 NFS 目标写入**
-   - 现状：`local→NFS` 60.1 MiB/s，显著低于 `NFS→local` 162.6 MiB/s。
-   - 方向：分片写入、连接池与 `jobs/workers/nfs-connections` 参数扫描，检查 NFS COMMIT/稳定性开销。
-3. **优化 qcow2 → NFS 恢复**
+2. **优化 qcow2 → NFS 恢复**
    - 现状：普通格式 50.8 MiB/s，聚合格式已提升到 59.9 MiB/s。
    - 方向：恢复端 NFS 并发与 qcow2 读路径联合调优。
-4. **建立多轮基准**
+3. **建立多轮基准**
    - 当前为单轮结果，page cache 冷热差异明显（local common 8–12 s，aggregated 6.7–40.6 s）。
    - 建议固定 `drop_caches`、每格 3 次取中位数，并记录 CPU/磁盘/NFS/SMB 服务端指标。
 
@@ -223,6 +239,6 @@ python3 tests/perf/bench_matrix.py \
   --restore-targets local --formats common,aggregated --storage dir
 ```
 
-第二轮复测结果 JSON：`tests/perf/results/raw/baseline-smb-restore-r2.jsonl`、`tests/perf/results/raw/qcow2-r2.jsonl`。
+第二轮/第三轮复测结果 JSON：`tests/perf/results/raw/baseline-smb-restore-r2.jsonl`、`tests/perf/results/raw/qcow2-r2.jsonl`、`tests/perf/results/raw/baseline-nfs-write-r2.jsonl`。
 
 单次结果 JSON 位于 `tests/perf/results/raw/`，完整报告由脚本生成到运行目录 `report.md`。
