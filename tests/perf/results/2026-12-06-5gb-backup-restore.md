@@ -202,6 +202,16 @@ link_count=58600 total=556333.025 ms avg=9.494 ms
 
 数据校验：`local→NFS` common 副本恢复到本地后，`fsdiff` 检查 58,890 个条目全部一致，文件 mode/uid/gid/mtime 保持一致。
 
+### 6.8 SMB 源每个文件任务使用独立句柄缓存
+
+问题：`SmbSource` 的 `file_cache` 是所有任务共享的 `Mutex<HashMap>`。复制管线为每个文件任务克隆 source，但所有克隆仍共享同一把全局锁；5 万个小文件会产生约 10 万次全局锁竞争。
+
+修复：为每个任务克隆独立句柄缓存。多 block 文件仍在同一任务内复用句柄，短文件不再争抢全局 HashMap。
+
+结果：`SMB→local` aggregated 备份 `468.40s → 446.20s`，`10.6 → 11.1 MiB/s`，提升约 4.7%。
+
+影响文件：`crates/fpt-transfer/src/smb/backup/transport.rs`
+
 ## 7. 下一步优化建议（按收益排序）
 
 1. **优化原生 SMB 小文件读取**
@@ -214,7 +224,55 @@ link_count=58600 total=556333.025 ms avg=9.494 ms
    - 当前为单轮结果，page cache 冷热差异明显（local common 8–12 s，aggregated 6.7–40.6 s）。
    - 建议固定 `drop_caches`、每格 3 次取中位数，并记录 CPU/磁盘/NFS/SMB 服务端指标。
 
-## 8. 复现
+## 8. SMB 原生小文件瓶颈分析
+
+### 8.1 实验
+
+- 数据集：4 KiB x 50,000、256 KiB x 5,000、1 MiB x 3,600，共 58,600 文件 / 4.86 GiB。
+- 场景：SMB 源（原生 smb-rs 客户端）→ local 目标，aggregated 格式。
+- 结果：446–468 s，约 128–131 文件/s，10.6–11.1 MiB/s。
+- 对照：同一数据通过内核 CIFS 挂载读取 200 个 1 MiB 文件约 0.57 s（约 350 MiB/s）；local 源备份约 610 MiB/s。说明 SMB 服务端磁盘和网络不是瓶颈，瓶颈在逐文件 SMB 客户端路径。
+- 扫描阶段仅约 3–8 s，且已移除逐文件硬链接探测，因此瓶颈在 copy 阶段。
+
+### 8.2 协议层原因
+
+SMB2 没有“一次读取多个文件”的批量数据操作。每个文件至少需要：
+
+1. `CREATE`（打开文件，服务端做路径解析和句柄分配）
+2. `READ`（读取数据）
+3. `CLOSE`（释放句柄）
+
+5.86 万文件约产生 17.6 万次请求/响应。4 KiB 文件只有一次 4 KiB READ，无法摊薄 CREATE/CLOSE 的固定成本，因此小文件吞吐由“文件数/s”而不是“字节/s”决定。
+
+从 smb-rs trace 可以看到多个文件的 `CREATE` 在响应返回前已发出，说明连接上存在请求流水线，不是简单的“一问一答串行”。但每个文件仍必须完成自己的 CREATE/READ/CLOSE 生命周期。
+
+### 8.3 实现层原因
+
+结合 smb-rs 源码：
+
+- `Resource::create` 固定附带两个 create context：
+  - `MxAc`（QueryMaximalAccess）
+  - `QFiD`（QueryOnDiskId）
+  这两个 context 对 FPT 的只读顺序流没有直接价值，但每次打开文件都会增加服务端处理和响应内容。
+- `ParallelWorker` 每条连接只有一个发送循环和一个接收循环，但支持多个 outstanding request；`SmbClientPool` 默认 4 条连接、自动 8 个 copy task。连接数从 4 提到 8、任务从 8 提到 16，实测无明显收益。
+- 我们尝试把 `CLOSE` 放到后台异步执行：
+  - 直接 drop 句柄（smb-rs 会为每次 drop spawn 一个 close task）导致 5 GiB 任务超过 600 s。
+  - 用 8 个 permit 限制后台 close 仍然超过 600 s。
+  - 原因：CLOSE 与 CREATE/READ 争用同一连接，后台 close 增加了 outstanding 请求压力，而不是减少关键路径。
+- 将全局句柄缓存改为每任务独立缓存后，任务从 468 s 降到 446 s，说明实现层的锁竞争存在，但只占小头。
+
+### 8.4 结论
+
+当前 SMB 原生小文件瓶颈约 **90% 在协议/服务端逐文件 open/close 固定成本**，约 **10% 在 smb-rs 实现细节**（create contexts、全局缓存锁、close 调度）。单纯调连接数、任务数、buffer 大小不会带来数量级提升。
+
+要获得数量级提升，需要结构性改动：
+
+1. SMB2 compounding：把 `CREATE + READ + CLOSE` 合并为一个 compounded request，减少 round trip。
+2. `OPEN_BY_FILE_ID`：扫描阶段保留 128-bit FileId，copy 阶段跳过路径解析。
+3. SMB→SMB 使用 `srv_copy`（FSCTL_SRV_COPYCHUNK），避免数据进入客户端。
+4. 受控的本地 CIFS 挂载快速路径：当 SMB share 已在本机挂载时，直接走挂载点。
+
+## 9. 复现
 
 ```bash
 cargo +1.89.0 build --release --features nfs,smb \

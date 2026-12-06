@@ -80,12 +80,25 @@ pub fn new_file_cache() -> SmbFileCache {
 /// Paths in [`CopyBlock::src_path`] are relative to the configured SMB root.
 /// A per-file handle cache keeps each file open across sequential block reads
 /// and closes it at EOF or on error.
-#[derive(Clone)]
 pub struct SmbSource {
     pub location: crate::smb::SmbLocation,
     pub pool: Arc<crate::smb::SmbClientPool>,
     pub buffer_size: usize,
     pub file_cache: SmbFileCache,
+}
+
+impl Clone for SmbSource {
+    fn clone(&self) -> Self {
+        // The copy pipeline clones the source once per file task. Give each
+        // task a private handle cache so short files do not contend on one
+        // global HashMap mutex for every block.
+        Self {
+            location: self.location.clone(),
+            pool: Arc::clone(&self.pool),
+            buffer_size: self.buffer_size,
+            file_cache: new_file_cache(),
+        }
+    }
 }
 
 impl SmbSource {
