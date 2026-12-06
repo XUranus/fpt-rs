@@ -81,13 +81,13 @@
 |---|---|---:|---:|---:|
 | local → local | common | 32.74 s | 151.9 MiB/s | 1,789.7 |
 | local → NFS | common | 72.26 s | 68.8 MiB/s | 811.0 |
-| local → SMB | common | 207.05 s | 24.0 MiB/s | 283.0 |
+| local → SMB | common | 210.80 s | 23.6 MiB/s | 278.0 |
 | NFS → local | common | 18.93 s | 262.7 MiB/s | 3,095.9 |
 | NFS → NFS | common | 45.34 s | 109.7 MiB/s | 1,292.3 |
 | SMB → local | common | 83.55 s | 59.5 MiB/s | 701.4 |
 | local → local | aggregated | 16.79 s | 296.2 MiB/s | 3,490.5 |
 | local → NFS | aggregated | 101.28 s | 49.1 MiB/s | 578.6 |
-| local → SMB | aggregated | 1222.21 s | 4.1 MiB/s | 47.9 |
+| local → SMB | aggregated | 211.50 s | 23.5 MiB/s | 277.1 |
 | NFS → local | aggregated | 20.85 s | 238.5 MiB/s | 2,810.4 |
 | NFS → NFS | aggregated | 43.47 s | 114.4 MiB/s | 1,348.1 |
 | SMB → local | aggregated | 107.78 s | 46.1 MiB/s | 543.7 |
@@ -112,7 +112,7 @@ qcow2 通过 ProtectServer embedded FSM 分配卷，容器内 `qemu-nbd` + XFS�
 | qcow2 → local | common | 51.29 s | 97.0 MiB/s | 1,142.5 |
 | qcow2 → NFS | common | 97.90 s | 50.8 MiB/s | 598.6 |
 | qcow2 → local | aggregated | 16.86 s | 295.0 MiB/s | 3,476.7 |
-| qcow2 → NFS | aggregated | 103.98 s | 47.8 MiB/s | 563.6 |
+| qcow2 → NFS | aggregated | 83.04 s | 59.9 MiB/s | 705.7 |
 
 ## 5. 关键结论
 
@@ -121,7 +121,7 @@ qcow2 通过 ProtectServer embedded FSM 分配卷，容器内 `qemu-nbd` + XFS�
 3. **SMB 普通格式对大量小文件极慢**：`local→SMB` common 仅 7.1 MiB/s、83.6 文件/s，5 GiB 需要约 11.7 分钟。
 4. **聚合格式显著改善 SMB 目标**：同样 `local→SMB`，aggregated 提升到 116.8 MiB/s、42.6 s，约为 common 的 16 倍。
 5. **SMB 源仍是最大瓶颈**：`SMB→local` common 在 1500 s 内只写完 3.18 GiB；aggregated 完成 4.86 GiB 用 468 s（10.6 MiB/s）。原生 SMB 客户端逐文件 open/read/close 是主因。
-6. **聚合恢复写 SMB 出现倒退**：`local→SMB` 恢复 common 为 207 s（24.0 MiB/s），aggregated 反而为 1222 s（4.1 MiB/s），需要继续优化聚合恢复路径。
+6. **聚合恢复写 SMB 的并发预算已修复**：优化前 aggregated 为 1222 s（4.1 MiB/s），第二轮优化后为 211.5 s（23.5 MiB/s），与 common 的 210.8 s 基本持平。
 7. **qcow2 存储开销约为本地目录的 1.5–2 倍**：`local→qcow2` common 204.8 MiB/s，`qcow2→local` common 97.0 MiB/s；聚合恢复本地仍可达 295 MiB/s。
 
 ## 6. 本次已落地的性能修复
@@ -156,21 +156,45 @@ link_count=58600 total=556333.025 ms avg=9.494 ms
 
 影响文件：`crates/fpt-transfer/src/backup/aio/pipeline.rs`
 
+### 6.4 恢复阶段保持恒定总并发预算
+
+问题：聚合副本通常只有一个 restore control file，而普通副本会生成多个 control file。旧逻辑每个 subtask 都固定使用 `worker_count`：
+
+- 聚合恢复：1 个 subtask x 8 workers = 8 个并发任务；
+- 普通恢复：8 个 subtask x 8 workers = 64 个并发任务。
+
+因此聚合恢复写 SMB 时只有普通恢复的 1/8 并发，吞吐从 24 MiB/s 掉到 4.1 MiB/s。
+
+修复：按“本阶段实际 subtask 数”分配每个 subtask 的 worker/连接数，保持总预算为 `worker_count * max_concurrent_subtasks`（上限 64）。例如：
+
+| 阶段 subtask 数 | 每个 subtask worker |
+|---:|---:|
+| 1 | 64 |
+| 2 | 32 |
+| 8 | 8 |
+
+影响文件：`crates/fpt-transfer/src/job/restore_job.rs`
+
+### 6.5 第二轮复测结果
+
+| 场景 | 优化前 | 优化后 | 提升 |
+|---|---:|---:|---:|
+| `local→SMB` 恢复 aggregated | 1222.21 s / 4.1 MiB/s | 211.50 s / 23.5 MiB/s | 5.8x |
+| `local→SMB` 恢复 common | 207.05 s / 24.0 MiB/s | 210.80 s / 23.6 MiB/s | 持平 |
+| `qcow2→NFS` 恢复 aggregated | 103.98 s / 47.8 MiB/s | 83.04 s / 59.9 MiB/s | 1.25x |
+
 ## 7. 下一步优化建议（按收益排序）
 
-1. **优化聚合副本恢复到 SMB**
-   - 现状：4.1 MiB/s，比 common 恢复慢 6 倍。
-   - 方向：减少每文件 `restore_metadata` 的 SMB round trip；批量提取 blob 后流水线写目标；评估 blob cache 锁竞争；对大 blob 恢复使用更大并发。
-2. **优化原生 SMB 小文件读取**
+1. **优化原生 SMB 小文件读取**
    - 现状：4K 文件约 83 文件/s，5 万文件需要约 10 分钟。
    - 方向：批量/流水线 open-read-close；评估按 `file_id` 打开；SMB→SMB 使用 server-side copy；必要时提供 CIFS 挂载快速路径。
-3. **优化 NFS 目标写入**
+2. **优化 NFS 目标写入**
    - 现状：`local→NFS` 60.1 MiB/s，显著低于 `NFS→local` 162.6 MiB/s。
    - 方向：分片写入、连接池与 `jobs/workers/nfs-connections` 参数扫描，检查 NFS COMMIT/稳定性开销。
-4. **优化 qcow2 → NFS 恢复**
-   - 现状：48–51 MiB/s，低于 qcow2 → local。
+3. **优化 qcow2 → NFS 恢复**
+   - 现状：普通格式 50.8 MiB/s，聚合格式已提升到 59.9 MiB/s。
    - 方向：恢复端 NFS 并发与 qcow2 读路径联合调优。
-5. **建立多轮基准**
+4. **建立多轮基准**
    - 当前为单轮结果，page cache 冷热差异明显（local common 8–12 s，aggregated 6.7–40.6 s）。
    - 建议固定 `drop_caches`、每格 3 次取中位数，并记录 CPU/磁盘/NFS/SMB 服务端指标。
 
@@ -198,5 +222,7 @@ python3 tests/perf/bench_matrix.py \
   --run-id baseline-smb-target --sources local --targets smb \
   --restore-targets local --formats common,aggregated --storage dir
 ```
+
+第二轮复测结果 JSON：`tests/perf/results/raw/baseline-smb-restore-r2.jsonl`、`tests/perf/results/raw/qcow2-r2.jsonl`。
 
 单次结果 JSON 位于 `tests/perf/results/raw/`，完整报告由脚本生成到运行目录 `report.md`。

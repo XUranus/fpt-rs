@@ -348,6 +348,7 @@ impl BackupRestoreJob for FileRestoreJob {
             }
 
             let mut handles: Vec<(String, thread::JoinHandle<_>)> = Vec::new();
+            let phase_ctrls_len = phase_ctrls.len();
 
             for ctrl_file in phase_ctrls {
                 let subtask_uuid = Uuid::new_v4().to_string();
@@ -360,7 +361,12 @@ impl BackupRestoreJob for FileRestoreJob {
                     enable_delete: false,
                     enable_mtime: false,
                     copy_buffer_size: 1024 * 1024,
-                    worker_count: cfg.worker_count,
+                    worker_count: restore_subtask_worker_count(
+                        &restore_target_for_subtasks,
+                        cfg.worker_count,
+                        cfg.max_concurrent_subtasks,
+                        phase_ctrls_len,
+                    ),
                     sync_writes: cfg.sync_writes,
                     target_prefix: String::new(),
                     failure_log: None,
@@ -672,7 +678,12 @@ fn run_restore_control_phase(
                 enable_delete: false,
                 enable_mtime: false,
                 copy_buffer_size: 1024 * 1024,
-                worker_count: cfg.worker_count,
+                worker_count: restore_subtask_worker_count(
+                    restore_target,
+                    cfg.worker_count,
+                    concurrency,
+                    chunk.len(),
+                ),
                 sync_writes: cfg.sync_writes,
                 target_prefix: String::new(),
                 failure_log: None,
@@ -805,6 +816,27 @@ fn cleanup_remote_staging(cfg: &RestoreJobConfig, local_copy_root: &PathBuf) {
     } else if name.starts_with("RESTORE_") {
         let _ = std::fs::remove_dir_all(local_copy_root);
     }
+}
+
+/// Keep total remote restore concurrency stable across subtask counts.
+///
+/// A restore phase may produce one control file (aggregated copies) or many
+/// (common copies). Each subtask builds its own target pool from
+/// `worker_count`; if we keep that value fixed, a single-subtask restore gets
+/// only 1x parallelism while an 8-subtask restore gets 8x. Scale the
+/// per-subtask count so the phase still reaches `worker_count * concurrency`
+/// total file tasks/connections.
+fn restore_subtask_worker_count(
+    target: &DataLocation,
+    worker_count: usize,
+    concurrency: usize,
+    subtasks: usize,
+) -> usize {
+    if target.is_local() {
+        return worker_count.max(1);
+    }
+    let desired_total = worker_count.saturating_mul(concurrency.max(1));
+    (desired_total / subtasks.max(1)).clamp(1, 64)
 }
 
 /// Scale per-subtask NFS connection pools so that `jobs` concurrent restore
@@ -957,4 +989,25 @@ fn parse_manifest_source_base(spec: &str) -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from(spec));
     }
     PathBuf::from(spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_restore_keeps_per_subtask_workers() {
+        let target = DataLocation::Local(PathBuf::from("/tmp/restore"));
+        assert_eq!(restore_subtask_worker_count(&target, 8, 8, 1), 8);
+        assert_eq!(restore_subtask_worker_count(&target, 8, 8, 8), 8);
+    }
+
+    #[cfg(feature = "smb")]
+    #[test]
+    fn remote_restore_worker_budget_is_stable() {
+        let target = DataLocation::Smb(crate::smb::SmbLocation::new("host", "share"));
+        assert_eq!(restore_subtask_worker_count(&target, 8, 8, 1), 64);
+        assert_eq!(restore_subtask_worker_count(&target, 8, 8, 2), 32);
+        assert_eq!(restore_subtask_worker_count(&target, 8, 8, 8), 8);
+    }
 }
