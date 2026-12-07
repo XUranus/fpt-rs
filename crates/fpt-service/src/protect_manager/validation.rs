@@ -160,6 +160,16 @@ pub fn validate_backup_inputs(
     normalize_protection("Backup task", source, target, format, retention_secs)
 }
 
+pub(crate) fn normalize_protection_type(value: &str) -> Result<String, PmError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "fileset" | "file" | "file_set" => Ok("fileset".to_string()),
+        "volume" | "block" => Ok("volume".to_string()),
+        other => Err(PmError::Invalid(format!(
+            "unsupported protection type: {other}"
+        ))),
+    }
+}
+
 pub(crate) fn normalize_protection(
     name: &str,
     source: &str,
@@ -323,16 +333,8 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(paths.len(), 3);
-        assert!(validate_backup_paths(&[
-            "/home/me".into(),
-            "/home/me/docs".into(),
-        ])
-        .is_err());
-        assert!(validate_backup_paths(&[
-            "/home/me".into(),
-            "/home/me".into(),
-        ])
-        .is_err());
+        assert!(validate_backup_paths(&["/home/me".into(), "/home/me/docs".into(),]).is_err());
+        assert!(validate_backup_paths(&["/home/me".into(), "/home/me".into(),]).is_err());
         assert!(validate_backup_paths(&["/".into(), "/etc".into()]).is_err());
         assert!(validate_backup_paths(&["relative".into()]).is_err());
     }

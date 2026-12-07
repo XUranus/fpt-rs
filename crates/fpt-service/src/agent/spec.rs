@@ -21,6 +21,9 @@ pub enum TaskKind {
     Scan,
     Backup,
     Restore,
+    Mount,
+    Unmount,
+    Index,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -82,6 +85,7 @@ pub enum BackupFormatArg {
 pub enum RestorePolicyArg {
     Skip,
     Replace,
+    KeepNewer,
 }
 
 impl From<RestorePolicyArg> for RestorePolicy {
@@ -89,6 +93,7 @@ impl From<RestorePolicyArg> for RestorePolicy {
         match value {
             RestorePolicyArg::Skip => RestorePolicy::Skip,
             RestorePolicyArg::Replace => RestorePolicy::Replace,
+            RestorePolicyArg::KeepNewer => RestorePolicy::KeepNewer,
         }
     }
 }
@@ -408,6 +413,117 @@ pub struct RestoreTaskSpec {
     pub nfs_gid: Option<u32>,
     #[serde(default)]
     pub event_callback: Option<EventCallback>,
+    /// Optional path for the job-level failure list.
+    #[serde(default)]
+    pub failure_log_path: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub verbose: u8,
+}
+
+impl Default for RestoreTaskSpec {
+    fn default() -> Self {
+        Self {
+            copy_source: String::new(),
+            target: String::new(),
+            agent_url: None,
+            protection_id: None,
+            copy_id: None,
+            copy_name: None,
+            policy: default_restore_policy(),
+            temp_dir: default_backup_temp_dir(),
+            jobs: default_job_count(),
+            workers: default_worker_count(),
+            hardlinks: false,
+            mtime: true,
+            sync: false,
+            verify: false,
+            io_mode: IoMode::Auto,
+            special_file_policy: SpecialFilePolicy::default(),
+            paths: Vec::new(),
+            nfs_connections: default_nfs_connections(),
+            nfs_uid: None,
+            nfs_gid: None,
+            event_callback: None,
+            failure_log_path: None,
+            verbose: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexTaskSpec {
+    /// Copy root (the directory containing D_REPO/M_REPO/C_REPO).
+    pub copy_source: String,
+    #[serde(default)]
+    pub agent_url: Option<String>,
+    #[serde(default)]
+    pub protection_id: Option<String>,
+    #[serde(default)]
+    pub copy_id: Option<String>,
+    #[serde(default)]
+    pub copy_name: Option<String>,
+    /// Rebuild even if a ready index already exists.
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default = "default_backup_temp_dir")]
+    pub temp_dir: PathBuf,
+    #[serde(default)]
+    pub event_callback: Option<EventCallback>,
+    #[serde(default)]
+    pub verbose: u8,
+}
+
+impl Default for IndexTaskSpec {
+    fn default() -> Self {
+        Self {
+            copy_source: String::new(),
+            agent_url: None,
+            protection_id: None,
+            copy_id: None,
+            copy_name: None,
+            force: false,
+            temp_dir: default_backup_temp_dir(),
+            event_callback: None,
+            verbose: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MountTaskSpec {
+    /// Copy root (the directory containing D_REPO/manifest.json).
+    pub copy_source: String,
+    #[serde(default)]
+    pub protection_id: Option<String>,
+    #[serde(default)]
+    pub copy_name: Option<String>,
+    #[serde(default)]
+    pub agent_url: Option<String>,
+    /// Filled by ProtectServer with `/mnt/fpt/livemnt/<task-uuid>`.
+    #[serde(default)]
+    pub mount_point: Option<String>,
+    /// Passed to the worker via environment; stripped before request/status persistence.
+    #[serde(default)]
+    pub sudo_password: Option<String>,
+    #[serde(default)]
+    pub event_callback: Option<EventCallback>,
+    #[serde(default)]
+    pub verbose: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnmountTaskSpec {
+    pub mount_point: String,
+    #[serde(default)]
+    pub protection_id: Option<String>,
+    #[serde(default)]
+    pub copy_name: Option<String>,
+    #[serde(default)]
+    pub agent_url: Option<String>,
+    #[serde(default)]
+    pub sudo_password: Option<String>,
+    #[serde(default)]
+    pub event_callback: Option<EventCallback>,
     #[serde(default)]
     pub verbose: u8,
 }
@@ -418,6 +534,9 @@ pub enum TaskRequest {
     Scan(ScanTaskSpec),
     Backup(BackupTaskSpec),
     Restore(RestoreTaskSpec),
+    Mount(MountTaskSpec),
+    Unmount(UnmountTaskSpec),
+    Index(IndexTaskSpec),
 }
 
 impl TaskRequest {
@@ -426,6 +545,9 @@ impl TaskRequest {
             Self::Scan(_) => TaskKind::Scan,
             Self::Backup(_) => TaskKind::Backup,
             Self::Restore(_) => TaskKind::Restore,
+            Self::Mount(_) => TaskKind::Mount,
+            Self::Unmount(_) => TaskKind::Unmount,
+            Self::Index(_) => TaskKind::Index,
         }
     }
 
@@ -434,6 +556,9 @@ impl TaskRequest {
             Self::Scan(spec) => spec.verbose,
             Self::Backup(spec) => spec.verbose,
             Self::Restore(spec) => spec.verbose,
+            Self::Mount(spec) => spec.verbose,
+            Self::Unmount(spec) => spec.verbose,
+            Self::Index(spec) => spec.verbose,
         }
     }
 
@@ -442,6 +567,25 @@ impl TaskRequest {
             Self::Scan(spec) => spec.event_callback.as_ref(),
             Self::Backup(spec) => spec.event_callback.as_ref(),
             Self::Restore(spec) => spec.event_callback.as_ref(),
+            Self::Mount(spec) => spec.event_callback.as_ref(),
+            Self::Unmount(spec) => spec.event_callback.as_ref(),
+            Self::Index(spec) => spec.event_callback.as_ref(),
+        }
+    }
+
+    pub fn sudo_password(&self) -> Option<&str> {
+        match self {
+            Self::Mount(spec) => spec.sudo_password.as_deref(),
+            Self::Unmount(spec) => spec.sudo_password.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn clear_sudo_password(&mut self) {
+        match self {
+            Self::Mount(spec) => spec.sudo_password = None,
+            Self::Unmount(spec) => spec.sudo_password = None,
+            _ => {}
         }
     }
 }
@@ -488,6 +632,9 @@ pub struct TaskEvent {
     pub label: String,
     #[serde(default)]
     pub params: serde_json::Value,
+    /// 0 = success/info, -1 = failure, 1 = warning.
+    #[serde(default)]
+    pub level: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

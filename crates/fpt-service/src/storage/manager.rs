@@ -67,10 +67,7 @@ impl<B: StorageBackend> FsManager<B> {
     /// On construction, persisted leases are loaded and reconciled: leases that
     /// were active when the server stopped become `orphaned`, and missing copies
     /// become `failed`. Data is never deleted during reconciliation.
-    pub fn persistent(
-        backend: B,
-        state_dir: impl Into<PathBuf>,
-    ) -> Result<Self, FsmError> {
+    pub fn persistent(backend: B, state_dir: impl Into<PathBuf>) -> Result<Self, FsmError> {
         let store = Arc::new(JsonLeaseStore::new(state_dir)?);
         Self::with_store(backend, store)
     }
@@ -171,9 +168,7 @@ impl<B: StorageBackend> FsManager<B> {
             limits: resource.limits.clone(),
             created_at_unix: now,
             expires_at_unix: now.saturating_add(ttl),
-            retention_until_unix: request
-                .retention_secs
-                .map(|secs| now.saturating_add(secs)),
+            retention_until_unix: request.retention_secs.map(|secs| now.saturating_add(secs)),
         };
         let record = LeaseRecord {
             lease: lease.clone(),
@@ -195,8 +190,7 @@ impl<B: StorageBackend> FsManager<B> {
                 .leases
                 .values()
                 .filter(|record| {
-                    record.lease.repo_id == request.protection_id
-                        && record.lease.state.is_active()
+                    record.lease.repo_id == request.protection_id && record.lease.state.is_active()
                 })
                 .map(|record| record.lease.limits.capacity_bytes.unwrap_or(0))
                 .sum::<u64>()
@@ -204,22 +198,15 @@ impl<B: StorageBackend> FsManager<B> {
         let active = {
             let inner = self.lock();
             inner.leases.values().any(|record| {
-                record.lease.repo_id == request.protection_id
-                    && record.lease.state.is_active()
+                record.lease.repo_id == request.protection_id && record.lease.state.is_active()
             })
         };
 
         let mut usage = self.backend.repo_usage(&request.protection_id)?;
         let requested = request.capacity_hint.unwrap_or(0);
-        let max_size = self
-            .capacity
-            .max_repo_bytes
-            .or(self.capacity.quota_bytes);
+        let max_size = self.capacity.max_repo_bytes.or(self.capacity.quota_bytes);
         if let Some(usage_value) = usage {
-            if self.capacity.min_free_percent > 0
-                && !active
-                && self.capacity.grow_step_bytes > 0
-            {
+            if self.capacity.min_free_percent > 0 && !active && self.capacity.grow_step_bytes > 0 {
                 let mut current = usage_value;
                 for _ in 0..16 {
                     let used_percent = if current.total_bytes == 0 {
@@ -264,9 +251,7 @@ impl<B: StorageBackend> FsManager<B> {
             let used = usage.map(|u| u.used_bytes).unwrap_or(0);
             if used.saturating_add(reserved).saturating_add(requested) > quota {
                 return Err(FsmError::InsufficientCapacity {
-                    requested: used
-                        .saturating_add(reserved)
-                        .saturating_add(requested),
+                    requested: used.saturating_add(reserved).saturating_add(requested),
                     available: quota,
                 });
             }
@@ -296,9 +281,7 @@ impl<B: StorageBackend> FsManager<B> {
         request: PrepareRequest,
     ) -> Result<ResourceLease, FsmError> {
         validate_id("job_id", &request.job_id)?;
-        if reference.copy_id.is_none()
-            && reference.copy_name.is_none()
-            && reference.path.is_none()
+        if reference.copy_id.is_none() && reference.copy_name.is_none() && reference.path.is_none()
         {
             return Err(FsmError::InvalidArgument(
                 "restore reference requires copy_id, copy_name, or path".to_string(),
@@ -755,9 +738,7 @@ impl<B: StorageBackend> FsManager<B> {
             inner
                 .jobs
                 .insert(record.lease.job_id.clone(), record.lease.lease_id.clone());
-            inner
-                .leases
-                .insert(record.lease.lease_id.clone(), record);
+            inner.leases.insert(record.lease.lease_id.clone(), record);
         }
         Ok(())
     }
@@ -1088,7 +1069,10 @@ mod tests {
         assert_eq!(loaded.state, LeaseState::Orphaned);
 
         fsm.release(&lease.lease_id).unwrap();
-        assert_eq!(fsm.get(&lease.lease_id).unwrap().state, LeaseState::Released);
+        assert_eq!(
+            fsm.get(&lease.lease_id).unwrap().state,
+            LeaseState::Released
+        );
         fsm.destroy_copy(&lease.lease_id).unwrap();
         assert!(matches!(
             fsm.get(&lease.lease_id),

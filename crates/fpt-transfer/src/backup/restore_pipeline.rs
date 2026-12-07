@@ -26,6 +26,7 @@ use crate::backup::copy_plan::{produce_copy_plan, CopyPlanEntry, FileCopyPlan};
 use crate::backup::RestoreStats;
 use crate::core::policy::RestorePolicy;
 use crate::core::special_file_policy::SpecialFilePolicy;
+use crate::failure::{FailureItemType, FailureRecord, FailureRecorder};
 use crate::scanner::metadata::FileMeta;
 
 #[derive(Clone)]
@@ -99,8 +100,9 @@ impl SourceReader for LocalRepoRestoreSource {
                         .d_repo_base
                         .join(&blob_dir)
                         .join(BINARY_DIR_INDEX_FILE_NAME);
-                    read_dir_index(&index_path, &rel_path_string)
-                    .map_err(|e| format!("query dir aggregate index {}: {e}", index_path.display()))
+                    read_dir_index(&index_path, &rel_path_string).map_err(|e| {
+                        format!("query dir aggregate index {}: {e}", index_path.display())
+                    })
                 }
             };
 
@@ -293,8 +295,9 @@ impl SourceReader for RemoteRepoRestoreSource {
                         .d_repo_base
                         .join(&blob_dir)
                         .join(BINARY_DIR_INDEX_FILE_NAME);
-                    read_dir_index(&index_path, &rel_path_string)
-                    .map_err(|e| format!("query dir aggregate index {}: {e}", index_path.display()))
+                    read_dir_index(&index_path, &rel_path_string).map_err(|e| {
+                        format!("query dir aggregate index {}: {e}", index_path.display())
+                    })
                 }
             };
 
@@ -493,6 +496,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
     log_prefix: &'static str,
     max_concurrent_tasks: usize,
     cancel: crate::cancel::CancelToken,
+    failure_recorder: Option<FailureRecorder>,
 ) where
     T: TargetWriter,
     R: RestoreOps + Clone + Send + Sync + 'static,
@@ -509,6 +513,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
             control_file, meta_dir
         );
         stats.lock().unwrap().files_failed += 1;
+        if let Some(recorder) = &failure_recorder {
+            recorder.record(FailureRecord::from_detail(
+                "restore",
+                "open_control",
+                FailureItemType::Unknown,
+                control_file.to_string_lossy(),
+                "cannot open control file or metadata directory",
+                1,
+            ));
+        }
         return;
     }
 
@@ -548,6 +562,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
                 let target2 = target.clone();
                 let stats2 = Arc::clone(&stats);
                 let task_sem2 = Arc::clone(&task_sem);
+                let recorder2 = failure_recorder.clone();
                 let path = dst_path;
                 let permit = task_sem2.acquire_owned().await.unwrap();
                 let h = tokio::spawn(async move {
@@ -560,6 +575,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
                         }
                         Err(e) => {
                             error!("{log_prefix}: mkdir {:?}: {e}", path);
+                            if let Some(recorder) = &recorder2 {
+                                recorder.record(FailureRecord::from_detail(
+                                    "restore",
+                                    "create_dir",
+                                    FailureItemType::Directory,
+                                    path.to_string_lossy(),
+                                    e,
+                                    1,
+                                ));
+                            }
                         }
                     }
                 });
@@ -596,6 +621,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
                         Err(e) => {
                             error!("{log_prefix}: symlink {:?}: {e}", symlink_full_path);
                             stats.lock().unwrap().files_failed += 1;
+                            if let Some(recorder) = &failure_recorder {
+                                recorder.record(FailureRecord::from_detail(
+                                    "restore",
+                                    "create_symlink",
+                                    FailureItemType::Symlink,
+                                    symlink_full_path.to_string_lossy(),
+                                    e,
+                                    1,
+                                ));
+                            }
                         }
                     }
                     continue;
@@ -621,6 +656,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
                                 Err(e) => {
                                     error!("{log_prefix}: special {:?}: {e}", full);
                                     stats.lock().unwrap().files_failed += 1;
+                                    if let Some(recorder) = &failure_recorder {
+                                        recorder.record(FailureRecord::from_detail(
+                                            "restore",
+                                            "create_special",
+                                            FailureItemType::Special,
+                                            full.to_string_lossy(),
+                                            e.to_string(),
+                                            1,
+                                        ));
+                                    }
                                 }
                             }
                         }
@@ -648,6 +693,7 @@ pub async fn run_restore_copy_pipeline<T, R>(
                 let local_target_base2 = target_local_base.clone();
                 let restore_ops2 = restore_ops.clone();
                 let cancel2 = cancel.clone();
+                let recorder2 = failure_recorder.clone();
 
                 let permit = task_sem2.acquire_owned().await.unwrap();
                 let h = tokio::spawn(async move {
@@ -687,6 +733,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
                             Err((failed_block, msg)) => {
                                 error!("{log_prefix}: read {:?}: {msg}", failed_block.src_path);
                                 stats2.lock().unwrap().files_failed += 1;
+                                if let Some(recorder) = &recorder2 {
+                                    recorder.record(FailureRecord::from_detail(
+                                        "restore",
+                                        "read",
+                                        FailureItemType::File,
+                                        failed_block.src_path.to_string_lossy(),
+                                        msg,
+                                        1,
+                                    ));
+                                }
                                 return;
                             }
                         };
@@ -697,6 +753,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
                                 block.src_path
                             );
                             stats2.lock().unwrap().files_failed += 1;
+                            if let Some(recorder) = &recorder2 {
+                                recorder.record(FailureRecord::from_detail(
+                                    "restore",
+                                    "read",
+                                    FailureItemType::File,
+                                    block.src_path.to_string_lossy(),
+                                    "zero-length chunk before EOF",
+                                    1,
+                                ));
+                            }
                             return;
                         }
 
@@ -705,6 +771,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
                             Err((failed_block, msg)) => {
                                 error!("{log_prefix}: write {:?}: {msg}", failed_block.dst_path);
                                 stats2.lock().unwrap().files_failed += 1;
+                                if let Some(recorder) = &recorder2 {
+                                    recorder.record(FailureRecord::from_detail(
+                                        "restore",
+                                        "write",
+                                        FailureItemType::File,
+                                        failed_block.dst_path.to_string_lossy(),
+                                        msg,
+                                        1,
+                                    ));
+                                }
                                 return;
                             }
                         };
@@ -742,6 +818,16 @@ pub async fn run_restore_copy_pipeline<T, R>(
                     src_path
                 );
                 stats.lock().unwrap().files_failed += 1;
+                if let Some(recorder) = &failure_recorder {
+                    recorder.record(FailureRecord::from_detail(
+                        "restore",
+                        "read",
+                        FailureItemType::File,
+                        src_path.to_string_lossy(),
+                        "unexpected aggregate restore plan",
+                        1,
+                    ));
+                }
             }
         }
     }

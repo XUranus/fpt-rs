@@ -753,6 +753,8 @@ fn cmd_restore(args: RestoreCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         cancel: Default::default(),
         io_mode: io_mode.into(),
         special_file_policy: special_files.into(),
+        events: None,
+        failure_log: None,
     };
 
     let job = FileRestoreJob::new(config);

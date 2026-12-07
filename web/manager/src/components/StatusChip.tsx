@@ -1,15 +1,20 @@
 import Chip from '@mui/material/Chip'
 import type { ChipProps } from '@mui/material/Chip'
 import { useTranslation } from 'react-i18next'
+import { normalizeJobState } from '../utils'
 
 const colors: Record<string, ChipProps['color']> = {
+  succeed: 'success',
   completed: 'success',
   online: 'success',
   enabled: 'success',
   running: 'info',
   starting: 'info',
+  pending: 'default',
+  created: 'default',
   copying: 'info',
   scanning: 'info',
+  partial_succeed: 'warning',
   failed: 'error',
   killed: 'error',
   unreachable: 'error',
@@ -23,10 +28,8 @@ const colors: Record<string, ChipProps['color']> = {
 
 export function StatusChip({ status }: { status: string }) {
   const { t } = useTranslation()
-  const key = status.toLowerCase()
-  const label = t(`common.${key}`, {
-    defaultValue: t(`jobs.states.${key}`, { defaultValue: status }),
-  })
+  const key = normalizeJobState(status)
+  const label = t(`jobs.states.${key}`, { defaultValue: status })
   return (
     <Chip
       size="small"

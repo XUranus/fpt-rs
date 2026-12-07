@@ -21,7 +21,7 @@ use crate::core::io_mode::IoMode;
 use crate::core::location::DataLocation;
 use crate::core::repo::RepoLayout;
 use crate::core::special_file_policy::SpecialFilePolicy;
-use crate::failure::{FailureLogConfig, RetryPolicy};
+use crate::failure::{FailureLogConfig, FailureRecorder, RetryPolicy};
 use crate::job::backup_impls::{BackupConfig, FileBackupExecutor};
 use crate::job::restore_impls::{FileRestoreExecutor, RestoreConfig};
 use crate::job::traits::{FileBackup, FileRestore, TransferStats};
@@ -88,6 +88,8 @@ pub struct SubtaskConfig {
     pub special_file_policy: SpecialFilePolicy,
     /// Optional structured task-event hook.
     pub events: Option<crate::job::progress::TaskEventHook>,
+    /// Optional shared failure recorder for this job.
+    pub failure_recorder: Option<FailureRecorder>,
 }
 
 // ---------------------------------------------------------------------------
@@ -473,7 +475,8 @@ pub fn run_restore_subtask(
     .aggregate_config(config.aggregate_config)
     .cancel(config.cancel.clone())
     .io_mode(config.io_mode)
-    .special_file_policy(config.special_file_policy);
+    .special_file_policy(config.special_file_policy)
+    .failure_recorder(config.failure_recorder.clone());
 
     FileRestoreExecutor::new(restore_cfg, restore_target.clone())
         .run()

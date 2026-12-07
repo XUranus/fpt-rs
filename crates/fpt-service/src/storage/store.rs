@@ -144,10 +144,7 @@ fn write_record(path: &Path, record: &LeaseRecord) -> Result<(), FsmError> {
 }
 
 fn validate_lease_id(lease_id: &str) -> Result<(), FsmError> {
-    if lease_id.is_empty()
-        || lease_id == "."
-        || lease_id == ".."
-        || lease_id.contains(['/', '\\'])
+    if lease_id.is_empty() || lease_id == "." || lease_id == ".." || lease_id.contains(['/', '\\'])
     {
         return Err(FsmError::InvalidArgument(format!(
             "invalid lease id: {lease_id:?}"

@@ -302,13 +302,12 @@ fn process_dir_entry(dir_entry: DirScanEntry, context: &ScanWorkerContext) {
     let scan_option = &context.scan_option;
 
     let mut dir_result = DirBatchScanResult::default();
-    let batch_size = if scan_option.target_dir.prev_meta_dir.is_some()
-        || scan_option.scan_batch_files == 0
-    {
-        usize::MAX
-    } else {
-        scan_option.scan_batch_files
-    };
+    let batch_size =
+        if scan_option.target_dir.prev_meta_dir.is_some() || scan_option.scan_batch_files == 0 {
+            usize::MAX
+        } else {
+            scan_option.scan_batch_files
+        };
     let mut batch_num: u32 = 0;
     let depth = dir_entry.depth;
     let path_filters = scan_option.meta_option.path_filters.as_ref();

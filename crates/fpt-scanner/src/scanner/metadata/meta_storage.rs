@@ -296,7 +296,9 @@ impl MetaRepoWriter {
         self.check_room(needed)?;
         let xmeta_offset = self.current_writer.write_xmeta(&xmeta)?;
         fixed.xmeta = Some((self.current_file_id(), xmeta_offset));
-        let offset = self.current_writer.write_fixed_filemeta(&fixed.to_fixed())?;
+        let offset = self
+            .current_writer
+            .write_fixed_filemeta(&fixed.to_fixed())?;
         Ok((self.current_file_id(), offset))
     }
 }

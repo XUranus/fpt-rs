@@ -55,6 +55,10 @@ pub struct RestoreConfig {
     pub io_mode: IoMode,
     /// Special-file handling policy.
     pub special_file_policy: SpecialFilePolicy,
+    /// Optional structured task-event hook.
+    pub events: Option<crate::job::progress::TaskEventHook>,
+    /// Optional shared failure recorder for this restore subtask.
+    pub failure_recorder: Option<crate::failure::FailureRecorder>,
 }
 
 impl RestoreConfig {
@@ -83,6 +87,8 @@ impl RestoreConfig {
             cancel: crate::cancel::CancelToken::default(),
             io_mode: IoMode::Auto,
             special_file_policy: SpecialFilePolicy::default(),
+            events: None,
+            failure_recorder: None,
         }
     }
 
@@ -135,6 +141,16 @@ impl RestoreConfig {
 
     pub fn special_file_policy(mut self, policy: SpecialFilePolicy) -> Self {
         self.special_file_policy = policy;
+        self
+    }
+
+    pub fn events(mut self, events: Option<crate::job::progress::TaskEventHook>) -> Self {
+        self.events = events;
+        self
+    }
+
+    pub fn failure_recorder(mut self, recorder: Option<crate::failure::FailureRecorder>) -> Self {
+        self.failure_recorder = recorder;
         self
     }
 }
@@ -205,9 +221,10 @@ impl FileRestore for FileRestoreExecutor {
         .aggregate_config(cfg.aggregate_config)
         .cancel(cfg.cancel.clone())
         .io_mode(cfg.io_mode)
-        .special_file_policy(cfg.special_file_policy);
+        .special_file_policy(cfg.special_file_policy)
+        .failure_recorder(cfg.failure_recorder.clone());
 
-        run_restore_task(option)
+        run_restore_task(option, cfg.events.as_ref())
     }
 }
 
@@ -216,15 +233,35 @@ impl FileRestore for FileRestoreExecutor {
 // ---------------------------------------------------------------------------
 
 /// Start a `RestoreTask`, poll until complete, return `TransferStats`.
-fn run_restore_task(option: RestoreOption) -> Result<TransferStats, RestoreTaskError> {
+fn run_restore_task(
+    option: RestoreOption,
+    events: Option<&crate::job::progress::TaskEventHook>,
+) -> Result<TransferStats, RestoreTaskError> {
     let task = RestoreTask::new(option);
     let running = task
         .start()
         .map_err(|e| RestoreTaskError::Engine(e.to_string()))?;
 
+    let mut last_emit = std::time::Instant::now();
     loop {
         if running.complete() {
             break;
+        }
+        if let Some(hook) = events {
+            if last_emit.elapsed() >= Duration::from_secs(60) {
+                let progress = running.stats();
+                hook.emit(
+                    "restore_progress",
+                    serde_json::json!({
+                        "files": progress.files_restored,
+                        "dirs": progress.dirs_created,
+                        "bytes": progress.bytes_restored,
+                        "failed_files": progress.files_failed,
+                        "skipped_files": progress.files_skipped,
+                    }),
+                );
+                last_emit = std::time::Instant::now();
+            }
         }
         std::thread::sleep(Duration::from_millis(200));
     }

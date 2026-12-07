@@ -129,7 +129,10 @@ impl<T> BlockingQueue<T> {
             }
         }
 
-        let item = inner.0.pop_front().expect("loop invariant: queue non-empty");
+        let item = inner
+            .0
+            .pop_front()
+            .expect("loop invariant: queue non-empty");
         self.not_full.notify_one();
         Some(item)
     }

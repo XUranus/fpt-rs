@@ -75,8 +75,9 @@ impl HardlinkControlFileWriter {
         put_u32(&mut payload, entry.meta_offset);
         put_u32(
             &mut payload,
-            u32::try_from(path.len())
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "hardlink path too long"))?,
+            u32::try_from(path.len()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "hardlink path too long")
+            })?,
         );
         put_bytes(&mut payload, path);
         write_record(&mut self.fwriter, &payload)?;

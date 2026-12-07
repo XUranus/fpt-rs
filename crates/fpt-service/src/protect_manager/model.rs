@@ -45,11 +45,14 @@ pub struct Protection {
     pub id: String,
     pub host_id: String,
     pub name: String,
+    pub protection_type: String,
     pub source: String,
     pub target: String,
     pub format: String,
     pub retention_secs: Option<u64>,
     pub enabled: bool,
+    #[serde(default)]
+    pub auto_index: bool,
     pub created_at_unix: u64,
 }
 
@@ -57,6 +60,8 @@ pub struct Protection {
 pub struct CreateProtection {
     pub host_id: String,
     pub name: String,
+    #[serde(default = "default_protection_type")]
+    pub protection_type: String,
     pub source: String,
     #[serde(default)]
     pub target: String,
@@ -66,12 +71,16 @@ pub struct CreateProtection {
     pub retention_secs: Option<u64>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub auto_index: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateProtection {
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub protection_type: Option<String>,
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
@@ -82,6 +91,8 @@ pub struct UpdateProtection {
     pub retention_secs: Option<Option<u64>>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub auto_index: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,11 +134,30 @@ pub struct JobRecord {
     pub agent_url: String,
     pub format: String,
     pub copy_type: String,
+    pub mount_point: String,
     pub kind: String,
     pub state: String,
     pub message: String,
+    #[serde(default)]
+    pub index_on_complete: bool,
     pub created_at_unix: u64,
     pub updated_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CopyIndexRecord {
+    pub protection_id: String,
+    pub copy_id: String,
+    pub copy_name: String,
+    pub state: String,
+    pub index_id: String,
+    pub schema: u32,
+    pub dirs: u64,
+    pub files: u64,
+    pub entries: u64,
+    pub bytes: u64,
+    pub indexed_at_unix: Option<u64>,
+    pub error: String,
 }
 
 /// A structured, user-facing event reported by an Agent for a job.
@@ -137,6 +167,8 @@ pub struct JobEvent {
     pub at: String,
     pub label: String,
     pub params: serde_json::Value,
+    /// 0 = success/info, -1 = failure, 1 = warning.
+    pub level: i32,
 }
 
 fn default_true() -> bool {
@@ -145,6 +177,10 @@ fn default_true() -> bool {
 
 fn default_format() -> String {
     "common".to_string()
+}
+
+fn default_protection_type() -> String {
+    "fileset".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

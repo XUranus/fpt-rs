@@ -102,6 +102,26 @@ struct FsQuery {
     path: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct IndexListParams {
+    copy_source: String,
+    #[serde(default = "default_index_path")]
+    path: String,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+fn default_index_path() -> String {
+    "/".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct IndexStatusParams {
+    copy_source: String,
+}
+
 #[derive(Debug, Serialize)]
 struct FsListing {
     path: String,
@@ -154,6 +174,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
         .route("/tasks", get(get_tasks))
         .route("/tasks/:uuid", get(get_task))
         .route("/tasks/:uuid/logs", get(get_task_logs))
+        .route("/tasks/:uuid/failures", get(get_task_failures))
         .route("/fs/list", get(list_filesystem))
         .with_state(state);
 
@@ -203,7 +224,8 @@ fn build_tls_config(
             for cert in rustls_pemfile::certs(&mut BufReader::new(File::open(ca_path)?)) {
                 roots.add(cert?)?;
             }
-            let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
+            let verifier =
+                rustls::server::WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
             rustls::ServerConfig::builder()
                 .with_client_cert_verifier(verifier)
                 .with_single_cert(certs, key)?
@@ -276,6 +298,29 @@ fn dispatch_rpc(state: &AppState, request: &RpcRequest) -> Result<Value, (i64, S
             let snapshot = state.scheduler.cancel(&params.uuid).map_err(rpc_error)?;
             to_value(snapshot)
         }
+        "copy.index_list" => {
+            let params: IndexListParams = parse_params(&request.params)?;
+            let index_dir = PathBuf::from(&params.copy_source)
+                .join("M_REPO")
+                .join("index");
+            let listing = fpt::scanner::metadata::list_fileset_index(
+                &index_dir,
+                &params.path,
+                params.cursor.as_deref(),
+                params.limit.unwrap_or(500),
+            )
+            .map_err(|err| rpc_error(err.to_string()))?;
+            to_value(listing)
+        }
+        "copy.index_status" => {
+            let params: IndexStatusParams = parse_params(&request.params)?;
+            let index_dir = PathBuf::from(&params.copy_source)
+                .join("M_REPO")
+                .join("index");
+            let status = fpt::scanner::metadata::load_fileset_index_status(&index_dir)
+                .map_err(|err| rpc_error(err.to_string()))?;
+            to_value(status)
+        }
         "agent.health" => Ok(json!({
             "status": "ok",
             "tasks": state.scheduler.list().len(),
@@ -305,8 +350,12 @@ async fn list_filesystem(
     if !root.is_absolute() {
         return Err((StatusCode::BAD_REQUEST, "path must be absolute".into()));
     }
-    let metadata = std::fs::symlink_metadata(&root)
-        .map_err(|err| (StatusCode::BAD_REQUEST, format!("cannot open {path}: {err}")))?;
+    let metadata = std::fs::symlink_metadata(&root).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("cannot open {path}: {err}"),
+        )
+    })?;
     if metadata.file_type().is_symlink() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -317,9 +366,12 @@ async fn list_filesystem(
         return Err((StatusCode::BAD_REQUEST, "path is not a directory".into()));
     }
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&root)
-        .map_err(|err| (StatusCode::BAD_REQUEST, format!("cannot list {path}: {err}")))?
-    {
+    for entry in std::fs::read_dir(&root).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("cannot list {path}: {err}"),
+        )
+    })? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(_) => continue,
@@ -361,7 +413,9 @@ async fn list_filesystem(
             .cmp(&left_dir)
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
-    let parent = root.parent().map(|parent| parent.to_string_lossy().into_owned());
+    let parent = root
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned());
     Ok(Json(FsListing {
         path: root.to_string_lossy().into_owned(),
         parent,
@@ -393,11 +447,12 @@ async fn get_task(
     State(state): State<AppState>,
     Path(uuid): Path<String>,
 ) -> Result<Json<TaskStatusSnapshot>, (axum::http::StatusCode, String)> {
-    state
-        .scheduler
-        .get(&uuid)
-        .map(Json)
-        .ok_or_else(|| (axum::http::StatusCode::NOT_FOUND, format!("task not found: {uuid}")))
+    state.scheduler.get(&uuid).map(Json).ok_or_else(|| {
+        (
+            axum::http::StatusCode::NOT_FOUND,
+            format!("task not found: {uuid}"),
+        )
+    })
 }
 
 async fn get_task_logs(
@@ -407,6 +462,17 @@ async fn get_task_logs(
     state
         .scheduler
         .logs(&uuid)
+        .map_err(|err| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, err))
+}
+
+async fn get_task_failures(
+    State(state): State<AppState>,
+    Path(uuid): Path<String>,
+) -> Result<Json<Vec<fpt::agent::scheduler::FailureFile>>, (axum::http::StatusCode, String)> {
+    state
+        .scheduler
+        .failure_files(&uuid)
+        .map(Json)
         .map_err(|err| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, err))
 }
 

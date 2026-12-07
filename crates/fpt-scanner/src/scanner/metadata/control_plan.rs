@@ -14,8 +14,17 @@ use crate::scanner::metadata::{
 #[derive(Debug, Clone)]
 pub enum ControlPlanMode {
     Full,
-    Diff { prev_meta_dir: Option<PathBuf> },
-    FineGrain { paths: Vec<String> },
+    Diff {
+        prev_meta_dir: Option<PathBuf>,
+    },
+    FineGrain {
+        paths: Vec<String>,
+    },
+    /// Fine-grained restore driven by a pre-built file-set index.
+    IndexedFineGrain {
+        paths: Vec<String>,
+        index_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -28,10 +37,10 @@ pub struct GeneratedControlPlan {
 }
 
 #[derive(Debug, Clone)]
-struct SourceLayout {
-    source_kind: String,
-    physical_base: PathBuf,
-    logical_root: String,
+pub(crate) struct SourceLayout {
+    pub(crate) source_kind: String,
+    pub(crate) physical_base: PathBuf,
+    pub(crate) logical_root: String,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +111,9 @@ pub fn generate_control_plan(
                 Some(selection),
                 copy_shards,
             )
+        }
+        ControlPlanMode::IndexedFineGrain { paths, index_dir } => {
+            generate_indexed_restore_plan(ctrl_dir, source_spec, &paths, &index_dir, copy_shards)
         }
         ControlPlanMode::Diff { prev_meta_dir } => {
             std::fs::create_dir_all(ctrl_dir)?;
@@ -284,6 +296,277 @@ fn generate_restore_plan(
     })
 }
 
+fn generate_indexed_restore_plan(
+    ctrl_dir: &Path,
+    source_spec: &str,
+    requested_paths: &[String],
+    index_dir: &Path,
+    copy_shards: usize,
+) -> io::Result<GeneratedControlPlan> {
+    use super::fileset_index::{FilesetIndexEntryKind, FilesetIndexRecord};
+
+    let reader = super::fileset_index::read_fileset_index(index_dir)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "file-set index is not ready"))?;
+    let layout = source_layout_from_spec(source_spec);
+
+    let mut dirs: BTreeMap<String, FilesetIndexRecord> = BTreeMap::new();
+    let mut files: BTreeMap<String, FilesetIndexRecord> = BTreeMap::new();
+    let mut missing = Vec::new();
+
+    for raw in requested_paths {
+        let normalized = normalize_requested_path(&layout, raw);
+        let Some(record) = reader.get(&normalized)? else {
+            missing.push(raw.clone());
+            continue;
+        };
+        add_indexed_ancestors(&reader, &normalized, &mut dirs)?;
+        match record.kind {
+            FilesetIndexEntryKind::Dir => {
+                dirs.insert(record.path.clone(), record.clone());
+                let mut subtree = Vec::new();
+                reader.visit_subtree(&normalized, &mut |entry| {
+                    subtree.push(entry);
+                    Ok(())
+                })?;
+                for entry in subtree {
+                    match entry.kind {
+                        FilesetIndexEntryKind::Dir => {
+                            dirs.insert(entry.path.clone(), entry);
+                        }
+                        _ => {
+                            files.insert(entry.path.clone(), entry);
+                        }
+                    }
+                }
+            }
+            _ => {
+                files.insert(record.path.clone(), record);
+            }
+        }
+    }
+
+    if !missing.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "fine-grain restore path(s) not found in index: {}",
+                missing.join(", ")
+            ),
+        ));
+    }
+
+    // Ensure every selected file has its parent directory in the plan.
+    for path in files.keys() {
+        let mut current = path.as_str();
+        while let Some((parent, _)) = current.rsplit_once('/') {
+            let parent = if parent.is_empty() { "/" } else { parent };
+            current = parent;
+            if dirs.contains_key(parent) {
+                if parent == "/" {
+                    break;
+                }
+                continue;
+            }
+            if let Some(record) = reader.get(parent)? {
+                dirs.insert(parent.to_string(), record);
+            }
+            if parent == "/" {
+                break;
+            }
+        }
+    }
+
+    std::fs::create_dir_all(ctrl_dir)?;
+    let copy_header = ControlFileHeader {
+        source_kind: layout.source_kind.clone(),
+        source_root: layout.logical_root.clone(),
+        ..ControlFileHeader::default()
+    };
+    let copy_shard_count = copy_shards.max(1);
+    let mut sharded_copy = ShardedControlFileManager::new_with_header(
+        ctrl_dir.to_path_buf(),
+        "copy".to_string(),
+        copy_shard_count,
+        copy_header.clone(),
+    )?;
+    let hardlink_path = primary_control_file_path(ctrl_dir, "hardlink");
+    let mut hardlink_writer = HardlinkControlFileWriter::new_with_source(
+        &hardlink_path,
+        &layout.source_kind,
+        &layout.logical_root,
+    )?;
+    let mtime_path = primary_control_file_path(ctrl_dir, "mtime");
+    let mut mtime_writer = MtimeControlFileWriter::new_with_source(
+        &mtime_path,
+        &layout.source_kind,
+        &layout.logical_root,
+    )?;
+
+    let mut hardlink_groups: BTreeMap<(u64, u64), Vec<HardlinkFileEntry>> = BTreeMap::new();
+    let mut emitted_any_copy = false;
+    let mut emitted_any_mtime = false;
+    let mut emitted_any_hardlink = false;
+    let mut files_by_dir: BTreeMap<String, Vec<FilesetIndexRecord>> = BTreeMap::new();
+    for file in files.into_values() {
+        files_by_dir
+            .entry(parent_path(&file.path))
+            .or_default()
+            .push(file);
+    }
+
+    for dir in dirs.values() {
+        let dir_files = files_by_dir
+            .get(&dir.path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        sharded_copy.write_directory(
+            &DirControlEntry {
+                path: dir.path.clone(),
+                diff: DirDiff::New,
+                meta_fid: dir.meta_fid,
+                meta_offset: dir.meta_offset,
+                files_count: dir_files.len() as u32,
+                batch_num: 0,
+                batch_total: 1,
+                is_continuation: false,
+                is_last: true,
+            },
+            None,
+        )?;
+        emitted_any_copy = true;
+
+        mtime_writer.write_dir(&MtimeDirEntry {
+            path: dir.path.clone(),
+            mode: dir.mode,
+            uid: dir.uid,
+            gid: dir.gid,
+            atime: dir.atime,
+            mtime: dir.mtime,
+        })?;
+        emitted_any_mtime = true;
+
+        for file in dir_files {
+            let name = file
+                .path
+                .rsplit('/')
+                .find(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_string();
+            sharded_copy.write_file(
+                &dir.path,
+                &FileControlEntry {
+                    name,
+                    diff: FileDiff::New,
+                    meta_fid: file.meta_fid,
+                    meta_offset: file.meta_offset,
+                },
+            )?;
+            emitted_any_copy = true;
+
+            if file.links > 1 {
+                hardlink_groups
+                    .entry((file.inode, file.devno))
+                    .or_default()
+                    .push(HardlinkFileEntry {
+                        meta_fid: file.meta_fid,
+                        meta_offset: file.meta_offset,
+                        path: file.path.clone(),
+                    });
+            }
+        }
+    }
+
+    for ((inode, device), members) in hardlink_groups {
+        if members.len() < 2 {
+            continue;
+        }
+        hardlink_writer.write_inode(&HardlinkInodeEntry {
+            inode,
+            device,
+            link_count: members.len() as u32,
+        })?;
+        for file in &members {
+            hardlink_writer.write_file(file)?;
+        }
+        emitted_any_hardlink = true;
+    }
+
+    let copy_files = if emitted_any_copy {
+        let mut files = sharded_copy.finish()?;
+        if files.is_empty() {
+            let copy_path = primary_control_file_path(ctrl_dir, "copy");
+            ControlFileWriter::new_with_header(&copy_path, &copy_header)?.finish()?;
+            files.push(copy_path);
+        }
+        files.sort();
+        files
+    } else {
+        sharded_copy.finish()?;
+        Vec::new()
+    };
+
+    let hardlink_file = if emitted_any_hardlink {
+        hardlink_writer.finish()?;
+        Some(hardlink_path)
+    } else {
+        drop(hardlink_writer);
+        let _ = std::fs::remove_file(&hardlink_path);
+        None
+    };
+
+    let mtime_file = if emitted_any_mtime {
+        mtime_writer.finish()?;
+        Some(mtime_path)
+    } else {
+        drop(mtime_writer);
+        let _ = std::fs::remove_file(&mtime_path);
+        None
+    };
+
+    Ok(GeneratedControlPlan {
+        ctrl_dir: ctrl_dir.to_path_buf(),
+        copy_files,
+        hardlink_file,
+        mtime_file,
+        delete_file: None,
+    })
+}
+
+fn add_indexed_ancestors(
+    reader: &super::fileset_index::FilesetIndexReader,
+    path: &str,
+    dirs: &mut BTreeMap<String, super::fileset_index::FilesetIndexRecord>,
+) -> io::Result<()> {
+    let mut current = path;
+    while let Some((parent, _)) = current.rsplit_once('/') {
+        let parent = if parent.is_empty() { "/" } else { parent };
+        current = parent;
+        if dirs.contains_key(parent) {
+            if parent == "/" {
+                break;
+            }
+            continue;
+        }
+        if let Some(record) = reader.get(parent)? {
+            dirs.insert(parent.to_string(), record);
+        }
+        if parent == "/" {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn parent_path(path: &str) -> String {
+    match path.rsplit_once('/') {
+        Some(("", _)) => "/".to_string(),
+        Some((parent, _)) if parent.is_empty() => "/".to_string(),
+        Some((parent, _)) => parent.to_string(),
+        None => "/".to_string(),
+    }
+}
+
 fn classify_fine_grain_selection(
     meta_dir: &Path,
     source_spec: &str,
@@ -426,7 +709,7 @@ fn parse_cache_fid(file_name: &str, prefix: &str) -> io::Result<u32> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-fn source_layout_from_spec(spec: &str) -> SourceLayout {
+pub(crate) fn source_layout_from_spec(spec: &str) -> SourceLayout {
     let source = SourceSpec::parse(spec);
     SourceLayout {
         source_kind: source.kind_name().to_string(),
@@ -536,7 +819,7 @@ impl SourceSpec {
     }
 }
 
-fn normalize_metadata_path(layout: &SourceLayout, path: &str) -> String {
+pub(crate) fn normalize_metadata_path(layout: &SourceLayout, path: &str) -> String {
     let physical = PathBuf::from(path);
     let logical_root = PathBuf::from(&layout.logical_root);
     if !physical.starts_with(&layout.physical_base) && physical.starts_with(&logical_root) {
@@ -552,7 +835,7 @@ fn normalize_metadata_path(layout: &SourceLayout, path: &str) -> String {
     ))
 }
 
-fn normalize_requested_path(layout: &SourceLayout, raw: &str) -> String {
+pub(crate) fn normalize_requested_path(layout: &SourceLayout, raw: &str) -> String {
     let raw_path = PathBuf::from(raw);
     if raw_path.is_absolute() && raw_path.starts_with(&layout.physical_base) {
         return normalize_metadata_path(layout, raw);
@@ -573,7 +856,7 @@ fn normalize_requested_path(layout: &SourceLayout, raw: &str) -> String {
     ))
 }
 
-fn join_logical_child(dir_path: &str, name: &str) -> String {
+pub(crate) fn join_logical_child(dir_path: &str, name: &str) -> String {
     if dir_path == "/" {
         crate::path_util::normalize_logical(&format!("/{}", name))
     } else {
@@ -581,7 +864,7 @@ fn join_logical_child(dir_path: &str, name: &str) -> String {
     }
 }
 
-fn path_prefix_matches(prefix: &str, candidate: &str) -> bool {
+pub(crate) fn path_prefix_matches(prefix: &str, candidate: &str) -> bool {
     let prefix = crate::path_util::normalize_logical(prefix);
     let candidate = crate::path_util::normalize_logical(candidate);
     prefix == "/"
@@ -589,7 +872,7 @@ fn path_prefix_matches(prefix: &str, candidate: &str) -> bool {
         || candidate.strip_prefix(&(prefix.clone() + "/")).is_some()
 }
 
-fn path_is_ancestor(dir_path: &str, file_path: &str) -> bool {
+pub(crate) fn path_is_ancestor(dir_path: &str, file_path: &str) -> bool {
     let dir_path = crate::path_util::normalize_logical(dir_path);
     let file_path = crate::path_util::normalize_logical(file_path);
     dir_path == "/" || file_path.strip_prefix(&(dir_path.clone() + "/")).is_some()

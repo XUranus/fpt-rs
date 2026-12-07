@@ -137,7 +137,9 @@ pub async fn download_tree_with_scope(
     let mut first_error: Option<String> = None;
 
     while let Some(batch) = rx.recv().await {
-        if let Err(e) = download_batch(&pool, &cache, &root_path, dest, batch, &mut stats, scope).await {
+        if let Err(e) =
+            download_batch(&pool, &cache, &root_path, dest, batch, &mut stats, scope).await
+        {
             log::warn!("NFS download: {e}");
             first_error.get_or_insert(e);
         }
@@ -313,7 +315,6 @@ pub fn map_err(err: NfsError) -> String {
 pub fn root_fh_of(pool: &NfsConnectionPool) -> nfs_fh3 {
     pool.root_fh()
 }
-
 
 fn is_aggregate_index_name(name: &str) -> bool {
     name == "AGGREGATE_INDEX.bidx"

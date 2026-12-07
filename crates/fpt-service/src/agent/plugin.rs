@@ -8,7 +8,8 @@
 
 use std::error::Error;
 
-use crate::agent::runtime::{run_backup_task, run_restore_task, run_scan_task};
+use crate::agent::mount::{run_mount_task, run_unmount_task};
+use crate::agent::runtime::{run_backup_task, run_index_task, run_restore_task, run_scan_task};
 use crate::agent::spec::{TaskKind, TaskRequest, TaskStats};
 use crate::cancel::CancelToken;
 use crate::job::TaskEventHook;
@@ -85,7 +86,7 @@ impl Plugin for FileRestorePlugin {
         let TaskRequest::Restore(spec) = request else {
             return Err("file-restore received a non-restore task".into());
         };
-        run_restore_task(spec, context.cancel)
+        run_restore_task(spec, context.cancel, context.events)
     }
 }
 
@@ -113,6 +114,78 @@ impl Plugin for FileScanPlugin {
     }
 }
 
+/// Built-in file-set index plugin.
+pub struct FileIndexPlugin;
+
+impl Plugin for FileIndexPlugin {
+    fn id(&self) -> &'static str {
+        "file-index"
+    }
+
+    fn kind(&self) -> TaskKind {
+        TaskKind::Index
+    }
+
+    fn run(
+        &self,
+        request: &TaskRequest,
+        context: &PluginContext<'_>,
+    ) -> Result<TaskStats, Box<dyn Error>> {
+        let TaskRequest::Index(spec) = request else {
+            return Err("file-index received a non-index task".into());
+        };
+        run_index_task(spec, context.cancel, context.events)
+    }
+}
+
+/// Built-in live-mount plugin for file-set copies.
+pub struct FileMountPlugin;
+
+impl Plugin for FileMountPlugin {
+    fn id(&self) -> &'static str {
+        "file-mount"
+    }
+
+    fn kind(&self) -> TaskKind {
+        TaskKind::Mount
+    }
+
+    fn run(
+        &self,
+        request: &TaskRequest,
+        context: &PluginContext<'_>,
+    ) -> Result<TaskStats, Box<dyn Error>> {
+        let TaskRequest::Mount(spec) = request else {
+            return Err("file-mount received a non-mount task".into());
+        };
+        run_mount_task(spec, context.cancel, context.events)
+    }
+}
+
+/// Built-in live-unmount plugin for file-set copies.
+pub struct FileUnmountPlugin;
+
+impl Plugin for FileUnmountPlugin {
+    fn id(&self) -> &'static str {
+        "file-unmount"
+    }
+
+    fn kind(&self) -> TaskKind {
+        TaskKind::Unmount
+    }
+
+    fn run(
+        &self,
+        request: &TaskRequest,
+        context: &PluginContext<'_>,
+    ) -> Result<TaskStats, Box<dyn Error>> {
+        let TaskRequest::Unmount(spec) = request else {
+            return Err("file-unmount received a non-unmount task".into());
+        };
+        run_unmount_task(spec, context.cancel, context.events)
+    }
+}
+
 /// Plugin registry used by the Agent task runtime.
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn Plugin>>,
@@ -131,6 +204,9 @@ impl PluginRegistry {
                 Box::new(FileBackupPlugin),
                 Box::new(FileRestorePlugin),
                 Box::new(FileScanPlugin),
+                Box::new(FileMountPlugin),
+                Box::new(FileUnmountPlugin),
+                Box::new(FileIndexPlugin),
             ],
         }
     }
@@ -167,7 +243,16 @@ mod tests {
     fn builtins_cover_all_task_kinds() {
         let registry = PluginRegistry::with_builtins();
         assert_eq!(registry.get(TaskKind::Backup).unwrap().id(), "file-backup");
-        assert_eq!(registry.get(TaskKind::Restore).unwrap().id(), "file-restore");
+        assert_eq!(
+            registry.get(TaskKind::Restore).unwrap().id(),
+            "file-restore"
+        );
         assert_eq!(registry.get(TaskKind::Scan).unwrap().id(), "file-scan");
+        assert_eq!(registry.get(TaskKind::Mount).unwrap().id(), "file-mount");
+        assert_eq!(
+            registry.get(TaskKind::Unmount).unwrap().id(),
+            "file-unmount"
+        );
+        assert_eq!(registry.get(TaskKind::Index).unwrap().id(), "file-index");
     }
 }

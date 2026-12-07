@@ -137,7 +137,6 @@ impl From<DirMeta> for DirCacheEntry {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

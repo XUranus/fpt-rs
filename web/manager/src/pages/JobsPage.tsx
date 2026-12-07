@@ -25,9 +25,11 @@ import TableHead from '@mui/material/TableHead'
 import TablePagination from '@mui/material/TablePagination'
 import TableRow from '@mui/material/TableRow'
 import TextField from '@mui/material/TextField'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import AddIcon from '@mui/icons-material/Add'
 import CloseIcon from '@mui/icons-material/Close'
+import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined'
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined'
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined'
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined'
@@ -43,12 +45,10 @@ import { JobMonitor } from '../components/JobMonitor'
 import { PageHeader } from '../components/PageHeader'
 import { StatusChip } from '../components/StatusChip'
 import { useApiData } from '../hooks/useApiData'
-import { errorMessage, formatUnix } from '../utils'
+import { errorMessage, formatUnix, isTerminalJobState, normalizeJobState } from '../utils'
 import { validateLocation, validateRetentionDays } from '../validation'
 
-const states = ['', 'starting', 'running', 'completed', 'failed', 'stopped', 'killed']
-const terminal = new Set(['completed', 'failed', 'killed', 'stopped'])
-const active = new Set(['created', 'starting', 'running', 'stopping'])
+const states = ['', 'pending', 'running', 'succeed', 'partial_succeed', 'failed']
 
 type BackupForm = {
   host_id: string
@@ -61,6 +61,7 @@ type BackupForm = {
   delete: boolean
   mtime: boolean
   sync: boolean
+  create_index: boolean
 }
 
 type JobGroup = {
@@ -79,22 +80,51 @@ const emptyBackupForm: BackupForm = {
   delete: false,
   mtime: false,
   sync: false,
+  create_index: false,
 }
 
 function groupState(jobs: JobRecord[]) {
-  if (jobs.some((job) => active.has(job.state))) {
-    return jobs.find((job) => active.has(job.state))?.state ?? 'running'
+  const states = jobs.map((job) => normalizeJobState(job.state))
+  if (states.some((state) => state === 'running')) return 'running'
+  if (states.some((state) => state === 'pending')) return 'pending'
+  if (states.some((state) => state === 'failed')) return 'failed'
+  if (states.some((state) => state === 'partial_succeed')) return 'partial_succeed'
+  if (states.length > 0 && states.every((state) => state === 'succeed')) return 'succeed'
+  return states[0] ?? 'pending'
+}
+
+function CopyableId({ value }: { value: string }) {
+  const { t } = useTranslation()
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1200)
+    } catch {
+      // Clipboard can be unavailable outside a secure browser context.
+    }
   }
-  if (jobs.some((job) => job.state === 'failed')) return 'failed'
-  if (jobs.some((job) => job.state === 'killed')) return 'killed'
-  if (jobs.some((job) => job.state === 'stopped')) return 'stopped'
-  if (jobs.length > 0 && jobs.every((job) => job.state === 'completed')) return 'completed'
-  return jobs[0]?.state ?? 'unknown'
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.3, minWidth: 0 }}>
+      <Typography
+        variant="caption"
+        sx={{ fontFamily: 'monospace', wordBreak: 'break-all', lineHeight: 1.35 }}
+      >
+        {value}
+      </Typography>
+      <Tooltip title={copied ? t('common.copied') : t('common.copy')}>
+        <IconButton size="small" onClick={(event) => { event.stopPropagation(); void copy() }} sx={{ p: 0.4, flexShrink: 0 }}>
+          <ContentCopyOutlinedIcon sx={{ fontSize: 15 }} />
+        </IconButton>
+      </Tooltip>
+    </Box>
+  )
 }
 
 function groupProgress(jobs: JobRecord[]) {
   if (jobs.length === 0) return 0
-  const finished = jobs.filter((job) => terminal.has(job.state)).length
+  const finished = jobs.filter((job) => isTerminalJobState(job.state)).length
   return Math.round((finished / jobs.length) * 100)
 }
 
@@ -106,7 +136,7 @@ function JobGroupDetail({ group, onClose }: { group: JobGroup; onClose: () => vo
   }, [group])
   const selected = group.jobs.find((job) => job.id === selectedId) ?? group.jobs[0]
   const state = groupState(group.jobs)
-  const done = group.jobs.filter((job) => terminal.has(job.state)).length
+  const done = group.jobs.filter((job) => isTerminalJobState(job.state)).length
   return (
     <Box sx={{ p: 3 }}>
       <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', mb: 2 }}>
@@ -114,11 +144,15 @@ function JobGroupDetail({ group, onClose }: { group: JobGroup; onClose: () => vo
           <Typography variant="h2" sx={{ fontSize: '1.3rem' }}>
             {group.jobs.length > 1 ? t('jobs.multiPath') : t('jobs.details')}
           </Typography>
-          <Typography variant="caption" color="text.secondary">
-            {group.jobs.length > 1
-              ? t('jobs.pathProgress', { done, total: group.jobs.length })
-              : group.jobs[0].id}
-          </Typography>
+          <Box sx={{ mt: 0.5 }}>
+            {group.jobs.length > 1 ? (
+              <Typography variant="caption" color="text.secondary">
+                {t('jobs.pathProgress', { done, total: group.jobs.length })}
+              </Typography>
+            ) : (
+              <CopyableId value={selected?.id ?? ''} />
+            )}
+          </Box>
         </Box>
         <IconButton onClick={onClose}>
           <CloseIcon />
@@ -152,9 +186,7 @@ function JobGroupDetail({ group, onClose }: { group: JobGroup; onClose: () => vo
                 }}
               >
                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Typography variant="body2" noWrap title={job.source}>
-                    {job.source || job.id}
-                  </Typography>
+                  <CopyableId value={job.id} />
                 </Box>
                 <StatusChip status={job.state} />
               </Box>
@@ -204,6 +236,14 @@ export function JobsPage() {
   const protectionName = (id: string) =>
     id ? protections.find((item) => item.id === id)?.name ?? id : t('jobs.manual')
   const canWrite = user?.role !== 'viewer'
+  const protectionType = (protectionId: string) =>
+    protections.find((item) => item.id === protectionId)?.protection_type ?? 'fileset'
+  const jobTypeLabel = (job: JobRecord) => {
+    const kind = job.kind || 'backup'
+    const resource = protectionType(job.protection_id)
+    const key = `${resource}_${kind}`
+    return t(`jobs.types.${key}`, { defaultValue: `${resource} ${kind}` })
+  }
   const pathError = backupForm.paths.length === 0 ? 'jobs.pathsRequired' : null
   const targetError = validateLocation(backupForm.target, false)
   const retentionError = validateRetentionDays(backupForm.retention_days)
@@ -324,6 +364,7 @@ export function JobsPage() {
         delete: backupForm.delete,
         mtime: backupForm.mtime,
         sync: backupForm.sync,
+        create_index: backupForm.create_index,
       })
       setDialogOpen(false)
       setToast({
@@ -402,8 +443,11 @@ export function JobsPage() {
           label={t('jobs.taskType')}
         >
           <MenuItem value="">{t('common.all')}</MenuItem>
-          <MenuItem value="backup">{t('jobs.kinds.backup')}</MenuItem>
-          <MenuItem value="restore">{t('jobs.kinds.restore')}</MenuItem>
+          <MenuItem value="backup">{t('jobs.types.fileset_backup')}</MenuItem>
+          <MenuItem value="restore">{t('jobs.types.fileset_restore')}</MenuItem>
+          <MenuItem value="fine_grained_restore">{t('jobs.kinds.fine_grained_restore')}</MenuItem>
+          <MenuItem value="instant_mount">{t('jobs.kinds.instant_mount')}</MenuItem>
+          <MenuItem value="fileset_index">{t('jobs.kinds.fileset_index')}</MenuItem>
         </TextField>
         <TextField
           select
@@ -470,7 +514,7 @@ export function JobsPage() {
         <>
           <Card sx={{ border: 1, borderColor: 'divider', display: { xs: 'none', md: 'block' } }}>
             <TableContainer>
-              <Table>
+              <Table size="small">
                 <TableHead>
                   <TableRow>
                     <TableCell padding="checkbox">
@@ -481,11 +525,10 @@ export function JobsPage() {
                       />
                     </TableCell>
                     <TableCell>{t('jobs.kind')}</TableCell>
-                    <TableCell>{t('jobs.source')}</TableCell>
+                    <TableCell>{t('jobs.taskUuid')}</TableCell>
                     <TableCell>{t('jobs.state')}</TableCell>
-                    <TableCell>{t('jobs.progress')}</TableCell>
+                    <TableCell>{t('jobs.progressFinished')}</TableCell>
                     <TableCell>{t('jobs.started')}</TableCell>
-                    <TableCell>{t('jobs.updated')}</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -498,7 +541,7 @@ export function JobsPage() {
                         key={group.key}
                         hover
                         onClick={() => setSelectedGroup(group)}
-                        sx={{ cursor: 'pointer' }}
+                        sx={{ cursor: 'pointer', '& td': { py: 0.55 } }}
                       >
                         <TableCell padding="checkbox" onClick={(event) => event.stopPropagation()}>
                           <Checkbox
@@ -507,33 +550,33 @@ export function JobsPage() {
                           />
                         </TableCell>
                         <TableCell>
-                          <Typography fontWeight={600} sx={{ textTransform: 'capitalize' }}>
-                            {primary.kind || 'job'}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {group.jobs.length > 1
-                              ? t('jobs.pathsCount', { count: group.jobs.length })
-                              : primary.id.slice(0, 8)}
+                          <Typography fontWeight={600}>
+                            {jobTypeLabel(primary)}
                           </Typography>
                         </TableCell>
-                        <TableCell sx={{ maxWidth: 380 }}>
-                          <Typography variant="body2" noWrap title={group.jobs.map((job) => job.source).join('\n')}>
-                            {group.jobs.length > 1
-                              ? `${primary.source} +${group.jobs.length - 1}`
-                              : primary.source || protectionName(primary.protection_id)}
-                          </Typography>
+                        <TableCell sx={{ minWidth: 300, maxWidth: 520 }}>
+                          <Stack spacing={0.15}>
+                            {group.jobs.map((job) => <CopyableId key={job.id} value={job.id} />)}
+                          </Stack>
                         </TableCell>
                         <TableCell>
                           <StatusChip status={state} />
                         </TableCell>
                         <TableCell sx={{ minWidth: 150 }}>
-                          <LinearProgress variant="determinate" value={progress} sx={{ height: 6, borderRadius: 99 }} />
-                          <Typography variant="caption" color="text.secondary">
-                            {progress}%
-                          </Typography>
+                          {isTerminalJobState(state) ? (
+                            <Typography variant="body2">
+                              {formatUnix(Math.max(...group.jobs.map((job) => job.updated_at_unix)))}
+                            </Typography>
+                          ) : (
+                            <>
+                              <LinearProgress variant="determinate" value={progress} sx={{ height: 5, borderRadius: 99 }} />
+                              <Typography variant="caption" color="text.secondary">
+                                {progress}%
+                              </Typography>
+                            </>
+                          )}
                         </TableCell>
                         <TableCell>{formatUnix(primary.created_at_unix)}</TableCell>
-                        <TableCell>{formatUnix(primary.updated_at_unix)}</TableCell>
                       </TableRow>
                     )
                   })}
@@ -561,21 +604,27 @@ export function JobsPage() {
                         sx={{ p: 0.5, ml: -0.5 }}
                       />
                       <Box sx={{ minWidth: 0, flex: 1 }}>
-                        <Typography fontWeight={700} sx={{ textTransform: 'capitalize' }}>
-                          {primary.kind || 'job'}
+                        <Typography fontWeight={700}>
+                          {jobTypeLabel(primary)}
                         </Typography>
-                        <Typography variant="body2" color="text.secondary" noWrap>
-                          {group.jobs.length > 1
-                            ? t('jobs.pathsCount', { count: group.jobs.length })
-                            : primary.source || protectionName(primary.protection_id)}
-                        </Typography>
+                        <Stack spacing={0.2} sx={{ mt: 0.4 }}>
+                          {group.jobs.map((job) => <CopyableId key={job.id} value={job.id} />)}
+                        </Stack>
                       </Box>
                       <StatusChip status={state} />
                     </Box>
-                    <LinearProgress variant="determinate" value={groupProgress(group.jobs)} sx={{ mt: 1.5, height: 6, borderRadius: 99 }} />
-                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                      {formatUnix(primary.created_at_unix)}
-                    </Typography>
+                    {isTerminalJobState(state) ? (
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+                        {t('jobs.finished')}: {formatUnix(Math.max(...group.jobs.map((job) => job.updated_at_unix)))}
+                      </Typography>
+                    ) : (
+                      <>
+                        <LinearProgress variant="determinate" value={groupProgress(group.jobs)} sx={{ mt: 1.5, height: 5, borderRadius: 99 }} />
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+                          {formatUnix(primary.created_at_unix)}
+                        </Typography>
+                      </>
+                    )}
                   </CardContent>
                 </Card>
               )
@@ -714,6 +763,7 @@ export function JobsPage() {
                   ['delete', t('jobs.delete')],
                   ['mtime', t('jobs.mtime')],
                   ['sync', t('jobs.sync')],
+                  ['create_index', t('jobs.createIndex')],
                 ].map(([key, label]) => (
                   <FormControlLabel
                     key={key}

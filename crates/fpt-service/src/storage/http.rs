@@ -9,9 +9,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::storage::model::{
-    FsmError, GcReport, PrepareRequest, ResourceLease, RestoreReference,
-};
+use crate::storage::model::{FsmError, GcReport, PrepareRequest, ResourceLease, RestoreReference};
 use crate::storage::{FsManager, ManagedBackend};
 
 #[derive(Clone)]
@@ -23,7 +21,7 @@ pub fn router(fsm: FsManager<ManagedBackend>) -> Router {
     Router::new()
         .route("/leases", get(list_leases).post(prepare))
         .route("/restore", post(prepare_restore))
-        .route("/leases/:lease_id", get(get_lease))
+        .route("/leases/:lease_id", get(get_lease).delete(destroy_copy))
         .route("/leases/:lease_id/activate", post(activate))
         .route("/leases/:lease_id/finalize", post(finalize))
         .route("/leases/:lease_id/release", post(release))
@@ -81,6 +79,14 @@ async fn get_lease(
     Path(lease_id): Path<String>,
 ) -> ApiResult<ResourceLease> {
     state.fsm.get(&lease_id).map(Json).map_err(api_err)
+}
+
+async fn destroy_copy(
+    State(state): State<FsHttpState>,
+    Path(lease_id): Path<String>,
+) -> ApiResult<Value> {
+    state.fsm.destroy_copy(&lease_id).map_err(api_err)?;
+    Ok(Json(json!({ "destroyed": lease_id })))
 }
 
 async fn activate(

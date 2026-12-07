@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::agent::spec::{
-    BackupFormatArg, BackupTaskSpec, RestoreTaskSpec, ScanTaskSpec, TaskRequest, TaskStats,
+    BackupFormatArg, BackupTaskSpec, IndexTaskSpec, RestoreTaskSpec, ScanTaskSpec, TaskRequest,
+    TaskStats,
 };
 use crate::backup::aggregate::AggregateConfig;
 use crate::cancel::CancelToken;
@@ -69,11 +70,12 @@ pub fn run_scan_task(
     if let Some(max_size) = spec.shard_max_size {
         scan_option = scan_option.shard_max_size(max_size);
     }
-    if let Some(format) = spec.failure_log_format {
-        let format: FailureLogFormat = format.into();
-        let path = failure_file_path(&spec.ctrl_dir, "SCAN_FAILURE", format);
-        scan_option = scan_option.failure_log(Some(FailureLogConfig::new(path, format)));
-    }
+    let failure_format = spec
+        .failure_log_format
+        .unwrap_or(crate::agent::spec::FailureLogFormatArg::Json);
+    let format: FailureLogFormat = failure_format.into();
+    let path = failure_file_path(&spec.ctrl_dir, "SCAN_FAILURE", format);
+    scan_option = scan_option.failure_log(Some(FailureLogConfig::new(path, format)));
 
     match location {
         DataLocation::Local(path) => {
@@ -248,7 +250,11 @@ pub fn run_backup_task(
         #[cfg(feature = "smb")]
         smb_copy_task_count: spec.smb_copy_tasks,
         copy_buffer_size: (spec.buffer_size_kb * 1024).clamp(256 * 1024, 4 * 1024 * 1024),
-        failure_log_format: spec.failure_log_format.map(Into::into),
+        failure_log_format: Some(
+            spec.failure_log_format
+                .unwrap_or(crate::agent::spec::FailureLogFormatArg::Json)
+                .into(),
+        ),
         retry_policy,
         incremental_base: spec.incremental_base.clone(),
         verbose: spec.verbose,
@@ -269,9 +275,143 @@ pub fn run_backup_task(
     })
 }
 
+pub fn run_index_task(
+    spec: &IndexTaskSpec,
+    cancel: &CancelToken,
+    events: Option<&TaskEventHook>,
+) -> Result<TaskStats, Box<dyn std::error::Error>> {
+    use crate::scanner::metadata::{
+        build_fileset_index, load_fileset_index_status, FilesetIndexBuildOptions,
+    };
+
+    let copy_source = parse_data_location(&spec.copy_source, 1, None, None)?;
+    let copy_root = match copy_source {
+        DataLocation::Local(path) => path,
+        #[cfg(feature = "nfs")]
+        DataLocation::Nfs(_) => {
+            return Err("file-set index generation for NFS copies is not implemented yet".into())
+        }
+        #[cfg(feature = "smb")]
+        DataLocation::Smb(_) => {
+            return Err("file-set index generation for SMB copies is not implemented yet".into())
+        }
+    };
+    if !copy_root.join("manifest.json").is_file() {
+        return Err(format!("copy manifest not found: {}", copy_root.display()).into());
+    }
+    let repo = crate::core::repo::RepoLayout::from_existing(copy_root.clone());
+    let m_repo = repo
+        .meta_dir
+        .parent()
+        .ok_or("invalid metadata repository path")?
+        .to_path_buf();
+    let index_dir = m_repo.join("index");
+    let manifest_text = std::fs::read_to_string(repo.manifest_path())?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)?;
+    let manifest_source = manifest
+        .get("source")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let manifest_format = manifest
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let manifest_copy_uuid = manifest
+        .get("copy_uuid")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    if !spec.force {
+        if let Some(status) = load_fileset_index_status(&index_dir)? {
+            if status.state == "ready" {
+                if let Some(hook) = events {
+                    hook.emit(
+                        "index_already_ready",
+                        serde_json::json!({
+                            "index_id": status.index_id,
+                            "dirs": status.dirs,
+                            "files": status.files,
+                        }),
+                    );
+                }
+                return Ok(TaskStats::Transfer {
+                    total_files: status.files,
+                    total_dirs: status.dirs,
+                    total_bytes: status.bytes,
+                    failed_files: 0,
+                    failed_dirs: 0,
+                    subtasks_ok: 1,
+                    subtasks_failed: 0,
+                });
+            }
+        }
+    }
+
+    if let Some(hook) = events {
+        hook.emit(
+            "index_started",
+            serde_json::json!({
+                "copy_name": spec.copy_name,
+                "format": manifest_format,
+            }),
+        );
+    }
+    let options = FilesetIndexBuildOptions {
+        meta_dir: repo.meta_dir.clone(),
+        index_dir: index_dir.clone(),
+        source_spec: manifest_source,
+        copy_uuid: manifest_copy_uuid,
+        format: manifest_format,
+    };
+    let mut last_emit = std::time::Instant::now();
+    let mut progress = |snapshot: crate::scanner::metadata::FilesetIndexProgress| {
+        if cancel.is_cancelled() {
+            return;
+        }
+        if let Some(hook) = events {
+            if last_emit.elapsed() >= std::time::Duration::from_secs(1) {
+                hook.emit(
+                    "index_progress",
+                    serde_json::json!({
+                        "dirs": snapshot.dirs,
+                        "files": snapshot.files,
+                        "bytes": snapshot.bytes,
+                    }),
+                );
+                last_emit = std::time::Instant::now();
+            }
+        }
+    };
+    let status = build_fileset_index(&options, &mut progress)?;
+    if let Some(hook) = events {
+        hook.emit(
+            "index_completed",
+            serde_json::json!({
+                "index_id": status.index_id,
+                "dirs": status.dirs,
+                "files": status.files,
+                "bytes": status.bytes,
+            }),
+        );
+    }
+    Ok(TaskStats::Transfer {
+        total_files: status.files,
+        total_dirs: status.dirs,
+        total_bytes: status.bytes,
+        failed_files: 0,
+        failed_dirs: 0,
+        subtasks_ok: 1,
+        subtasks_failed: 0,
+    })
+}
+
 pub fn run_restore_task(
     spec: &RestoreTaskSpec,
     _cancel: &CancelToken,
+    events: Option<&TaskEventHook>,
 ) -> Result<TaskStats, Box<dyn std::error::Error>> {
     let copy_source = parse_data_location(
         &spec.copy_source,
@@ -300,6 +440,11 @@ pub fn run_restore_task(
         cancel: _cancel.clone(),
         io_mode: spec.io_mode,
         special_file_policy: spec.special_file_policy,
+        events: events.cloned(),
+        failure_log: spec
+            .failure_log_path
+            .as_ref()
+            .map(|path| FailureLogConfig::new(path.clone(), FailureLogFormat::Json)),
     };
     let result = FileRestoreJob::new(config).run()?;
     Ok(TaskStats::Transfer {

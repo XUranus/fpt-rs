@@ -167,7 +167,11 @@ pub(crate) fn take_u64(buf: &[u8], cursor: &mut usize) -> io::Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-pub(crate) fn take_bytes<'a>(buf: &'a [u8], cursor: &mut usize, len: usize) -> io::Result<&'a [u8]> {
+pub(crate) fn take_bytes<'a>(
+    buf: &'a [u8],
+    cursor: &mut usize,
+    len: usize,
+) -> io::Result<&'a [u8]> {
     if *cursor + len > buf.len() {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -222,8 +226,8 @@ fn read_header_block(file: &mut File, expected_magic: &str) -> io::Result<Contro
         Some(end) => &block[..end],
         None => &block[..],
     };
-    let text = std::str::from_utf8(content)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let text =
+        std::str::from_utf8(content).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let mut lines = text.lines();
     let first = lines
         .next()
@@ -289,4 +293,3 @@ fn read_header_block(file: &mut File, expected_magic: &str) -> io::Result<Contro
             .unwrap_or_else(|| "/".to_string()),
     })
 }
-

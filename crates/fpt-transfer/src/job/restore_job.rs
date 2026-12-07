@@ -29,7 +29,9 @@ use crate::job::subtask::{
     find_restore_control_files, run_restore_subtask, SubtaskConfig, SubtaskError,
 };
 use crate::job::traits::{BackupRestoreJob, JobResult};
-use crate::scanner::metadata::{generate_control_plan, ControlPlanMode};
+use crate::scanner::metadata::{
+    generate_control_plan, ControlEntry, ControlFileReader, ControlPlanMode, MetaRepoReader,
+};
 
 // ---------------------------------------------------------------------------
 // RestoreJobConfig
@@ -65,6 +67,10 @@ pub struct RestoreJobConfig {
     pub io_mode: IoMode,
     /// Special-file handling policy.
     pub special_file_policy: SpecialFilePolicy,
+    /// Optional structured task-event hook.
+    pub events: Option<crate::job::progress::TaskEventHook>,
+    /// Optional job-level failure list path.
+    pub failure_log: Option<crate::failure::FailureLogConfig>,
 }
 
 impl Default for RestoreJobConfig {
@@ -84,6 +90,8 @@ impl Default for RestoreJobConfig {
             cancel: crate::cancel::CancelToken::default(),
             io_mode: IoMode::Auto,
             special_file_policy: SpecialFilePolicy::default(),
+            events: None,
+            failure_log: None,
         }
     }
 }
@@ -140,11 +148,59 @@ impl FileRestoreJob {
     }
 }
 
+fn emit_event(cfg: &RestoreJobConfig, label: &str, params: serde_json::Value) {
+    if let Some(hook) = &cfg.events {
+        hook.emit(label, params);
+    }
+}
+
+fn policy_name(policy: RestorePolicy) -> &'static str {
+    match policy {
+        RestorePolicy::Replace => "replace",
+        RestorePolicy::Skip => "skip",
+        RestorePolicy::KeepNewer => "newer",
+    }
+}
+
+fn summarize_restore_controls(
+    controls: &[(PathBuf, &'static str)],
+    meta_dir: &std::path::Path,
+) -> (u64, u64, u64) {
+    let meta = MetaRepoReader::new(meta_dir).ok();
+    let mut dirs = 0u64;
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    for (path, tag) in controls {
+        if *tag != "copy" {
+            continue;
+        }
+        let Ok(reader) = ControlFileReader::open(path) else {
+            continue;
+        };
+        dirs += reader.header().dir_count;
+        files += reader.header().file_count;
+        if let Some(meta) = &meta {
+            for entry in reader.flatten() {
+                if let ControlEntry::File(file) = entry {
+                    if let Ok(meta) = meta.get_fmeta((file.meta_fid, file.meta_offset)) {
+                        bytes = bytes.saturating_add(meta.size);
+                    }
+                }
+            }
+        }
+    }
+    (dirs, files, bytes)
+}
+
 impl BackupRestoreJob for FileRestoreJob {
     type Error = RestoreJobError;
 
     fn run(self) -> Result<JobResult, RestoreJobError> {
         let cfg = &self.config;
+        let failure_recorder = cfg
+            .failure_log
+            .as_ref()
+            .and_then(|config| crate::failure::FailureRecorder::create(config).ok());
 
         // ── Determine the local repo layout ──────────────────────────────────
         let mut local_copy_root: PathBuf = match &cfg.copy_source {
@@ -183,10 +239,20 @@ impl BackupRestoreJob for FileRestoreJob {
         crate::logging::add_route("fpt::job", &repo.job_log());
 
         // ── Phase 1: Prerequisites ────────────────────────────────────────────
+        emit_event(
+            cfg,
+            "restore_prereq_started",
+            serde_json::json!({
+                "copy_source": cfg.copy_source.to_string(),
+                "target": cfg.restore_target.to_string(),
+                "policy": policy_name(cfg.policy),
+            }),
+        );
         RestorePrereqJob::new(&cfg.copy_source, &cfg.restore_target, &repo)
             .full_staging(cfg.verify)
             .run_sync()
             .map_err(RestoreJobError::Prereq)?;
+        emit_event(cfg, "restore_prereq_completed", serde_json::json!({}));
 
         #[allow(irrefutable_let_patterns)]
         if let DataLocation::Local(_) = &cfg.copy_source {
@@ -248,6 +314,11 @@ impl BackupRestoreJob for FileRestoreJob {
         if is_aggregated_format(&manifest.format) && !on_demand {
             {
                 let chain = resolve_copy_chain(&local_copy_root, &manifest)?;
+                emit_event(
+                    cfg,
+                    "restore_subtasks_started",
+                    serde_json::json!({ "subtasks": chain.len(), "format": "aggregated" }),
+                );
                 let stats = replay_aggregated_chain(
                     cfg,
                     &chain,
@@ -290,7 +361,47 @@ impl BackupRestoreJob for FileRestoreJob {
                         verify.checked
                     );
                 }
+                if stats.1 > 0 {
+                    if let Some(hook) = &cfg.events {
+                        hook.emit_level(
+                            "restore_partial",
+                            1,
+                            serde_json::json!({
+                                "subtasks_ok": stats.0,
+                                "subtasks_failed": stats.1,
+                                "files": stats.2,
+                                "dirs": stats.3,
+                            }),
+                        );
+                    }
+                }
+                if let Some(hook) = &cfg.events {
+                    hook.emit_level(
+                        "restore_completed",
+                        if stats.1 > 0 { 1 } else { 0 },
+                        serde_json::json!({
+                            "files": stats.2,
+                            "dirs": stats.3,
+                            "subtasks_ok": stats.0,
+                            "subtasks_failed": stats.1,
+                        }),
+                    );
+                }
+                emit_event(cfg, "post_started", serde_json::json!({}));
                 RestorePostJob::run().map_err(RestoreJobError::PostJob)?;
+                emit_event(cfg, "cleanup_started", serde_json::json!({}));
+                if let Some(hook) = &cfg.events {
+                    hook.emit_level(
+                        "job_completed",
+                        if stats.1 > 0 { 1 } else { 0 },
+                        serde_json::json!({
+                            "files": stats.2,
+                            "dirs": stats.3,
+                            "subtasks_ok": stats.0,
+                            "subtasks_failed": stats.1,
+                        }),
+                    );
+                }
                 return Ok(JobResult {
                     copy_uuid: String::new(),
                     copy_root: local_restore_target,
@@ -308,11 +419,24 @@ impl BackupRestoreJob for FileRestoreJob {
             .temp_base
             .join(format!("RESTORE_PLAN_{}", Uuid::new_v4()));
         let restore_ctrl_dir = restore_plan_root.join("ctrl");
+        emit_event(cfg, "restore_plan_started", serde_json::json!({}));
         let plan_mode = if cfg.fine_grain_paths.is_empty() {
             ControlPlanMode::Full
         } else {
-            ControlPlanMode::FineGrain {
+            if is_aggregated_format(&manifest.format) {
+                return Err(RestoreJobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "fine-grained restore for aggregated copies is not implemented yet",
+                )));
+            }
+            let index_dir = repo
+                .meta_dir
+                .parent()
+                .ok_or_else(|| RestoreJobError::Io(std::io::Error::other("invalid M_REPO path")))?
+                .join("index");
+            ControlPlanMode::IndexedFineGrain {
                 paths: cfg.fine_grain_paths.clone(),
+                index_dir,
             }
         };
         generate_control_plan(
@@ -325,11 +449,30 @@ impl BackupRestoreJob for FileRestoreJob {
         .map_err(RestoreJobError::Io)?;
 
         let ctrl_files = find_restore_control_files(&restore_ctrl_dir);
+        let (plan_dirs, plan_files, plan_bytes) =
+            summarize_restore_controls(&ctrl_files, &repo.meta_dir);
+        emit_event(
+            cfg,
+            "restore_plan_completed",
+            serde_json::json!({
+                "dirs": plan_dirs,
+                "files": plan_files,
+                "bytes": plan_bytes,
+                "subtasks": ctrl_files.len(),
+            }),
+        );
+        emit_event(
+            cfg,
+            "restore_subtasks_started",
+            serde_json::json!({ "subtasks": ctrl_files.len() }),
+        );
         log::info!("{} restore control file(s) found", ctrl_files.len());
 
         let mut subtasks_ok = 0usize;
         let mut subtasks_failed = 0usize;
         let mut total_files = 0u64;
+        let mut total_dirs = 0u64;
+        let mut total_bytes = 0u64;
         let phase_order = ["copy", "delete", "hardlink", "mtime"];
 
         for phase in phase_order {
@@ -374,7 +517,8 @@ impl BackupRestoreJob for FileRestoreJob {
                     cancel: cfg.cancel.clone(),
                     io_mode: cfg.io_mode,
                     special_file_policy: cfg.special_file_policy,
-                    events: None,
+                    events: cfg.events.clone(),
+                    failure_recorder: failure_recorder.clone(),
                     direction: crate::job::subtask::SubtaskDirection::Restore {
                         restore_target: restore_target_for_subtasks.clone(),
                         source_base: restore_source_base.clone(),
@@ -408,13 +552,54 @@ impl BackupRestoreJob for FileRestoreJob {
                     Ok(stats) => {
                         subtasks_ok += 1;
                         total_files += stats.files_transferred;
+                        total_dirs += stats.dirs_created;
+                        total_bytes += stats.bytes_transferred;
                     }
                     Err(e) => {
                         subtasks_failed += 1;
+                        if let Some(hook) = &cfg.events {
+                            hook.emit_level(
+                                "restore_subtask_failed",
+                                1,
+                                serde_json::json!({
+                                    "subtask": subtask_uuid,
+                                    "message": e.to_string(),
+                                }),
+                            );
+                        }
                         log::error!("Restore subtask {subtask_uuid} failed: {e}");
                     }
                 }
             }
+        }
+
+        if subtasks_failed > 0 {
+            if let Some(hook) = &cfg.events {
+                hook.emit_level(
+                    "restore_partial",
+                    1,
+                    serde_json::json!({
+                        "subtasks_ok": subtasks_ok,
+                        "subtasks_failed": subtasks_failed,
+                        "files": total_files,
+                        "dirs": total_dirs,
+                        "bytes": total_bytes,
+                    }),
+                );
+            }
+        }
+        if let Some(hook) = &cfg.events {
+            hook.emit_level(
+                "restore_completed",
+                if subtasks_failed > 0 { 1 } else { 0 },
+                serde_json::json!({
+                    "files": total_files,
+                    "dirs": total_dirs,
+                    "bytes": total_bytes,
+                    "subtasks_ok": subtasks_ok,
+                    "subtasks_failed": subtasks_failed,
+                }),
+            );
         }
 
         if cfg.cancel.is_cancelled() {
@@ -459,9 +644,25 @@ impl BackupRestoreJob for FileRestoreJob {
         }
 
         // ── Phase 3: Post-job ─────────────────────────────────────────────────
+        emit_event(cfg, "post_started", serde_json::json!({}));
         RestorePostJob::run().map_err(RestoreJobError::PostJob)?;
+        emit_event(cfg, "cleanup_started", serde_json::json!({}));
         let _ = std::fs::remove_dir_all(&restore_plan_root);
         cleanup_remote_staging(cfg, &local_copy_root);
+        if let Some(hook) = &cfg.events {
+            let level = if subtasks_failed > 0 { 1 } else { 0 };
+            hook.emit_level(
+                "job_completed",
+                level,
+                serde_json::json!({
+                    "files": total_files,
+                    "dirs": total_dirs,
+                    "bytes": total_bytes,
+                    "subtasks_ok": subtasks_ok,
+                    "subtasks_failed": subtasks_failed,
+                }),
+            );
+        }
 
         Ok(JobResult {
             copy_uuid: String::new(), // restore does not produce a new copy UUID
@@ -469,8 +670,8 @@ impl BackupRestoreJob for FileRestoreJob {
             subtasks_ok,
             subtasks_failed,
             total_files,
-            total_dirs: 0,
-            total_bytes: 0,
+            total_dirs,
+            total_bytes,
         })
     }
 }
@@ -666,6 +867,10 @@ fn run_restore_control_phase(
     let mut subtasks_ok = 0;
     let mut subtasks_failed = 0;
     let mut total_files = 0u64;
+    let failure_recorder = cfg
+        .failure_log
+        .as_ref()
+        .and_then(|config| crate::failure::FailureRecorder::create(config).ok());
 
     for chunk in controls.chunks(concurrency.max(1)) {
         let mut handles = Vec::with_capacity(chunk.len());
@@ -692,7 +897,8 @@ fn run_restore_control_phase(
                 cancel: cfg.cancel.clone(),
                 io_mode: cfg.io_mode,
                 special_file_policy: cfg.special_file_policy,
-                events: None,
+                events: cfg.events.clone(),
+                failure_recorder: failure_recorder.clone(),
                 direction: crate::job::subtask::SubtaskDirection::Restore {
                     restore_target: restore_target.clone(),
                     source_base: source_base.clone(),

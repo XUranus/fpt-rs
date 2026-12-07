@@ -4,7 +4,7 @@
 //! and `smb/scanner.rs`:
 //! - Failure recording
 
-use crate::failure::{FailureItemType, FailureRecorder, FailureRecord, RetryPolicy};
+use crate::failure::{FailureItemType, FailureRecord, FailureRecorder, RetryPolicy};
 
 // ---------------------------------------------------------------------------
 // Async retry (thin wrapper over failure::retry_async)
@@ -16,10 +16,7 @@ use crate::failure::{FailureItemType, FailureRecorder, FailureRecord, RetryPolic
 /// This wrapper exists because scanner callers expect `Result<T, E>` while
 /// the failure module returns `Result<T, (E, u32)>`.
 #[allow(dead_code)] // used when nfs or smb feature is enabled
-pub async fn retry_async<F, Fut, T, E>(
-    retry_policy: RetryPolicy,
-    op: F,
-) -> Result<T, E>
+pub async fn retry_async<F, Fut, T, E>(retry_policy: RetryPolicy, op: F) -> Result<T, E>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, E>>,

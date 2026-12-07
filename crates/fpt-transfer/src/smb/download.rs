@@ -291,7 +291,6 @@ fn set_local_metadata(path: &Path, meta: &FileMeta) {
 /// Kept for symmetry with the NFS downloader.
 pub fn _unused(_: Arc<()>) {}
 
-
 fn is_aggregate_index_name(name: &str) -> bool {
     name == "AGGREGATE_INDEX.bidx"
 }

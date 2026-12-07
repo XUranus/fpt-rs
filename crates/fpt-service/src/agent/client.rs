@@ -64,12 +64,11 @@ impl AgentClient {
         }
         let mut builder = Client::builder().timeout(std::time::Duration::from_secs(30));
         if let Some((ca, identity_pem)) = tls {
-            builder = builder.add_root_certificate(
-                Certificate::from_pem(&ca).map_err(|e| e.to_string())?,
-            );
+            builder = builder
+                .add_root_certificate(Certificate::from_pem(&ca).map_err(|e| e.to_string())?);
             if let Some(identity_pem) = identity_pem {
-                builder = builder
-                    .identity(Identity::from_pem(&identity_pem).map_err(|e| e.to_string())?);
+                builder =
+                    builder.identity(Identity::from_pem(&identity_pem).map_err(|e| e.to_string())?);
             }
         }
         let http = builder.build().map_err(|e| e.to_string())?;
@@ -101,6 +100,14 @@ impl AgentClient {
     pub async fn cancel(&self, uuid: &str) -> Result<TaskStatusSnapshot, String> {
         self.call("task.cancel", &serde_json::json!({ "uuid": uuid }))
             .await
+    }
+
+    pub async fn index_list(&self, params: &Value) -> Result<Value, String> {
+        self.call("copy.index_list", params).await
+    }
+
+    pub async fn index_status(&self, params: &Value) -> Result<Value, String> {
+        self.call("copy.index_status", params).await
     }
 
     async fn call<P: Serialize, R: DeserializeOwned>(

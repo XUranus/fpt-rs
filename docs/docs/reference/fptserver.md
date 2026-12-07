@@ -123,6 +123,13 @@ When TLS is enabled, `SIGHUP` reloads the certificate, key, and client CA.
 | `--sla-tick-secs <N>`      | `5`              | SLA scheduler tick interval |
 | `--pm-token <TOKEN>`       | disabled         | Require Bearer token for all `/pm` endpoints |
 
+## Copy RPCs
+
+| Method | Params | Description |
+|---|---|---|
+| `copy.list` | `{ "protection_id": "..." }` | List retained FSM backup copies |
+| `copy.delete` | `{ "lease_id": "..." }` | Delete a retained copy |
+
 ## FSM Resource Orchestration
 
 When started with `--fsm-root`, the server provisions backup storage through the

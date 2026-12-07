@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// identifiers; parameters are JSON values that the UI can format/i18n.
 #[derive(Clone)]
 pub struct TaskEventHook {
-    inner: Arc<dyn Fn(&str, Value) + Send + Sync>,
+    inner: Arc<dyn Fn(&str, i32, Value) + Send + Sync>,
 }
 
 impl fmt::Debug for TaskEventHook {
@@ -22,7 +22,7 @@ impl fmt::Debug for TaskEventHook {
 impl TaskEventHook {
     pub fn new<F>(callback: F) -> Self
     where
-        F: Fn(&str, Value) + Send + Sync + 'static,
+        F: Fn(&str, i32, Value) + Send + Sync + 'static,
     {
         Self {
             inner: Arc::new(callback),
@@ -30,6 +30,12 @@ impl TaskEventHook {
     }
 
     pub fn emit(&self, label: &str, params: Value) {
-        (self.inner)(label, params);
+        self.emit_level(label, 0, params);
+    }
+
+    /// Emit an event with an explicit severity level.
+    /// 0 = success/info, -1 = failure, 1 = warning.
+    pub fn emit_level(&self, label: &str, level: i32, params: Value) {
+        (self.inner)(label, level, params);
     }
 }

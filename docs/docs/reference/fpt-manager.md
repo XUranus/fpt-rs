@@ -110,6 +110,11 @@ automation.
 | `/api/pm/backups` | Create an ad-hoc backup task |
 | `/api/pm/jobs/:id/events` | Structured, user-facing job events |
 | `/api/pm/jobs/export` | ZIP export of selected job logs and events |
+| `/api/pm/protections/:id/copies` | List retained backup copies and chains |
+| `/api/pm/protections/:id/copies/:name/restore` | Restore a selected copy (full or fine-grained) |
+| `/api/pm/protections/:id/copies/:name/index` | Get index status or generate the file-set index |
+| `/api/pm/protections/:id/copies/:name/tree` | Browse the indexed file tree |
+| `/api/pm/protections/:id/copies/:name` | Delete a selected copy |
 | `/api/pm/*` | Management REST API used by the UI |
 | `/pm/*` | Legacy-compatible management REST API for automation |
 | `/health` | Liveness probe |
@@ -129,7 +134,8 @@ automation.
   "hardlink": false,
   "delete": false,
   "mtime": false,
-  "sync": false
+  "sync": false,
+  "create_index": true
 }
 ```
 
@@ -141,6 +147,54 @@ recorded in PM jobs with an empty `protection_id`; the UI labels it as
 Protection-triggered backups and SLAs also route to the Agent recorded on the
 Protection's host. This allows one ProtectServer to dispatch tasks to multiple
 Agents.
+
+## Copy management and restore
+
+Protections expose their retained copies through ProtectServer/FSM. The UI
+groups copies into chains (full copy followed by incremental copies) and can
+restore any selected copy.
+
+Restore request body:
+
+```json
+{
+  "target_mode": "original",
+  "target": "",
+  "policy": "replace",
+  "paths": ["/dir1", "/dir1/file.txt"]
+}
+```
+
+- `target_mode`: `original` (use the protection source) or `new`
+- `target`: required absolute path or `nfs://` / `smb://` URL for `new`
+- `policy`: `replace`, `skip`, or `newer` (only overwrite older files)
+- `paths`: optional source-relative paths for fine-grained restore. Directory
+  paths restore the entire subtree. Fine-grained restore requires a ready
+  file-set index and common-format copies.
+
+## File index and fine-grained restore
+
+Fine-grained restore is backed by a per-copy file-set index stored under
+`M_REPO/index`. The index is a read-mostly SQLite database and works on Linux,
+macOS, and Windows. It is derived from the copy's scanner metadata; the
+production source is not rescanned. Directory listings use keyset pagination
+and do not read the whole directory.
+
+- Protections have an `auto_index` flag. When enabled, a successful backup
+  automatically queues an independent `fileset_index` job.
+- Ad-hoc backups can set `create_index: true`.
+- Existing copies can be indexed from the copy drawer (**Generate file index**).
+- Only copies with `index_state = ready` expose the fine-grained restore tree.
+- Aggregated fine-grained restore is not implemented in the first phase.
+
+Index browsing is lazy and paginated:
+
+```text
+GET /api/pm/protections/:id/copies/:name/tree?path=/dir1&limit=500
+```
+
+The response returns immediate children; directories can be expanded
+recursively without loading the whole tree.
 
 ## Host inventory
 

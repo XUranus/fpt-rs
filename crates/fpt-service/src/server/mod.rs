@@ -1,8 +1,8 @@
 use crate::agent::io::{open_log_file, read_json_file, write_json_file, write_status_file};
 use crate::agent::AgentClient;
 use crate::agent::{
-    BackupTaskSpec, RestoreTaskSpec, ScanTaskSpec, TaskEnvelope, TaskKind, TaskRequest, TaskState,
-    TaskStats, TaskStatusSnapshot,
+    BackupTaskSpec, IndexTaskSpec, MountTaskSpec, RestoreTaskSpec, ScanTaskSpec, TaskEnvelope,
+    TaskKind, TaskRequest, TaskState, TaskStats, TaskStatusSnapshot, UnmountTaskSpec,
 };
 use crate::storage::{
     AccessMode, CapacityPolicy, DataAccess, FsHandle, ManagedBackend, NfsExportBackend,
@@ -111,6 +111,37 @@ struct CreateTaskResponse {
     state: TaskState,
     status_url: String,
     logs_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CopyListParams {
+    #[serde(default)]
+    protection_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CopyIndexParams {
+    protection_id: String,
+    #[serde(default)]
+    copy_id: Option<String>,
+    #[serde(default)]
+    copy_name: Option<String>,
+    agent_url: String,
+    #[serde(default = "default_index_path_rpc")]
+    path: String,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+fn default_index_path_rpc() -> String {
+    "/".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct CopyDeleteParams {
+    lease_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -455,6 +486,27 @@ fn record_task_job(state: &AppState, snapshot: &TaskStatusSnapshot) {
             "",
             "",
         ),
+        TaskRequest::Mount(spec) => (
+            "instant_mount",
+            spec.protection_id.clone().unwrap_or_default(),
+            spec.mount_point.clone().unwrap_or_default(),
+            "",
+            "",
+        ),
+        TaskRequest::Unmount(spec) => (
+            "instant_unmount",
+            spec.protection_id.clone().unwrap_or_default(),
+            spec.mount_point.clone(),
+            "",
+            "",
+        ),
+        TaskRequest::Index(spec) => (
+            "fileset_index",
+            spec.protection_id.clone().unwrap_or_default(),
+            spec.copy_name.clone().unwrap_or_default(),
+            "",
+            "",
+        ),
         TaskRequest::Scan(_) => return,
     };
     if let Err(err) = pm.record_job_with_details(
@@ -636,6 +688,62 @@ async fn handle_rpc(
 
 async fn dispatch_rpc(state: AppState, request: &RpcRequest) -> Result<Value, (i64, String)> {
     match request.method.as_str() {
+        "copy.list" => {
+            let params: CopyListParams = parse_rpc_params(&request.params)?;
+            let Some(fsm) = state.config.fsm.as_ref() else {
+                return Ok(serde_json::to_value(Vec::<ResourceLease>::new()).map_err(json_to_rpc)?);
+            };
+            let leases = fsm.list().await.map_err(|err| (-32002, err.to_string()))?;
+            let copies = leases
+                .into_iter()
+                .filter(|lease| lease.operation == Operation::Backup)
+                .filter(|lease| {
+                    params
+                        .protection_id
+                        .as_deref()
+                        .map(|id| lease.protection_id == id)
+                        .unwrap_or(true)
+                })
+                .collect::<Vec<_>>();
+            Ok(serde_json::to_value(copies).map_err(json_to_rpc)?)
+        }
+        "copy.delete" => {
+            let params: CopyDeleteParams = parse_rpc_params(&request.params)?;
+            let Some(fsm) = state.config.fsm.as_ref() else {
+                return Err((-32002, "FSM is not enabled".to_string()));
+            };
+            fsm.destroy_copy(&params.lease_id)
+                .await
+                .map_err(|err| (-32002, err.to_string()))?;
+            Ok(serde_json::json!({ "deleted": params.lease_id }))
+        }
+        "copy.index_list" => {
+            let params: CopyIndexParams = parse_rpc_params(&request.params)?;
+            let (copy_source, agent_url) = resolve_copy_index_access(&state, &params).await?;
+            let agent = build_agent_client(&state.config.agent_tls, &agent_url)
+                .map_err(|err| (-32003, format!("invalid agent route: {err}")))?;
+            let value = agent
+                .index_list(&json!({
+                    "copy_source": copy_source,
+                    "path": params.path,
+                    "cursor": params.cursor,
+                    "limit": params.limit,
+                }))
+                .await
+                .map_err(|err| (-32002, err))?;
+            Ok(value)
+        }
+        "copy.index_status" => {
+            let params: CopyIndexParams = parse_rpc_params(&request.params)?;
+            let (copy_source, agent_url) = resolve_copy_index_access(&state, &params).await?;
+            let agent = build_agent_client(&state.config.agent_tls, &agent_url)
+                .map_err(|err| (-32003, format!("invalid agent route: {err}")))?;
+            let value = agent
+                .index_status(&json!({ "copy_source": copy_source }))
+                .await
+                .map_err(|err| (-32002, err))?;
+            Ok(value)
+        }
         "task.create_scan" => {
             let params: ScanTaskSpec = parse_rpc_params(&request.params)?;
             let snapshot = spawn_task(state, TaskRequest::Scan(params)).await?;
@@ -649,6 +757,21 @@ async fn dispatch_rpc(state: AppState, request: &RpcRequest) -> Result<Value, (i
         "task.create_restore" => {
             let params: RestoreTaskSpec = parse_rpc_params(&request.params)?;
             let snapshot = spawn_task(state, TaskRequest::Restore(params)).await?;
+            Ok(serde_json::to_value(create_task_response(&snapshot)).map_err(json_to_rpc)?)
+        }
+        "task.create_mount" => {
+            let params: MountTaskSpec = parse_rpc_params(&request.params)?;
+            let snapshot = spawn_task(state, TaskRequest::Mount(params)).await?;
+            Ok(serde_json::to_value(create_task_response(&snapshot)).map_err(json_to_rpc)?)
+        }
+        "task.create_unmount" => {
+            let params: UnmountTaskSpec = parse_rpc_params(&request.params)?;
+            let snapshot = spawn_task(state, TaskRequest::Unmount(params)).await?;
+            Ok(serde_json::to_value(create_task_response(&snapshot)).map_err(json_to_rpc)?)
+        }
+        "task.create_index" => {
+            let params: IndexTaskSpec = parse_rpc_params(&request.params)?;
+            let snapshot = spawn_task(state, TaskRequest::Index(params)).await?;
             Ok(serde_json::to_value(create_task_response(&snapshot)).map_err(json_to_rpc)?)
         }
         "task.stop" => {
@@ -778,6 +901,11 @@ async fn spawn_task(
         .map_err(|e| (-32001, e))?;
 
     let task_id = Uuid::new_v4().to_string();
+    if let TaskRequest::Mount(spec) = &mut request {
+        if spec.mount_point.is_none() {
+            spec.mount_point = Some(format!("/mnt/fpt/livemnt/{task_id}"));
+        }
+    }
     let task_dir = state.config.runtime_dir.join(&task_id);
     fs::create_dir_all(&task_dir).map_err(io_to_rpc)?;
 
@@ -789,6 +917,9 @@ async fn spawn_task(
         TaskRequest::Scan(spec) => spec.agent_url.as_deref(),
         TaskRequest::Backup(spec) => spec.agent_url.as_deref(),
         TaskRequest::Restore(spec) => spec.agent_url.as_deref(),
+        TaskRequest::Mount(spec) => spec.agent_url.as_deref(),
+        TaskRequest::Unmount(spec) => spec.agent_url.as_deref(),
+        TaskRequest::Index(spec) => spec.agent_url.as_deref(),
     };
     let task_agent = match routed_agent {
         Some(url) => Some(
@@ -838,6 +969,25 @@ async fn spawn_task(
                 spec.copy_source = restore_access_target(&lease).map_err(|e| (-32002, e))?;
                 lease_guard = Some(guard);
             }
+            TaskRequest::Index(spec) if spec.copy_id.is_some() || spec.copy_name.is_some() => {
+                let reference = RestoreReference {
+                    protection_id: spec.protection_id.clone(),
+                    copy_id: spec.copy_id.clone(),
+                    copy_name: spec.copy_name.clone(),
+                    path: None,
+                };
+                let lease = prepare_index_lease(&fsm, &task_id, spec, reference)
+                    .await
+                    .map_err(|e| (-32002, e))?;
+                let guard = LeaseGuard {
+                    fsm: fsm.clone(),
+                    lease_id: lease.lease_id.clone(),
+                    armed: true,
+                    delete_on_abort: false,
+                };
+                spec.copy_source = restore_access_target(&lease).map_err(|e| (-32002, e))?;
+                lease_guard = Some(guard);
+            }
             _ => {}
         }
     }
@@ -846,7 +996,13 @@ async fn spawn_task(
         uuid: task_id.clone(),
         request: request.clone(),
     };
-    write_json_file(&request_file, &envelope).map_err(io_to_rpc)?;
+    let mut persisted_request = request.clone();
+    persisted_request.clear_sudo_password();
+    let persisted_envelope = TaskEnvelope {
+        uuid: task_id.clone(),
+        request: persisted_request.clone(),
+    };
+    write_json_file(&request_file, &persisted_envelope).map_err(io_to_rpc)?;
 
     let mut snapshot = TaskStatusSnapshot {
         uuid: task_id.clone(),
@@ -859,7 +1015,7 @@ async fn spawn_task(
         message: Some("task created".to_string()),
         exit_code: None,
         stats: TaskStats::None,
-        request,
+        request: persisted_request,
     };
     write_status_file(&status_file, &snapshot).map_err(io_to_rpc)?;
 
@@ -1032,6 +1188,64 @@ async fn prepare_restore_lease(
             access: Vec::new(),
             capacity_hint: None,
             read_only: true,
+            client: None,
+            lease_ttl_secs: None,
+            retention_secs: None,
+        },
+    )
+    .await
+    .map_err(|err| err.to_string())
+}
+
+async fn resolve_copy_index_access(
+    state: &AppState,
+    params: &CopyIndexParams,
+) -> Result<(String, String), (i64, String)> {
+    let Some(fsm) = state.config.fsm.as_ref() else {
+        return Err((-32002, "FSM is not enabled".to_string()));
+    };
+    let leases = fsm.list().await.map_err(|err| (-32002, err.to_string()))?;
+    let lease = leases
+        .into_iter()
+        .filter(|lease| lease.operation == Operation::Backup)
+        .filter(|lease| lease.protection_id == params.protection_id)
+        .find(|lease| {
+            params
+                .copy_name
+                .as_deref()
+                .map(|name| lease.copy_name == name)
+                .unwrap_or(true)
+                && params
+                    .copy_id
+                    .as_deref()
+                    .map(|id| lease.copy_id == id)
+                    .unwrap_or(true)
+        })
+        .ok_or_else(|| (-32004, "copy not found".to_string()))?;
+    let copy_source = restore_access_target(&lease).map_err(|err| (-32002, err))?;
+    Ok((copy_source, params.agent_url.clone()))
+}
+
+async fn prepare_index_lease(
+    fsm: &FsHandle,
+    job_id: &str,
+    spec: &IndexTaskSpec,
+    reference: RestoreReference,
+) -> Result<ResourceLease, String> {
+    fsm.prepare_restore(
+        reference,
+        PrepareRequest {
+            job_id: job_id.to_string(),
+            protection_id: spec
+                .protection_id
+                .clone()
+                .unwrap_or_else(|| "index".to_string()),
+            operation: Operation::Restore,
+            format_tag: "INDEX".to_string(),
+            type_tag: "RO".to_string(),
+            access: Vec::new(),
+            capacity_hint: None,
+            read_only: false,
             client: None,
             lease_ttl_secs: None,
             retention_secs: None,
@@ -1229,7 +1443,10 @@ async fn enforce_limits(state: &AppState, kind: TaskKind) -> Result<(), String> 
     let running_subtasks = snapshots
         .iter()
         .filter(|task| {
-            matches!(task.kind, TaskKind::Backup | TaskKind::Restore) && is_active_state(task.state)
+            matches!(
+                task.kind,
+                TaskKind::Backup | TaskKind::Restore | TaskKind::Mount | TaskKind::Unmount
+            ) && is_active_state(task.state)
         })
         .count();
 
@@ -1238,7 +1455,7 @@ async fn enforce_limits(state: &AppState, kind: TaskKind) -> Result<(), String> 
             "scanner limit reached: {running_scanners}/{}",
             state.config.max_scanners_count
         )),
-        TaskKind::Backup | TaskKind::Restore
+        TaskKind::Backup | TaskKind::Restore | TaskKind::Mount | TaskKind::Unmount
             if running_subtasks >= state.config.max_subtasks_count =>
         {
             Err(format!(

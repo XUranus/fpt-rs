@@ -10,9 +10,9 @@ import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
 import type { JobEvent, JobRecord, TaskSnapshot } from '../api/types'
 import { StatusChip } from './StatusChip'
+import { isTerminalJobState, normalizeJobState } from '../utils'
 
-const terminal = new Set(['completed', 'failed', 'killed', 'stopped'])
-const active = new Set(['created', 'starting', 'running', 'stopping'])
+const active = new Set(['pending', 'running'])
 const phaseProgress = [0, 12, 32, 78, 94]
 
 function formatBytes(bytes: number) {
@@ -41,6 +41,11 @@ function eventShape(event: JobEvent) {
     copy_uuid: String(params.copy_uuid ?? ''),
     copy_name: String(params.copy_name ?? ''),
     message: String(params.message ?? ''),
+    policy: String(params.policy ?? ''),
+    copy_source: String(params.copy_source ?? ''),
+    mount_point: String(params.mount_point ?? ''),
+    subtask: String(params.subtask ?? ''),
+    phase: String(params.phase ?? ''),
     files: eventNumber(params.files),
     dirs: eventNumber(params.dirs),
     bytes: formatBytes(eventNumber(params.bytes)),
@@ -56,7 +61,8 @@ export function JobMonitor({ job }: { job: JobRecord }) {
   const { t } = useTranslation()
   const [events, setEvents] = useState<JobEvent[]>([])
   const [live, setLive] = useState<TaskSnapshot | null>(null)
-  const isActive = active.has(job.state)
+  const jobState = normalizeJobState(job.state)
+  const isActive = active.has(jobState)
 
   useEffect(() => {
     let cancelled = false
@@ -78,8 +84,21 @@ export function JobMonitor({ job }: { job: JobRecord }) {
     }
   }, [job.id, isActive])
 
-  const phase = events.some((event) => event.label === 'backup_started') ? 3 : events.some((event) => event.label === 'scan_started') ? 2 : events.length > 0 ? 1 : 0
-  const terminalState = terminal.has(job.state)
+  const restoring = job.kind.includes('restore')
+  const phase = restoring
+    ? events.some((event) => event.label === 'restore_plan_completed' || event.label === 'restore_subtasks_started' || event.label === 'restore_progress')
+      ? 2
+      : events.some((event) => event.label === 'restore_started' || event.label === 'restore_prereq_completed')
+        ? 1
+        : 0
+    : events.some((event) => event.label === 'backup_started')
+      ? 3
+      : events.some((event) => event.label === 'scan_started')
+        ? 2
+        : events.length > 0
+          ? 1
+          : 0
+  const terminalState = isTerminalJobState(jobState)
   const progress = terminalState ? 100 : phaseProgress[Math.min(phase, 4)] || (isActive ? 6 : 0)
   const liveStats = live?.stats.type === 'transfer' ? live.stats : null
   const files = liveStats?.total_files ?? 0
@@ -88,7 +107,7 @@ export function JobMonitor({ job }: { job: JobRecord }) {
   const subtasks = liveStats?.subtasks_ok ?? 0
   const phases = [
     t('jobs.phasePrereq'),
-    t('jobs.phaseScan'),
+    restoring ? t('jobs.phaseRestore') : t('jobs.phaseScan'),
     t('jobs.phaseSubtasks'),
     t('jobs.phasePost'),
   ]
@@ -98,7 +117,7 @@ export function JobMonitor({ job }: { job: JobRecord }) {
       <Box>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
           <Typography fontWeight={700}>{t('jobs.progress')}</Typography>
-          <StatusChip status={job.state} />
+          <StatusChip status={jobState} />
         </Box>
         <LinearProgress
           variant={isActive && phase === 0 ? 'indeterminate' : 'determinate'}
@@ -178,8 +197,9 @@ export function JobMonitor({ job }: { job: JobRecord }) {
           >
             {events.map((event) => {
               const values = eventShape(event)
-              const failed = event.label.includes('failed')
-              const completed = event.label.includes('completed')
+              const failed = event.level === -1 || (event.level === 0 && event.label.includes('failed'))
+              const warning = event.level === 1
+              const completed = event.level === 0 && event.label.includes('completed')
               return (
                 <Box
                   key={event.seq}
@@ -199,14 +219,14 @@ export function JobMonitor({ job }: { job: JobRecord }) {
                         width: 8,
                         height: 8,
                         borderRadius: '50%',
-                        bgcolor: failed ? 'error.main' : completed ? 'success.main' : 'primary.main',
+                        bgcolor: failed ? 'error.main' : warning ? 'warning.main' : completed ? 'success.main' : 'primary.main',
                       }}
                     />
                   </Box>
                   <Typography
                     variant="body2"
-                    color={failed ? 'error.main' : 'text.primary'}
-                    sx={{ lineHeight: 1.55 }}
+                    color={failed ? 'error.main' : warning ? 'warning.dark' : 'text.primary'}
+                    sx={{ lineHeight: 1.55, fontWeight: failed || warning ? 700 : 400 }}
                   >
                     {t(`jobs.eventLabels.${event.label}`, {
                       defaultValue: event.label,

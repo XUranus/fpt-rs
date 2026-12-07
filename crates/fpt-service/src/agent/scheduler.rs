@@ -12,8 +12,38 @@ use chrono::Utc;
 
 use crate::agent::io::{read_json_file, write_json_file, write_status_file};
 use crate::agent::runtime::run_request;
-use crate::agent::spec::{TaskEnvelope, TaskKind, TaskState, TaskStats, TaskStatusSnapshot};
+use crate::agent::spec::{
+    TaskEnvelope, TaskKind, TaskRequest, TaskState, TaskStats, TaskStatusSnapshot,
+};
 use crate::cancel::CancelToken;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FailureFile {
+    pub name: String,
+    pub content: String,
+}
+
+fn collect_failure_files(dir: &std::path::Path, out: &mut Vec<FailureFile>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let upper = name.to_ascii_uppercase();
+        if !upper.contains("FAILURE") {
+            continue;
+        }
+        if let Ok(content) = fs::read_to_string(&path) {
+            out.push(FailureFile {
+                name: name.to_string(),
+                content,
+            });
+        }
+    }
+}
 
 struct State {
     pending: VecDeque<TaskEnvelope>,
@@ -100,7 +130,9 @@ impl Scheduler {
     pub fn submit(&self, envelope: TaskEnvelope) -> Result<TaskStatusSnapshot, String> {
         let task_dir = self.runtime_dir.join(&envelope.uuid);
         fs::create_dir_all(&task_dir).map_err(|e| e.to_string())?;
-        write_json_file(&task_dir.join("request.json"), &envelope).map_err(|e| e.to_string())?;
+        let mut persisted = envelope.clone();
+        persisted.request.clear_sudo_password();
+        write_json_file(&task_dir.join("request.json"), &persisted).map_err(|e| e.to_string())?;
         let now = Utc::now().to_rfc3339();
         let snapshot = TaskStatusSnapshot {
             uuid: envelope.uuid.clone(),
@@ -113,7 +145,7 @@ impl Scheduler {
             message: Some("queued".to_string()),
             exit_code: None,
             stats: TaskStats::None,
-            request: envelope.request.clone(),
+            request: persisted.request.clone(),
         };
         write_status_file(&task_dir.join("status.json"), &snapshot).map_err(|e| e.to_string())?;
 
@@ -143,6 +175,69 @@ impl Scheduler {
         let mut tasks: Vec<_> = state.tasks.values().cloned().collect();
         tasks.sort_by(|a, b| a.created_at.cmp(&b.created_at));
         tasks
+    }
+
+    pub fn failure_files(&self, uuid: &str) -> Result<Vec<FailureFile>, String> {
+        let task_dir = self.task_dir(uuid);
+        let envelope: TaskEnvelope =
+            read_json_file(&task_dir.join("request.json")).map_err(|e| e.to_string())?;
+        let mut files = Vec::new();
+        let task_failures = task_dir.join("failures.json");
+        if let Ok(content) = fs::read_to_string(&task_failures) {
+            files.push(FailureFile {
+                name: "failures.json".to_string(),
+                content,
+            });
+        }
+        match &envelope.request {
+            TaskRequest::Backup(spec) => {
+                if let Some(copy_name) = &spec.copy_name {
+                    let logs = PathBuf::from(&spec.target)
+                        .join(copy_name)
+                        .join("C_REPO")
+                        .join("logs");
+                    collect_failure_files(&logs, &mut files);
+                }
+            }
+            TaskRequest::Scan(spec) => {
+                collect_failure_files(&spec.ctrl_dir, &mut files);
+            }
+            TaskRequest::Mount(_) | TaskRequest::Unmount(_) | TaskRequest::Index(_) => {}
+            TaskRequest::Restore(spec) => {
+                if let Some(path) = &spec.failure_log_path {
+                    if path != &task_failures {
+                        if let Ok(content) = fs::read_to_string(path) {
+                            files.push(FailureFile {
+                                name: path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "failures.json".to_string()),
+                                content,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let mut merged = Vec::new();
+        let mut remaining = Vec::new();
+        for file in files {
+            if let Ok(mut records) = serde_json::from_str::<Vec<serde_json::Value>>(&file.content) {
+                merged.append(&mut records);
+            } else {
+                remaining.push(file);
+            }
+        }
+        if !merged.is_empty() {
+            remaining.insert(
+                0,
+                FailureFile {
+                    name: "failures.json".to_string(),
+                    content: serde_json::to_string_pretty(&merged).unwrap_or_else(|_| "[]".into()),
+                },
+            );
+        }
+        Ok(remaining)
     }
 
     pub fn logs(&self, uuid: &str) -> Result<String, String> {
@@ -251,15 +346,19 @@ impl Scheduler {
                 return;
             }
         };
-        let child = Command::new(exe)
+        let mut command = Command::new(exe);
+        command
             .arg("worker")
             .arg("--task-file")
             .arg(&request_file)
             .arg("--status-file")
             .arg(&status_file)
             .stdout(Stdio::from(stdout))
-            .stderr(Stdio::from(stderr))
-            .spawn();
+            .stderr(Stdio::from(stderr));
+        if let Some(password) = envelope.request.sudo_password() {
+            command.env("FPT_SUDO_PASSWORD", password);
+        }
+        let child = command.spawn();
         match child {
             Ok(child) => {
                 if let Ok(mut children) = self.children.lock() {
@@ -286,7 +385,11 @@ impl Scheduler {
         };
         match kind {
             TaskKind::Scan => state.running_scanners = state.running_scanners.saturating_sub(1),
-            TaskKind::Backup | TaskKind::Restore => {
+            TaskKind::Backup
+            | TaskKind::Restore
+            | TaskKind::Mount
+            | TaskKind::Unmount
+            | TaskKind::Index => {
                 state.running_transfers = state.running_transfers.saturating_sub(1)
             }
         }
@@ -335,7 +438,11 @@ impl Scheduler {
             };
             match kind {
                 TaskKind::Scan => state.running_scanners = state.running_scanners.saturating_sub(1),
-                TaskKind::Backup | TaskKind::Restore => {
+                TaskKind::Backup
+                | TaskKind::Restore
+                | TaskKind::Mount
+                | TaskKind::Unmount
+                | TaskKind::Index => {
                     state.running_transfers = state.running_transfers.saturating_sub(1)
                 }
             }
@@ -406,7 +513,11 @@ impl Scheduler {
             let envelope = state.pending.remove(index).expect("valid index");
             match envelope.request.kind() {
                 TaskKind::Scan => state.running_scanners += 1,
-                TaskKind::Backup | TaskKind::Restore => state.running_transfers += 1,
+                TaskKind::Backup
+                | TaskKind::Restore
+                | TaskKind::Mount
+                | TaskKind::Unmount
+                | TaskKind::Index => state.running_transfers += 1,
             }
             let snapshot = state
                 .tasks
@@ -444,7 +555,11 @@ impl Scheduler {
     fn can_run(&self, state: &State, envelope: &TaskEnvelope) -> bool {
         match envelope.request.kind() {
             TaskKind::Scan => state.running_scanners < self.max_scanners,
-            TaskKind::Backup | TaskKind::Restore => state.running_transfers < self.max_transfers,
+            TaskKind::Backup
+            | TaskKind::Restore
+            | TaskKind::Mount
+            | TaskKind::Unmount
+            | TaskKind::Index => state.running_transfers < self.max_transfers,
         }
     }
 
@@ -508,7 +623,11 @@ impl Scheduler {
             let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
             match envelope.request.kind() {
                 TaskKind::Scan => state.running_scanners = state.running_scanners.saturating_sub(1),
-                TaskKind::Backup | TaskKind::Restore => {
+                TaskKind::Backup
+                | TaskKind::Restore
+                | TaskKind::Mount
+                | TaskKind::Unmount
+                | TaskKind::Index => {
                     state.running_transfers = state.running_transfers.saturating_sub(1)
                 }
             }

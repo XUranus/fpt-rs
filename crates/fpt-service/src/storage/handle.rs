@@ -2,9 +2,7 @@
 
 use crate::storage::client::FsClient;
 use crate::storage::http::FsHttpState;
-use crate::storage::model::{
-    FsmError, GcReport, PrepareRequest, ResourceLease, RestoreReference,
-};
+use crate::storage::model::{FsmError, GcReport, PrepareRequest, ResourceLease, RestoreReference};
 use crate::storage::{FsManager, ManagedBackend};
 
 #[derive(Clone)]
@@ -80,6 +78,20 @@ impl FsHandle {
         match self {
             Self::Local(fsm) => fsm.prepare_restore(reference, request),
             Self::Remote(client) => client.prepare_restore(&reference, &request).await,
+        }
+    }
+
+    pub async fn list(&self) -> Result<Vec<ResourceLease>, FsmError> {
+        match self {
+            Self::Local(fsm) => Ok(fsm.list()),
+            Self::Remote(client) => client.list().await,
+        }
+    }
+
+    pub async fn destroy_copy(&self, lease_id: &str) -> Result<(), FsmError> {
+        match self {
+            Self::Local(fsm) => fsm.destroy_copy(lease_id),
+            Self::Remote(client) => client.destroy_copy(lease_id).await,
         }
     }
 

@@ -5,9 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::storage::model::{
-    FsmError, GcReport, PrepareRequest, ResourceLease, RestoreReference,
-};
+use crate::storage::model::{FsmError, GcReport, PrepareRequest, ResourceLease, RestoreReference};
 
 #[derive(Clone)]
 pub struct FsClient {
@@ -94,6 +92,16 @@ impl FsClient {
         .await
     }
 
+    pub async fn list(&self) -> Result<Vec<ResourceLease>, FsmError> {
+        self.request("GET", "/fsm/leases", None::<&()>).await
+    }
+
+    pub async fn destroy_copy(&self, lease_id: &str) -> Result<(), FsmError> {
+        self.request::<(), Value>("DELETE", &format!("/fsm/leases/{lease_id}"), None)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn activate(&self, lease_id: &str) -> Result<ResourceLease, FsmError> {
         self.post_empty(&format!("/fsm/leases/{lease_id}/activate"))
             .await
@@ -109,7 +117,11 @@ impl FsClient {
             .await
     }
 
-    pub async fn abort(&self, lease_id: &str, delete_copy: bool) -> Result<ResourceLease, FsmError> {
+    pub async fn abort(
+        &self,
+        lease_id: &str,
+        delete_copy: bool,
+    ) -> Result<ResourceLease, FsmError> {
         self.post(
             &format!("/fsm/leases/{lease_id}/abort"),
             &serde_json::json!({ "delete_copy": delete_copy }),
@@ -152,10 +164,7 @@ impl FsClient {
         let value = self
             .request::<Value, Value>("DELETE", &format!("/fsm/repos/{repo_id}"), None)
             .await?;
-        Ok(value
-            .get("leases")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize)
+        Ok(value.get("leases").and_then(Value::as_u64).unwrap_or(0) as usize)
     }
 
     async fn post<P: Serialize, R: DeserializeOwned>(
@@ -167,7 +176,8 @@ impl FsClient {
     }
 
     async fn post_empty<R: DeserializeOwned>(&self, path: &str) -> Result<R, FsmError> {
-        self.request("POST", path, Some(&serde_json::json!({}))).await
+        self.request("POST", path, Some(&serde_json::json!({})))
+            .await
     }
 
     async fn request<P: Serialize, R: DeserializeOwned>(

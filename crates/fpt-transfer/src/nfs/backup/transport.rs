@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use crate::backup::aio::transport::{clamp_copy_buffer_size, CopyBlock, SourceReader, TargetWriter};
+use crate::backup::aio::transport::{
+    clamp_copy_buffer_size, CopyBlock, SourceReader, TargetWriter,
+};
 
 #[derive(Clone)]
 pub struct NfsSource {

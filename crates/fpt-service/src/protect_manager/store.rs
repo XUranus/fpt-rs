@@ -17,11 +17,12 @@ use uuid::Uuid;
 use crate::agent::spec::AgentSystemInfo;
 use crate::auth::Role;
 use crate::protect_manager::model::{
-    CreateHost, CreateProtection, CreateSla, CreateUser, Host, JobEvent, JobRecord, Protection,
-    Sla, UpdateHost, UpdateProtection, UpdateSla, UpdateUser, User,
+    CopyIndexRecord, CreateHost, CreateProtection, CreateSla, CreateUser, Host, JobEvent,
+    JobRecord, Protection, Sla, UpdateHost, UpdateProtection, UpdateSla, UpdateUser, User,
 };
 use crate::protect_manager::validation::{
-    normalize_host, normalize_protection, validate_agent_url, validate_sla_interval,
+    normalize_host, normalize_protection, normalize_protection_type, validate_agent_url,
+    validate_sla_interval,
 };
 
 #[derive(Debug)]
@@ -99,11 +100,13 @@ impl PmStore {
                 id TEXT PRIMARY KEY,
                 host_id TEXT NOT NULL,
                 name TEXT NOT NULL,
+                protection_type TEXT NOT NULL DEFAULT 'fileset',
                 source TEXT NOT NULL,
                 target TEXT NOT NULL DEFAULT '',
                 format TEXT NOT NULL DEFAULT 'common',
                 retention_secs INTEGER,
                 enabled INTEGER NOT NULL DEFAULT 1,
+                auto_index INTEGER NOT NULL DEFAULT 0,
                 created_at_unix INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS slas (
@@ -123,18 +126,36 @@ impl PmStore {
                 agent_url TEXT NOT NULL DEFAULT '',
                 format TEXT NOT NULL DEFAULT '',
                 copy_type TEXT NOT NULL DEFAULT '',
+                mount_point TEXT NOT NULL DEFAULT '',
                 kind TEXT NOT NULL,
                 state TEXT NOT NULL,
                 message TEXT NOT NULL DEFAULT '',
+                index_on_complete INTEGER NOT NULL DEFAULT 0,
                 created_at_unix INTEGER NOT NULL,
                 updated_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS copy_indexes (
+                protection_id TEXT NOT NULL,
+                copy_id TEXT NOT NULL DEFAULT '',
+                copy_name TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'missing',
+                index_id TEXT NOT NULL DEFAULT '',
+                schema INTEGER NOT NULL DEFAULT 0,
+                dirs INTEGER NOT NULL DEFAULT 0,
+                files INTEGER NOT NULL DEFAULT 0,
+                entries INTEGER NOT NULL DEFAULT 0,
+                bytes INTEGER NOT NULL DEFAULT 0,
+                indexed_at_unix INTEGER,
+                error TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (protection_id, copy_name)
             );
             CREATE TABLE IF NOT EXISTS job_events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 job_id TEXT NOT NULL,
                 at TEXT NOT NULL,
                 label TEXT NOT NULL,
-                params_json TEXT NOT NULL DEFAULT '{}'
+                params_json TEXT NOT NULL DEFAULT '{}',
+                level INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS job_events_job_id ON job_events(job_id, seq);
             CREATE TABLE IF NOT EXISTS users (
@@ -156,7 +177,9 @@ impl PmStore {
             "#,
         )?;
         ensure_hosts_columns(&conn)?;
+        ensure_protections_columns(&conn)?;
         ensure_jobs_columns(&conn)?;
+        ensure_job_events_columns(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -346,30 +369,35 @@ impl PmStore {
             &request.format,
             request.retention_secs,
         )?;
+        let protection_type = normalize_protection_type(&request.protection_type)?;
         let protection = Protection {
             id: Uuid::new_v4().to_string(),
             host_id: request.host_id,
             name,
+            protection_type,
             source,
             target,
             format,
             retention_secs: request.retention_secs,
             enabled: request.enabled,
+            auto_index: request.auto_index,
             created_at_unix: now_unix(),
         };
         self.lock().execute(
             "INSERT INTO protections
-             (id,host_id,name,source,target,format,retention_secs,enabled,created_at_unix)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+             (id,host_id,name,protection_type,source,target,format,retention_secs,enabled,auto_index,created_at_unix)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 protection.id,
                 protection.host_id,
                 protection.name,
+                protection.protection_type,
                 protection.source,
                 protection.target,
                 protection.format,
                 protection.retention_secs.map(|v| v as i64),
                 protection.enabled as i64,
+                protection.auto_index as i64,
                 protection.created_at_unix as i64
             ],
         )?;
@@ -379,44 +407,20 @@ impl PmStore {
     pub fn list_protections(&self) -> Result<Vec<Protection>, PmError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id,host_id,name,source,target,format,retention_secs,enabled,created_at_unix
+            "SELECT id,host_id,name,protection_type,source,target,format,retention_secs,enabled,auto_index,created_at_unix
              FROM protections ORDER BY created_at_unix",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(Protection {
-                id: row.get(0)?,
-                host_id: row.get(1)?,
-                name: row.get(2)?,
-                source: row.get(3)?,
-                target: row.get(4)?,
-                format: row.get(5)?,
-                retention_secs: row.get::<_, Option<i64>>(6)?.map(|v| v as u64),
-                enabled: row.get::<_, i64>(7)? != 0,
-                created_at_unix: row.get::<_, i64>(8)? as u64,
-            })
-        })?;
+        let rows = stmt.query_map([], map_protection)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn get_protection(&self, id: &str) -> Result<Protection, PmError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id,host_id,name,source,target,format,retention_secs,enabled,created_at_unix
+            "SELECT id,host_id,name,protection_type,source,target,format,retention_secs,enabled,auto_index,created_at_unix
              FROM protections WHERE id=?1",
             params![id],
-            |row| {
-                Ok(Protection {
-                    id: row.get(0)?,
-                    host_id: row.get(1)?,
-                    name: row.get(2)?,
-                    source: row.get(3)?,
-                    target: row.get(4)?,
-                    format: row.get(5)?,
-                    retention_secs: row.get::<_, Option<i64>>(6)?.map(|v| v as u64),
-                    enabled: row.get::<_, i64>(7)? != 0,
-                    created_at_unix: row.get::<_, i64>(8)? as u64,
-                })
-            },
+            map_protection,
         )
         .optional()?
         .ok_or_else(|| PmError::NotFound(format!("protection {id}")))
@@ -433,6 +437,9 @@ impl PmStore {
                 return Err(PmError::Invalid("protection name is required".into()));
             }
             protection.name = name;
+        }
+        if let Some(protection_type) = request.protection_type {
+            protection.protection_type = normalize_protection_type(&protection_type)?;
         }
         if let Some(source) = request.source {
             if source.trim().is_empty() {
@@ -452,6 +459,9 @@ impl PmStore {
         if let Some(enabled) = request.enabled {
             protection.enabled = enabled;
         }
+        if let Some(auto_index) = request.auto_index {
+            protection.auto_index = auto_index;
+        }
         let (name, source, target, format) = normalize_protection(
             &protection.name,
             &protection.source,
@@ -464,16 +474,18 @@ impl PmStore {
         protection.target = target;
         protection.format = format;
         self.lock().execute(
-            "UPDATE protections SET name=?2, source=?3, target=?4, format=?5,
-             retention_secs=?6, enabled=?7 WHERE id=?1",
+            "UPDATE protections SET name=?2, protection_type=?3, source=?4, target=?5,
+             format=?6, retention_secs=?7, enabled=?8, auto_index=?9 WHERE id=?1",
             params![
                 id,
                 protection.name,
+                protection.protection_type,
                 protection.source,
                 protection.target,
                 protection.format,
                 protection.retention_secs.map(|v| v as i64),
                 protection.enabled as i64,
+                protection.auto_index as i64,
             ],
         )?;
         Ok(protection)
@@ -680,8 +692,8 @@ impl PmStore {
         let now = now_unix();
         self.lock().execute(
             "INSERT INTO jobs
-             (id,protection_id,group_id,source,agent_url,format,copy_type,kind,state,message,created_at_unix,updated_at_unix)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'',?10,?10)
+             (id,protection_id,group_id,source,agent_url,format,copy_type,kind,state,message,index_on_complete,created_at_unix,updated_at_unix)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'',0,?10,?10)
              ON CONFLICT(id) DO UPDATE SET state=excluded.state,
              protection_id=excluded.protection_id, group_id=excluded.group_id,
              source=excluded.source, agent_url=excluded.agent_url,
@@ -709,12 +721,13 @@ impl PmStore {
         at: &str,
         label: &str,
         params: &serde_json::Value,
+        level: i32,
     ) -> Result<(), PmError> {
         let params_json = serde_json::to_string(params)
             .map_err(|err| PmError::Invalid(format!("event params: {err}")))?;
         self.lock().execute(
-            "INSERT INTO job_events (job_id,at,label,params_json) VALUES (?1,?2,?3,?4)",
-            params![job_id, at, label, params_json],
+            "INSERT INTO job_events (job_id,at,label,params_json,level) VALUES (?1,?2,?3,?4,?5)",
+            params![job_id, at, label, params_json, level],
         )?;
         Ok(())
     }
@@ -722,7 +735,7 @@ impl PmStore {
     pub fn list_job_events(&self, job_id: &str) -> Result<Vec<JobEvent>, PmError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT seq,at,label,params_json FROM job_events WHERE job_id=?1 ORDER BY seq",
+            "SELECT seq,at,label,params_json,level FROM job_events WHERE job_id=?1 ORDER BY seq",
         )?;
         let rows = stmt.query_map(params![job_id], |row| {
             let params_json: String = row.get(3)?;
@@ -731,6 +744,7 @@ impl PmStore {
                 at: row.get(1)?,
                 label: row.get(2)?,
                 params: serde_json::from_str(&params_json).unwrap_or(serde_json::Value::Null),
+                level: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -745,10 +759,88 @@ impl PmStore {
         Ok(())
     }
 
+    pub fn set_job_index_on_complete(&self, id: &str, enabled: bool) -> Result<(), PmError> {
+        self.lock().execute(
+            "UPDATE jobs SET index_on_complete=?2 WHERE id=?1",
+            params![id, enabled as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_job_mount_point(&self, id: &str, mount_point: &str) -> Result<(), PmError> {
+        self.lock().execute(
+            "UPDATE jobs SET mount_point=?2 WHERE id=?1",
+            params![id, mount_point],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_copy_index(&self, record: &CopyIndexRecord) -> Result<(), PmError> {
+        self.lock().execute(
+            "INSERT INTO copy_indexes
+             (protection_id,copy_id,copy_name,state,index_id,schema,dirs,files,entries,bytes,indexed_at_unix,error)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+             ON CONFLICT(protection_id,copy_name) DO UPDATE SET
+             copy_id=excluded.copy_id, state=excluded.state, index_id=excluded.index_id,
+             schema=excluded.schema, dirs=excluded.dirs, files=excluded.files,
+             entries=excluded.entries, bytes=excluded.bytes,
+             indexed_at_unix=excluded.indexed_at_unix, error=excluded.error",
+            params![
+                record.protection_id,
+                record.copy_id,
+                record.copy_name,
+                record.state,
+                record.index_id,
+                record.schema as i64,
+                record.dirs as i64,
+                record.files as i64,
+                record.entries as i64,
+                record.bytes as i64,
+                record.indexed_at_unix.map(|v| v as i64),
+                record.error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_copy_index(
+        &self,
+        protection_id: &str,
+        copy_name: &str,
+    ) -> Result<Option<CopyIndexRecord>, PmError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT protection_id,copy_id,copy_name,state,index_id,schema,dirs,files,entries,bytes,indexed_at_unix,error
+             FROM copy_indexes WHERE protection_id=?1 AND copy_name=?2",
+            params![protection_id, copy_name],
+            map_copy_index,
+        )
+        .optional()
+        .map_err(PmError::from)
+    }
+
+    pub fn list_copy_indexes(&self, protection_id: &str) -> Result<Vec<CopyIndexRecord>, PmError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT protection_id,copy_id,copy_name,state,index_id,schema,dirs,files,entries,bytes,indexed_at_unix,error
+             FROM copy_indexes WHERE protection_id=?1",
+        )?;
+        let rows = stmt.query_map(params![protection_id], map_copy_index)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_copy_index(&self, protection_id: &str, copy_name: &str) -> Result<(), PmError> {
+        self.lock().execute(
+            "DELETE FROM copy_indexes WHERE protection_id=?1 AND copy_name=?2",
+            params![protection_id, copy_name],
+        )?;
+        Ok(())
+    }
+
     pub fn list_jobs(&self) -> Result<Vec<JobRecord>, PmError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id,protection_id,group_id,source,agent_url,format,copy_type,kind,state,message,created_at_unix,updated_at_unix
+            "SELECT id,protection_id,group_id,source,agent_url,format,copy_type,mount_point,kind,state,message,index_on_complete,created_at_unix,updated_at_unix
              FROM jobs ORDER BY created_at_unix DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -760,11 +852,13 @@ impl PmStore {
                 agent_url: row.get(4)?,
                 format: row.get(5)?,
                 copy_type: row.get(6)?,
-                kind: row.get(7)?,
-                state: row.get(8)?,
-                message: row.get(9)?,
-                created_at_unix: row.get::<_, i64>(10)? as u64,
-                updated_at_unix: row.get::<_, i64>(11)? as u64,
+                mount_point: row.get(7)?,
+                kind: row.get(8)?,
+                state: row.get(9)?,
+                message: row.get(10)?,
+                index_on_complete: row.get::<_, i64>(11)? != 0,
+                created_at_unix: row.get::<_, i64>(12)? as u64,
+                updated_at_unix: row.get::<_, i64>(13)? as u64,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -773,7 +867,7 @@ impl PmStore {
     pub fn get_job(&self, id: &str) -> Result<JobRecord, PmError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id,protection_id,group_id,source,agent_url,format,copy_type,kind,state,message,created_at_unix,updated_at_unix
+            "SELECT id,protection_id,group_id,source,agent_url,format,copy_type,mount_point,kind,state,message,index_on_complete,created_at_unix,updated_at_unix
              FROM jobs WHERE id=?1",
             params![id],
             |row| {
@@ -785,11 +879,13 @@ impl PmStore {
                     agent_url: row.get(4)?,
                     format: row.get(5)?,
                     copy_type: row.get(6)?,
-                    kind: row.get(7)?,
-                    state: row.get(8)?,
-                    message: row.get(9)?,
-                    created_at_unix: row.get::<_, i64>(10)? as u64,
-                    updated_at_unix: row.get::<_, i64>(11)? as u64,
+                    mount_point: row.get(7)?,
+                    kind: row.get(8)?,
+                    state: row.get(9)?,
+                    message: row.get(10)?,
+                    index_on_complete: row.get::<_, i64>(11)? != 0,
+                    created_at_unix: row.get::<_, i64>(12)? as u64,
+                    updated_at_unix: row.get::<_, i64>(13)? as u64,
                 })
             },
         )
@@ -1119,6 +1215,17 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
+fn ensure_job_events_columns(conn: &Connection) -> Result<(), PmError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(job_events)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !columns.iter().any(|name| name == "level") {
+        conn.execute_batch("ALTER TABLE job_events ADD COLUMN level INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
+}
+
 fn ensure_jobs_columns(conn: &Connection) -> Result<(), PmError> {
     let mut stmt = conn.prepare("PRAGMA table_info(jobs)")?;
     let columns = stmt
@@ -1138,6 +1245,65 @@ fn ensure_jobs_columns(conn: &Connection) -> Result<(), PmError> {
     }
     if !columns.iter().any(|name| name == "copy_type") {
         conn.execute_batch("ALTER TABLE jobs ADD COLUMN copy_type TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !columns.iter().any(|name| name == "mount_point") {
+        conn.execute_batch("ALTER TABLE jobs ADD COLUMN mount_point TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !columns.iter().any(|name| name == "index_on_complete") {
+        conn.execute_batch(
+            "ALTER TABLE jobs ADD COLUMN index_on_complete INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    Ok(())
+}
+
+fn map_protection(row: &rusqlite::Row<'_>) -> rusqlite::Result<Protection> {
+    Ok(Protection {
+        id: row.get(0)?,
+        host_id: row.get(1)?,
+        name: row.get(2)?,
+        protection_type: row.get(3)?,
+        source: row.get(4)?,
+        target: row.get(5)?,
+        format: row.get(6)?,
+        retention_secs: row.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+        enabled: row.get::<_, i64>(8)? != 0,
+        auto_index: row.get::<_, i64>(9)? != 0,
+        created_at_unix: row.get::<_, i64>(10)? as u64,
+    })
+}
+
+fn map_copy_index(row: &rusqlite::Row<'_>) -> rusqlite::Result<CopyIndexRecord> {
+    Ok(CopyIndexRecord {
+        protection_id: row.get(0)?,
+        copy_id: row.get(1)?,
+        copy_name: row.get(2)?,
+        state: row.get(3)?,
+        index_id: row.get(4)?,
+        schema: row.get::<_, i64>(5)? as u32,
+        dirs: row.get::<_, i64>(6)? as u64,
+        files: row.get::<_, i64>(7)? as u64,
+        entries: row.get::<_, i64>(8)? as u64,
+        bytes: row.get::<_, i64>(9)? as u64,
+        indexed_at_unix: row.get::<_, Option<i64>>(10)?.map(|v| v as u64),
+        error: row.get(11)?,
+    })
+}
+
+fn ensure_protections_columns(conn: &Connection) -> Result<(), PmError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(protections)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !columns.iter().any(|name| name == "protection_type") {
+        conn.execute_batch(
+            "ALTER TABLE protections ADD COLUMN protection_type TEXT NOT NULL DEFAULT 'fileset'",
+        )?;
+    }
+    if !columns.iter().any(|name| name == "auto_index") {
+        conn.execute_batch(
+            "ALTER TABLE protections ADD COLUMN auto_index INTEGER NOT NULL DEFAULT 0",
+        )?;
     }
     Ok(())
 }
@@ -1238,11 +1404,13 @@ mod tests {
             .create_protection(CreateProtection {
                 host_id: host.id.clone(),
                 name: "data".into(),
+                protection_type: "fileset".into(),
                 source: "/data".into(),
                 target: "/backup".into(),
                 format: "common".into(),
                 retention_secs: Some(3600),
                 enabled: true,
+                auto_index: false,
             })
             .unwrap();
         let sla = pm
@@ -1291,6 +1459,7 @@ mod tests {
             "2026-12-07T11:00:00Z",
             "job_started",
             &serde_json::json!({"source": "/data"}),
+            0,
         )
         .unwrap();
         pm.append_job_event(
@@ -1298,6 +1467,7 @@ mod tests {
             "2026-12-07T11:01:00Z",
             "scan_completed",
             &serde_json::json!({"files": 2}),
+            0,
         )
         .unwrap();
         let events = pm.list_job_events("job-1").unwrap();
@@ -1340,11 +1510,13 @@ mod tests {
             .create_protection(CreateProtection {
                 host_id: host.id.clone(),
                 name: "data".into(),
+                protection_type: "fileset".into(),
                 source: "/data".into(),
                 target: "/backup".into(),
                 format: "common".into(),
                 retention_secs: Some(10),
                 enabled: true,
+                auto_index: false,
             })
             .unwrap();
         let updated = pm
@@ -1356,11 +1528,13 @@ mod tests {
                     retention_secs: Some(Some(20)),
                     ..UpdateProtection {
                         name: None,
+                        protection_type: None,
                         source: None,
                         target: None,
                         format: None,
                         retention_secs: None,
                         enabled: None,
+                        auto_index: None,
                     }
                 },
             )

@@ -18,7 +18,14 @@ pub struct WorkerArgs {
 }
 
 pub fn run_worker(args: WorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let envelope: TaskEnvelope = read_json_file(&args.task_file)?;
+    let mut envelope: TaskEnvelope = read_json_file(&args.task_file)?;
+    if let TaskRequest::Restore(spec) = &mut envelope.request {
+        if spec.failure_log_path.is_none() {
+            if let Some(task_dir) = args.status_file.parent() {
+                spec.failure_log_path = Some(task_dir.join("failures.json"));
+            }
+        }
+    }
     let pid = std::process::id();
     let created_at = Utc::now().to_rfc3339();
 
@@ -61,28 +68,68 @@ pub fn run_worker(args: WorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
         .map(|callback| EventReporter::start(callback, envelope.uuid.clone()));
     let hook = reporter.as_ref().map(EventReporter::hook);
     if let Some(hook) = &hook {
-        let (source, target, format) = match &envelope.request {
-            TaskRequest::Scan(spec) => (spec.source.as_str(), "", "scan"),
-            TaskRequest::Backup(spec) => (
-                spec.source.as_str(),
-                spec.target.as_str(),
-                match spec.format {
+        match &envelope.request {
+            TaskRequest::Scan(spec) => {
+                hook.emit(
+                    "scan_task_started",
+                    serde_json::json!({ "source": spec.source }),
+                );
+            }
+            TaskRequest::Backup(spec) => {
+                let format = match spec.format {
                     crate::agent::BackupFormatArg::Common => "common",
                     crate::agent::BackupFormatArg::Aggregated => "aggregated",
-                },
-            ),
-            TaskRequest::Restore(spec) => {
-                (spec.copy_source.as_str(), spec.target.as_str(), "restore")
+                };
+                hook.emit(
+                    "job_started",
+                    serde_json::json!({
+                        "source": spec.source,
+                        "target": spec.target,
+                        "format": format,
+                    }),
+                );
             }
-        };
-        hook.emit(
-            "job_started",
-            serde_json::json!({
-                "source": source,
-                "target": target,
-                "format": format,
-            }),
-        );
+            TaskRequest::Restore(spec) => {
+                let policy = match spec.policy {
+                    crate::agent::RestorePolicyArg::Replace => "replace",
+                    crate::agent::RestorePolicyArg::Skip => "skip",
+                    crate::agent::RestorePolicyArg::KeepNewer => "newer",
+                };
+                hook.emit(
+                    "restore_started",
+                    serde_json::json!({
+                        "copy_source": spec.copy_source,
+                        "target": spec.target,
+                        "policy": policy,
+                    }),
+                );
+            }
+            TaskRequest::Mount(spec) => {
+                hook.emit(
+                    "mount_started",
+                    serde_json::json!({
+                        "copy_source": spec.copy_source,
+                        "mount_point": spec.mount_point,
+                        "read_only": true,
+                    }),
+                );
+            }
+            TaskRequest::Unmount(spec) => {
+                hook.emit(
+                    "unmount_started",
+                    serde_json::json!({ "mount_point": spec.mount_point }),
+                );
+            }
+            TaskRequest::Index(spec) => {
+                hook.emit(
+                    "index_task_started",
+                    serde_json::json!({
+                        "copy_source": spec.copy_source,
+                        "copy_name": spec.copy_name,
+                    }),
+                );
+            }
+        }
     }
 
     let result = run_request(&envelope.request, &cancel, hook.as_ref());
@@ -117,7 +164,7 @@ pub fn run_worker(args: WorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
             snapshot.stats = stats;
             snapshot.exit_code = Some(0);
             if let Some(hook) = &hook {
-                if !matches!(envelope.request, TaskRequest::Backup(_)) {
+                if matches!(envelope.request, TaskRequest::Scan(_)) {
                     hook.emit("job_completed", serde_json::json!({}));
                 }
             }
@@ -134,8 +181,9 @@ pub fn run_worker(args: WorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
             snapshot.message = Some(err.to_string());
             snapshot.exit_code = Some(1);
             if let Some(hook) = &hook {
-                hook.emit(
+                hook.emit_level(
                     "job_failed",
+                    -1,
                     serde_json::json!({ "message": err.to_string() }),
                 );
             }

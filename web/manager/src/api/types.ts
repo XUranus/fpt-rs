@@ -62,22 +62,26 @@ export type Protection = {
   id: string
   host_id: string
   name: string
+  protection_type: string
   source: string
   target: string
   format: string
   retention_secs: number | null
   enabled: boolean
+  auto_index: boolean
   created_at_unix: number
 }
 
 export type CreateProtection = {
   host_id: string
   name: string
+  protection_type?: string
   source: string
   target?: string
   format?: string
   retention_secs?: number | null
   enabled?: boolean
+  auto_index?: boolean
 }
 
 export type UpdateProtection = Partial<CreateProtection>
@@ -115,6 +119,7 @@ export type CreateBackupTask = {
   delete?: boolean
   mtime?: boolean
   sync?: boolean
+  create_index?: boolean
 }
 
 export type JobRecord = {
@@ -125,6 +130,7 @@ export type JobRecord = {
   agent_url: string
   format: string
   copy_type: string
+  mount_point: string
   kind: string
   state: string
   message: string
@@ -132,11 +138,79 @@ export type JobRecord = {
   updated_at_unix: number
 }
 
+export type CopyRecord = {
+  lease_id: string
+  copy_id: string
+  copy_name: string
+  protection_id: string
+  job_id: string
+  source_path: string
+  format: string
+  copy_type: string
+  state: string
+  created_at_unix: number
+  retention_until_unix: number | null
+  index_state: string
+  index_entries: number
+  indexed_at_unix: number | null
+  index_error: string
+}
+
+export type RestoreCopyRequest = {
+  target_mode: 'original' | 'new'
+  target?: string
+  policy: 'replace' | 'skip' | 'newer'
+  paths?: string[]
+}
+
+export type CopyIndexStatus = {
+  schema?: number
+  state?: string
+  index_id?: string
+  copy_uuid?: string
+  source?: string
+  format?: string
+  tree?: string
+  backend?: string
+  created_at_unix?: number
+  dirs?: number
+  files?: number
+  entries?: number
+  bytes?: number
+  error?: string
+}
+
+export type CopyTreeEntry = {
+  name: string
+  path: string
+  kind: 'file' | 'dir' | 'symlink' | 'special'
+  size: number
+  mtime: number
+  has_children: boolean
+}
+
+export type CopyTreeListing = {
+  path: string
+  parent: string | null
+  entries: CopyTreeEntry[]
+  next_cursor: string | null
+}
+
+export type MountRecord = {
+  job_id: string
+  mount_point: string
+  copy_name: string
+  protection_id: string
+  agent_url: string
+  state: string
+}
+
 export type JobEvent = {
   seq: number
   at: string
   label: string
   params: Record<string, unknown>
+  level: number
 }
 
 export type User = SessionUser & {

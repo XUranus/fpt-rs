@@ -553,6 +553,8 @@ pub struct RestoreOption {
     pub io_mode: IoMode,
     /// Special-file handling policy.
     pub special_file_policy: SpecialFilePolicy,
+    /// Optional shared failure recorder for this restore task.
+    pub failure_recorder: Option<FailureRecorder>,
 }
 
 impl RestoreOption {
@@ -583,6 +585,7 @@ impl RestoreOption {
             cancel: crate::cancel::CancelToken::default(),
             io_mode: IoMode::Auto,
             special_file_policy: SpecialFilePolicy::default(),
+            failure_recorder: None,
         }
     }
 
@@ -644,6 +647,11 @@ impl RestoreOption {
     /// Select how special files are handled.
     pub fn special_file_policy(mut self, policy: SpecialFilePolicy) -> Self {
         self.special_file_policy = policy;
+        self
+    }
+
+    pub fn failure_recorder(mut self, recorder: Option<FailureRecorder>) -> Self {
+        self.failure_recorder = recorder;
         self
     }
 }
@@ -911,6 +919,7 @@ fn run_restore_copy_phase(
         "restore-copy",
         option.worker_count,
         option.cancel.clone(),
+        option.failure_recorder.clone(),
     ));
     Ok(())
 }

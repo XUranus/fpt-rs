@@ -210,10 +210,9 @@ impl Qcow2Backend {
                     self.mount(&nbd, &mount)
                 })();
                 if let Err(err) = setup {
-                    let _ = self.runner.run(
-                        "qemu-nbd",
-                        &[format!("--disconnect={}", nbd)],
-                    );
+                    let _ = self
+                        .runner
+                        .run("qemu-nbd", &[format!("--disconnect={}", nbd)]);
                     if new_image {
                         let _ = fs::remove_file(&image);
                     }
@@ -304,10 +303,7 @@ impl Qcow2Backend {
     }
 
     fn mount(&self, device: &str, mount: &Path) -> Result<(), FsmError> {
-        let mut args = vec![
-            "-t".to_string(),
-            self.config.fs_type.clone(),
-        ];
+        let mut args = vec!["-t".to_string(), self.config.fs_type.clone()];
         if !self.config.mount_options.is_empty() {
             args.push("-o".to_string());
             args.push(self.config.mount_options.clone());
@@ -409,19 +405,16 @@ impl StorageBackend for Qcow2Backend {
         )?;
         let volume = self.volume_for(repo_id)?;
         match self.config.fs_type.as_str() {
-            "xfs" => self.runner.run(
-                "xfs_growfs",
-                &[volume.mount.to_string_lossy().into_owned()],
-            ),
+            "xfs" => self
+                .runner
+                .run("xfs_growfs", &[volume.mount.to_string_lossy().into_owned()]),
             "ext4" => {
                 let device = volume
                     .device
                     .as_ref()
                     .ok_or_else(|| FsmError::Backend("volume has no NBD device".into()))?;
-                self.runner.run(
-                    "resize2fs",
-                    &[device.to_string_lossy().into_owned()],
-                )
+                self.runner
+                    .run("resize2fs", &[device.to_string_lossy().into_owned()])
             }
             other => Err(FsmError::InvalidArgument(format!(
                 "unsupported filesystem type: {other}"
@@ -601,16 +594,19 @@ impl StorageBackend for Qcow2Backend {
                 }
             }
             if self.config.manage_volumes {
-                if let Err(err) = self.runner.run(
-                    "umount",
-                    &[volume.mount.to_string_lossy().into_owned()],
-                ) {
+                if let Err(err) = self
+                    .runner
+                    .run("umount", &[volume.mount.to_string_lossy().into_owned()])
+                {
                     first_error.get_or_insert(err);
                 }
                 if let Some(device) = volume.device {
                     if let Err(err) = self.runner.run(
                         "qemu-nbd",
-                        &["--disconnect".to_string(), device.to_string_lossy().into_owned()],
+                        &[
+                            "--disconnect".to_string(),
+                            device.to_string_lossy().into_owned(),
+                        ],
                     ) {
                         first_error.get_or_insert(err);
                     }
@@ -641,7 +637,10 @@ fn load_runtime_state(path: &Path) -> HashMap<String, RuntimeVolume> {
         Ok(content) => match serde_json::from_str(&content) {
             Ok(volumes) => volumes,
             Err(err) => {
-                log::warn!("ignoring invalid qcow2 runtime state {}: {err}", path.display());
+                log::warn!(
+                    "ignoring invalid qcow2 runtime state {}: {err}",
+                    path.display()
+                );
                 HashMap::new()
             }
         },
@@ -662,8 +661,7 @@ fn save_runtime_state(
 }
 
 fn validate_config(config: &Qcow2Config) -> Result<(), FsmError> {
-    if config.image_format.is_empty()
-        || config.image_format.contains(['/', '\\', '\n', '\r', '\0'])
+    if config.image_format.is_empty() || config.image_format.contains(['/', '\\', '\n', '\r', '\0'])
     {
         return Err(FsmError::InvalidArgument(format!(
             "invalid image format: {:?}",
@@ -682,9 +680,7 @@ fn validate_config(config: &Qcow2Config) -> Result<(), FsmError> {
         )));
     }
     if config.mount_options.contains(['\n', '\r', '\0']) {
-        return Err(FsmError::InvalidArgument(
-            "invalid mount options".into(),
-        ));
+        return Err(FsmError::InvalidArgument("invalid mount options".into()));
     }
     Ok(())
 }
@@ -885,15 +881,14 @@ mod tests {
             ..Qcow2Config::default()
         };
         {
-            let backend = Qcow2Backend::with_runner(tmp.path(), config.clone(), runner.clone())
-                .unwrap();
+            let backend =
+                Qcow2Backend::with_runner(tmp.path(), config.clone(), runner.clone()).unwrap();
             backend
                 .prepare(&request("job-1", "prot-1"), "c1", "COPY_COMMON_FULL_c1")
                 .unwrap();
         }
 
-        let backend =
-            Qcow2Backend::with_runner(tmp.path(), config, runner.clone()).unwrap();
+        let backend = Qcow2Backend::with_runner(tmp.path(), config, runner.clone()).unwrap();
         backend.reconcile_runtime(&HashSet::new()).unwrap();
 
         let calls = runner.calls.lock().unwrap();

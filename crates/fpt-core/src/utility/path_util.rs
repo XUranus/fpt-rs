@@ -114,13 +114,12 @@ pub fn to_wide_for_win32(path: &Path) -> Vec<u16> {
 
     let s = path.to_string_lossy();
     // If the path is absolute and long, prepend \\?\
-    let owned: OsString = if s.len() > 240
-        && (s.starts_with('\\') || (s.len() > 3 && s.as_bytes()[1] == b':'))
-    {
-        OsString::from(format!("\\\\?\\{}", s))
-    } else {
-        path.as_os_str().to_os_string()
-    };
+    let owned: OsString =
+        if s.len() > 240 && (s.starts_with('\\') || (s.len() > 3 && s.as_bytes()[1] == b':')) {
+            OsString::from(format!("\\\\?\\{}", s))
+        } else {
+            path.as_os_str().to_os_string()
+        };
 
     owned.encode_wide().chain(std::iter::once(0)).collect()
 }
@@ -298,12 +297,7 @@ mod tests {
     fn test_make_relative_and_join_remote_logical_root() {
         let source = Path::new("/opt/dataset/_src");
         let target = PathBuf::from("/backup/target");
-        let result = make_relative_and_join(
-            source,
-            target.clone(),
-            "/_src/d0/file.txt",
-            true,
-        );
+        let result = make_relative_and_join(source, target.clone(), "/_src/d0/file.txt", true);
         assert_eq!(result, PathBuf::from("/backup/target/d0/file.txt"));
 
         let result = target_relative_path(source, "", "/_src/d0/file.txt");
@@ -329,12 +323,7 @@ mod tests {
         assert_eq!(result, PathBuf::from("/backup/target/docs/file.txt"));
 
         // Non-matching path falls back to relative
-        let result = make_relative_and_join(
-            source,
-            target.clone(),
-            "/other/path/file.txt",
-            false,
-        );
+        let result = make_relative_and_join(source, target.clone(), "/other/path/file.txt", false);
         assert_eq!(result, PathBuf::from("/backup/target/other/path/file.txt"));
     }
 
@@ -354,12 +343,7 @@ mod tests {
         assert_eq!(result, PathBuf::from(r"D:\datasets\backup\v2\dir\file.txt"));
 
         // Logical path relative to source — should join correctly
-        let result = make_relative_and_join(
-            source,
-            target.clone(),
-            "/dir/file.txt",
-            false,
-        );
+        let result = make_relative_and_join(source, target.clone(), "/dir/file.txt", false);
         assert_eq!(result, PathBuf::from(r"D:\datasets\backup\v2\dir\file.txt"));
 
         // Exact scenario from the incremental test
@@ -371,6 +355,11 @@ mod tests {
             "/D:/datasets/local/test_xxx/source/dir_0_0/dir_1_0/dir_2_0/file_3_1.dat",
             false,
         );
-        assert_eq!(result, PathBuf::from(r"D:\datasets\local\test_xxx\backup\v2\dir_0_0\dir_1_0\dir_2_0\file_3_1.dat"));
+        assert_eq!(
+            result,
+            PathBuf::from(
+                r"D:\datasets\local\test_xxx\backup\v2\dir_0_0\dir_1_0\dir_2_0\file_3_1.dat"
+            )
+        );
     }
 }

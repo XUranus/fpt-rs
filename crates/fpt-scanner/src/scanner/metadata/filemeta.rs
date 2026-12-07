@@ -196,7 +196,6 @@ impl DirMeta {
     }
 }
 
-
 /// Mask for the POSIX file type bits.
 pub const FILE_TYPE_MASK: u32 = 0o170000;
 pub const FILE_TYPE_REGULAR: u32 = 0o100000;
@@ -219,7 +218,6 @@ pub fn is_special_mode(mode: u32) -> bool {
         FILE_TYPE_FIFO | FILE_TYPE_CHAR | FILE_TYPE_BLOCK | FILE_TYPE_SOCKET
     )
 }
-
 
 /// Serialized fixed-size file metadata record (variable data lives in XMeta).
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]

@@ -1,6 +1,9 @@
 import { platform } from '../platform'
 import type {
   BackupGroup,
+  CopyIndexStatus,
+  CopyRecord,
+  CopyTreeListing,
   CreateBackupTask,
   CreateHost,
   CreateProtection,
@@ -10,8 +13,10 @@ import type {
   Host,
   JobEvent,
   JobRecord,
+  MountRecord,
   LoginResponse,
   Protection,
+  RestoreCopyRequest,
   SessionUser,
   FsListing,
   Sla,
@@ -106,6 +111,46 @@ export const api = {
     request<{ deleted: string }>(`/pm/protections/${id}`, { method: 'DELETE' }),
   triggerBackup: (id: string) =>
     request<unknown>(`/pm/protections/${id}/backup`, { method: 'POST' }),
+  listCopies: (protectionId: string) =>
+    request<CopyRecord[]>(`/pm/protections/${protectionId}/copies`),
+  deleteCopy: (protectionId: string, copyName: string) =>
+    request<{ deleted: string }>(
+      `/pm/protections/${protectionId}/copies/${encodeURIComponent(copyName)}`,
+      { method: 'DELETE' },
+    ),
+  getCopyIndex: (protectionId: string, copyName: string) =>
+    request<CopyIndexStatus>(
+      `/pm/protections/${protectionId}/copies/${encodeURIComponent(copyName)}/index`,
+    ),
+  createCopyIndex: (protectionId: string, copyName: string) =>
+    request<{ uuid: string }>(
+      `/pm/protections/${protectionId}/copies/${encodeURIComponent(copyName)}/index`,
+      { method: 'POST' },
+    ),
+  listCopyTree: (protectionId: string, copyName: string, path: string, cursor?: string | null, limit = 500) => {
+    const params = new URLSearchParams({ path, limit: String(limit) })
+    if (cursor) params.set('cursor', cursor)
+    return request<CopyTreeListing>(
+      `/pm/protections/${protectionId}/copies/${encodeURIComponent(copyName)}/tree?${params.toString()}`,
+    )
+  },
+  restoreCopy: (protectionId: string, copyName: string, body: RestoreCopyRequest) =>
+    request<{ uuid: string }>(
+      `/pm/protections/${protectionId}/copies/${encodeURIComponent(copyName)}/restore`,
+      { method: 'POST', ...json(body) },
+    ),
+  listMounts: (protectionId: string) =>
+    request<MountRecord[]>(`/pm/protections/${protectionId}/mounts`),
+  mountCopy: (protectionId: string, copyName: string, body: { host_id: string; sudo_password: string }) =>
+    request<{ uuid: string; mount_point: string }>(
+      `/pm/protections/${protectionId}/copies/${encodeURIComponent(copyName)}/mount`,
+      { method: 'POST', ...json(body) },
+    ),
+  unmountJob: (jobId: string, sudo_password: string) =>
+    request<{ uuid: string }>(`/pm/mounts/${jobId}/unmount`, {
+      method: 'POST',
+      ...json({ sudo_password }),
+    }),
   createBackupTask: (body: CreateBackupTask) =>
     request<BackupGroup>('/pm/backups', { method: 'POST', ...json(body) }),
 

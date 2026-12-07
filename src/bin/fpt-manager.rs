@@ -4,23 +4,27 @@ use axum::{
     http::{header, HeaderMap, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Extension, Json, Router,
 };
 use clap::Parser;
-use fpt::agent::{AgentSystemInfo, BackupFormatArg, BackupTaskSpec, EventCallback};
+use fpt::agent::{
+    AgentSystemInfo, BackupFormatArg, BackupTaskSpec, EventCallback, IndexTaskSpec, MountTaskSpec,
+    RestorePolicyArg, RestoreTaskSpec, UnmountTaskSpec,
+};
 use fpt::auth::{required_role, Auth, Role};
 use fpt::protect_manager::{
-    validate_backup_inputs, validate_backup_paths, CreateHost, CreateProtection, CreateSla,
-    CreateUser, Host, JobEvent, JobRecord, PmError, PmStore, Protection, Sla, UpdateHost,
-    UpdateProtection, UpdateSla, UpdateUser, User,
+    validate_backup_inputs, validate_backup_paths, CopyIndexRecord, CreateHost, CreateProtection,
+    CreateSla, CreateUser, Host, JobEvent, JobRecord, PmError, PmStore, Protection, Sla,
+    UpdateHost, UpdateProtection, UpdateSla, UpdateUser, User,
 };
+use fpt::storage::{DataAccess, LeaseState, Operation, ResourceLease};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -135,6 +139,8 @@ struct CreateBackupRequest {
     mtime: bool,
     #[serde(default)]
     sync: bool,
+    #[serde(default)]
+    create_index: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -326,6 +332,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .delete(delete_protection),
         )
         .route("/protections/:id/backup", post(trigger_protection))
+        .route("/protections/:id/copies", get(list_protection_copies))
+        .route(
+            "/protections/:id/copies/:copy_name",
+            delete(delete_protection_copy),
+        )
+        .route(
+            "/protections/:id/copies/:copy_name/restore",
+            post(restore_protection_copy),
+        )
+        .route(
+            "/protections/:id/copies/:copy_name/mount",
+            post(mount_protection_copy),
+        )
+        .route(
+            "/protections/:id/copies/:copy_name/index",
+            get(get_copy_index).post(create_copy_index),
+        )
+        .route(
+            "/protections/:id/copies/:copy_name/tree",
+            get(list_copy_tree),
+        )
+        .route("/protections/:id/mounts", get(list_protection_mounts))
+        .route("/mounts/:job_id/unmount", post(unmount_job))
         .route("/backups", post(create_backup_task))
         .route("/slas", get(list_slas).post(create_sla))
         .route("/slas/:id", get(get_sla).put(update_sla).delete(delete_sla))
@@ -875,6 +904,884 @@ async fn trigger_protection(
     Ok(Json(response))
 }
 
+#[derive(Debug, Serialize)]
+struct CopyRecord {
+    lease_id: String,
+    copy_id: String,
+    copy_name: String,
+    protection_id: String,
+    job_id: String,
+    source_path: String,
+    format: String,
+    copy_type: String,
+    state: LeaseState,
+    created_at_unix: u64,
+    retention_until_unix: Option<u64>,
+    index_state: String,
+    index_entries: u64,
+    indexed_at_unix: Option<u64>,
+    index_error: String,
+}
+
+impl CopyRecord {
+    fn from_lease(lease: ResourceLease) -> Self {
+        let mut parts = lease.copy_name.split('_');
+        let _prefix = parts.next();
+        let format = match parts
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "AGGR" | "AGGREGATED" => "aggregated",
+            _ => "common",
+        };
+        let copy_type = match parts
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "INC" | "INCREMENTAL" => "incremental",
+            _ => "full",
+        };
+        Self {
+            lease_id: lease.lease_id,
+            copy_id: lease.copy_id,
+            copy_name: lease.copy_name,
+            protection_id: lease.protection_id,
+            source_path: lease
+                .access
+                .iter()
+                .find_map(|access| match access {
+                    DataAccess::Local { path } => Some(path.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            job_id: lease.job_id,
+            format: format.to_string(),
+            copy_type: copy_type.to_string(),
+            state: lease.state,
+            created_at_unix: lease.created_at_unix,
+            retention_until_unix: lease.retention_until_unix,
+            index_state: "missing".to_string(),
+            index_entries: 0,
+            indexed_at_unix: None,
+            index_error: String::new(),
+        }
+    }
+}
+
+async fn list_protection_copies(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<CopyRecord>> {
+    state.store.get_protection(&id).map_err(ApiError::pm)?;
+    let value = protect_server_rpc(&state, "copy.list", json!({ "protection_id": id }))
+        .await
+        .map_err(ApiError::bad_gateway)?;
+    let leases: Vec<ResourceLease> = serde_json::from_value(value)
+        .map_err(|err| ApiError::bad_gateway(format!("invalid copy list: {err}")))?;
+    let indexes = state
+        .store
+        .list_copy_indexes(&id)
+        .map_err(ApiError::pm)?
+        .into_iter()
+        .map(|index| (index.copy_name.clone(), index))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut copies: Vec<CopyRecord> = leases
+        .into_iter()
+        .filter(|lease| lease.operation == Operation::Backup)
+        .map(CopyRecord::from_lease)
+        .map(|mut copy| {
+            if let Some(index) = indexes.get(&copy.copy_name) {
+                copy.index_state = index.state.clone();
+                copy.index_entries = index.entries;
+                copy.indexed_at_unix = index.indexed_at_unix;
+                copy.index_error = index.error.clone();
+            }
+            copy
+        })
+        .collect();
+    copies.sort_by(|left, right| right.created_at_unix.cmp(&left.created_at_unix));
+    Ok(Json(copies))
+}
+
+async fn find_copy(
+    state: &AppState,
+    protection_id: &str,
+    copy_name: &str,
+) -> Result<CopyRecord, ApiError> {
+    let value = protect_server_rpc(
+        state,
+        "copy.list",
+        json!({ "protection_id": protection_id }),
+    )
+    .await
+    .map_err(ApiError::bad_gateway)?;
+    let leases: Vec<ResourceLease> = serde_json::from_value(value)
+        .map_err(|err| ApiError::bad_gateway(format!("invalid copy list: {err}")))?;
+    let mut copy = leases
+        .into_iter()
+        .filter(|lease| lease.operation == Operation::Backup)
+        .map(CopyRecord::from_lease)
+        .find(|copy| copy.copy_name == copy_name)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "copy not found"))?;
+    if let Some(index) = state
+        .store
+        .get_copy_index(protection_id, copy_name)
+        .map_err(ApiError::pm)?
+    {
+        copy.index_state = index.state;
+        copy.index_entries = index.entries;
+        copy.indexed_at_unix = index.indexed_at_unix;
+        copy.index_error = index.error;
+    }
+    Ok(copy)
+}
+
+async fn delete_protection_copy(
+    State(state): State<AppState>,
+    Path((id, copy_name)): Path<(String, String)>,
+) -> ApiResult<Value> {
+    let copy = find_copy(&state, &id, &copy_name).await?;
+    let value = protect_server_rpc(&state, "copy.delete", json!({ "lease_id": copy.lease_id }))
+        .await
+        .map_err(ApiError::bad_gateway)?;
+    Ok(Json(value))
+}
+
+#[derive(Debug, Deserialize)]
+struct RestoreCopyRequest {
+    #[serde(default = "default_restore_mode")]
+    target_mode: String,
+    #[serde(default)]
+    target: String,
+    #[serde(default = "default_restore_policy_name")]
+    policy: String,
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+fn default_restore_mode() -> String {
+    "original".to_string()
+}
+
+fn default_restore_policy_name() -> String {
+    "replace".to_string()
+}
+
+fn normalize_fine_paths(paths: &[String]) -> Result<Vec<String>, PmError> {
+    let mut normalized = Vec::new();
+    for raw in paths {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        if !raw.starts_with('/') {
+            return Err(PmError::Invalid(
+                "fine-grained restore paths must start with '/'".into(),
+            ));
+        }
+        if raw.split('/').any(|part| part == "..") {
+            return Err(PmError::Invalid(
+                "fine-grained restore paths must not contain '..'".into(),
+            ));
+        }
+        let path = fpt::path_util::normalize_logical(raw);
+        if !normalized.contains(&path) {
+            normalized.push(path);
+        }
+    }
+    normalized.sort();
+    let mut pruned = Vec::new();
+    for path in normalized {
+        let covered = pruned.iter().any(|selected: &String| {
+            selected == "/"
+                || path == *selected
+                || path.starts_with(&format!("{}/", selected.trim_end_matches('/')))
+        });
+        if !covered {
+            pruned.push(path);
+        }
+    }
+    Ok(pruned)
+}
+
+async fn restore_protection_copy(
+    State(state): State<AppState>,
+    Path((id, copy_name)): Path<(String, String)>,
+    Json(request): Json<RestoreCopyRequest>,
+) -> ApiResult<Value> {
+    let protection = state.store.get_protection(&id).map_err(ApiError::pm)?;
+    let host = state
+        .store
+        .get_host(&protection.host_id)
+        .map_err(ApiError::pm)?;
+    let copy = find_copy(&state, &id, &copy_name).await?;
+    let target = match request.target_mode.as_str() {
+        "original" => protection.source.clone(),
+        "new" => {
+            let target = request.target.trim().to_string();
+            if target.is_empty()
+                || (!target.starts_with('/')
+                    && !target.starts_with("nfs://")
+                    && !target.starts_with("smb://"))
+            {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "new restore target must be an absolute path or nfs:// / smb:// URL",
+                ));
+            }
+            target
+        }
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "target_mode must be original or new",
+            ))
+        }
+    };
+    let policy = match request.policy.as_str() {
+        "replace" => RestorePolicyArg::Replace,
+        "skip" => RestorePolicyArg::Skip,
+        "newer" | "keep_newer" => RestorePolicyArg::KeepNewer,
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "policy must be replace, skip, or newer",
+            ))
+        }
+    };
+    let paths = normalize_fine_paths(&request.paths).map_err(ApiError::pm)?;
+    if !paths.is_empty() {
+        if copy.format != "common" {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "fine-grained restore is not supported for aggregated copies yet",
+            ));
+        }
+        if copy.index_state != "ready" {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "file-set index is not ready for this copy",
+            ));
+        }
+    }
+    let spec = RestoreTaskSpec {
+        copy_source: String::new(),
+        target: target.clone(),
+        agent_url: Some(host.agent_url.clone()),
+        protection_id: Some(protection.id.clone()),
+        copy_name: Some(copy.copy_name.clone()),
+        policy,
+        paths,
+        event_callback: Some(EventCallback {
+            url: format!("{}/internal/pm/jobs", state.public_url),
+            token: state.event_token.clone(),
+        }),
+        ..RestoreTaskSpec::default()
+    };
+    let value = protect_server_rpc(
+        &state,
+        "task.create_restore",
+        serde_json::to_value(&spec)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?,
+    )
+    .await
+    .map_err(ApiError::bad_gateway)?;
+    let created: CreatedTask = serde_json::from_value(value.clone())
+        .map_err(|err| ApiError::bad_gateway(format!("invalid restore response: {err}")))?;
+    state
+        .store
+        .record_job_with_details(
+            &created.uuid,
+            &protection.id,
+            "",
+            &format!("restore {}", copy.copy_name),
+            &host.agent_url,
+            &copy.format,
+            &copy.copy_type,
+            "restore",
+            "pending",
+        )
+        .map_err(ApiError::pm)?;
+    let state2 = state.clone();
+    let task_id = created.uuid.clone();
+    tokio::spawn(async move {
+        monitor_job(state2, task_id).await;
+    });
+    Ok(Json(value))
+}
+
+#[derive(Debug, Deserialize)]
+struct MountCopyRequest {
+    host_id: String,
+    #[serde(default)]
+    sudo_password: String,
+}
+
+#[derive(Debug, Serialize)]
+struct MountRecord {
+    job_id: String,
+    mount_point: String,
+    copy_name: String,
+    protection_id: String,
+    agent_url: String,
+    state: String,
+}
+
+async fn mount_protection_copy(
+    State(state): State<AppState>,
+    Path((id, copy_name)): Path<(String, String)>,
+    Json(request): Json<MountCopyRequest>,
+) -> ApiResult<Value> {
+    let protection = state.store.get_protection(&id).map_err(ApiError::pm)?;
+    let host = state
+        .store
+        .get_host(&request.host_id)
+        .map_err(ApiError::pm)?;
+    if host.status != "online" {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "host is not online"));
+    }
+    if !host.os.eq_ignore_ascii_case("linux") {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "live mount is currently supported only on Linux hosts",
+        ));
+    }
+    if request.sudo_password.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "sudo password is required",
+        ));
+    }
+    let copy = find_copy(&state, &id, &copy_name).await?;
+    if copy.source_path.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "copy has no local access path",
+        ));
+    }
+    let spec = MountTaskSpec {
+        copy_source: copy.source_path.clone(),
+        protection_id: Some(protection.id.clone()),
+        copy_name: Some(copy.copy_name.clone()),
+        agent_url: Some(host.agent_url.clone()),
+        mount_point: None,
+        sudo_password: Some(request.sudo_password),
+        event_callback: Some(EventCallback {
+            url: format!("{}/internal/pm/jobs", state.public_url),
+            token: state.event_token.clone(),
+        }),
+        verbose: 0,
+    };
+    let value = protect_server_rpc(
+        &state,
+        "task.create_mount",
+        serde_json::to_value(&spec)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?,
+    )
+    .await
+    .map_err(ApiError::bad_gateway)?;
+    let created: CreatedTask = serde_json::from_value(value.clone())
+        .map_err(|err| ApiError::bad_gateway(format!("invalid mount response: {err}")))?;
+    let mount_point = format!("/mnt/fpt/livemnt/{}", created.uuid);
+    state
+        .store
+        .record_job_with_details(
+            &created.uuid,
+            &protection.id,
+            "",
+            &copy.copy_name,
+            &host.agent_url,
+            &copy.format,
+            &copy.copy_type,
+            "instant_mount",
+            "pending",
+        )
+        .map_err(ApiError::pm)?;
+    state
+        .store
+        .set_job_mount_point(&created.uuid, &mount_point)
+        .map_err(ApiError::pm)?;
+    let state2 = state.clone();
+    let task_id = created.uuid.clone();
+    tokio::spawn(async move {
+        monitor_job(state2, task_id).await;
+    });
+    Ok(Json(
+        json!({ "uuid": created.uuid, "mount_point": mount_point }),
+    ))
+}
+
+async fn list_protection_mounts(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<MountRecord>> {
+    state.store.get_protection(&id).map_err(ApiError::pm)?;
+    let jobs = state.store.list_jobs().map_err(ApiError::pm)?;
+    let unmounted: std::collections::HashSet<String> = jobs
+        .iter()
+        .filter(|job| {
+            job.kind == "instant_unmount"
+                && matches!(job.state.as_str(), "succeed" | "partial_succeed")
+        })
+        .map(|job| job.mount_point.clone())
+        .collect();
+    let mounts = jobs
+        .into_iter()
+        .filter(|job| job.protection_id == id && job.kind == "instant_mount")
+        .filter(|job| matches!(job.state.as_str(), "succeed" | "partial_succeed"))
+        .filter(|job| !job.mount_point.is_empty() && !unmounted.contains(&job.mount_point))
+        .map(|job| MountRecord {
+            job_id: job.id,
+            mount_point: job.mount_point,
+            copy_name: job.source,
+            protection_id: job.protection_id,
+            agent_url: job.agent_url,
+            state: job.state,
+        })
+        .collect();
+    Ok(Json(mounts))
+}
+
+#[derive(Debug, Deserialize)]
+struct CopyTreeQuery {
+    #[serde(default = "default_tree_path")]
+    path: String,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+fn default_tree_path() -> String {
+    "/".to_string()
+}
+
+async fn get_copy_index(
+    State(state): State<AppState>,
+    Path((id, copy_name)): Path<(String, String)>,
+) -> ApiResult<Value> {
+    let protection = state.store.get_protection(&id).map_err(ApiError::pm)?;
+    let host = state
+        .store
+        .get_host(&protection.host_id)
+        .map_err(ApiError::pm)?;
+    find_copy(&state, &id, &copy_name).await?;
+    match protect_server_rpc(
+        &state,
+        "copy.index_status",
+        json!({
+            "protection_id": id,
+            "copy_name": copy_name,
+            "agent_url": host.agent_url,
+            "path": "/",
+        }),
+    )
+    .await
+    {
+        Ok(value) if !value.is_null() => Ok(Json(value)),
+        Ok(_) | Err(_) => {
+            let stored = state
+                .store
+                .get_copy_index(&id, &copy_name)
+                .map_err(ApiError::pm)?;
+            Ok(Json(
+                serde_json::to_value(stored.unwrap_or_else(|| CopyIndexRecord {
+                    protection_id: id,
+                    copy_name,
+                    state: "missing".to_string(),
+                    ..CopyIndexRecord::default()
+                }))
+                .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?,
+            ))
+        }
+    }
+}
+
+async fn create_copy_index(
+    State(state): State<AppState>,
+    Path((id, copy_name)): Path<(String, String)>,
+) -> ApiResult<Value> {
+    let protection = state.store.get_protection(&id).map_err(ApiError::pm)?;
+    let host = state
+        .store
+        .get_host(&protection.host_id)
+        .map_err(ApiError::pm)?;
+    let copy = find_copy(&state, &id, &copy_name).await?;
+    let uuid = submit_index_job(
+        state.clone(),
+        protection.clone(),
+        host.clone(),
+        copy.copy_id.clone(),
+        copy.copy_name.clone(),
+        copy.format.clone(),
+        copy.copy_type.clone(),
+        true,
+    )
+    .await?;
+    let state2 = state.clone();
+    let task_id = uuid.clone();
+    tokio::spawn(async move {
+        monitor_job(state2, task_id).await;
+    });
+    Ok(Json(json!({ "uuid": uuid })))
+}
+
+async fn list_copy_tree(
+    State(state): State<AppState>,
+    Path((id, copy_name)): Path<(String, String)>,
+    Query(query): Query<CopyTreeQuery>,
+) -> ApiResult<Value> {
+    let protection = state.store.get_protection(&id).map_err(ApiError::pm)?;
+    let host = state
+        .store
+        .get_host(&protection.host_id)
+        .map_err(ApiError::pm)?;
+    let copy = find_copy(&state, &id, &copy_name).await?;
+    if copy.index_state != "ready" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "file-set index is not ready for this copy",
+        ));
+    }
+    let value = protect_server_rpc(
+        &state,
+        "copy.index_list",
+        json!({
+            "protection_id": id,
+            "copy_name": copy_name,
+            "agent_url": host.agent_url,
+            "path": query.path,
+            "cursor": query.cursor,
+            "limit": query.limit,
+        }),
+    )
+    .await
+    .map_err(ApiError::bad_gateway)?;
+    Ok(Json(value))
+}
+
+async fn submit_index_job(
+    state: AppState,
+    protection: Protection,
+    host: Host,
+    copy_id: String,
+    copy_name: String,
+    format: String,
+    copy_type: String,
+    force: bool,
+) -> Result<String, ApiError> {
+    if !force {
+        if let Some(existing) = state
+            .store
+            .get_copy_index(&protection.id, &copy_name)
+            .map_err(ApiError::pm)?
+        {
+            if matches!(existing.state.as_str(), "ready" | "building") {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "file-set index is already ready or being built",
+                ));
+            }
+        }
+    }
+    let spec = IndexTaskSpec {
+        copy_source: String::new(),
+        protection_id: Some(protection.id.clone()),
+        copy_id: Some(copy_id.clone()),
+        copy_name: Some(copy_name.clone()),
+        agent_url: Some(host.agent_url.clone()),
+        force,
+        temp_dir: PathBuf::from("/tmp/fpt"),
+        event_callback: Some(EventCallback {
+            url: format!("{}/internal/pm/jobs", state.public_url),
+            token: state.event_token.clone(),
+        }),
+        verbose: 0,
+    };
+    let value = protect_server_rpc(
+        &state,
+        "task.create_index",
+        serde_json::to_value(&spec)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?,
+    )
+    .await
+    .map_err(ApiError::bad_gateway)?;
+    let created: CreatedTask = serde_json::from_value(value)
+        .map_err(|err| ApiError::bad_gateway(format!("invalid index response: {err}")))?;
+    state
+        .store
+        .record_job_with_details(
+            &created.uuid,
+            &protection.id,
+            "",
+            &copy_name,
+            &host.agent_url,
+            &format,
+            &copy_type,
+            "fileset_index",
+            "pending",
+        )
+        .map_err(ApiError::pm)?;
+    state
+        .store
+        .upsert_copy_index(&CopyIndexRecord {
+            protection_id: protection.id.clone(),
+            copy_id: copy_id.clone(),
+            copy_name: copy_name.clone(),
+            state: "building".to_string(),
+            ..CopyIndexRecord::default()
+        })
+        .map_err(ApiError::pm)?;
+    Ok(created.uuid)
+}
+
+async fn maybe_schedule_index(state: &AppState, backup_job_id: &str) -> Option<String> {
+    let job = match state.store.get_job(backup_job_id) {
+        Ok(job) => job,
+        Err(_) => return None,
+    };
+    if job.kind != "backup" || !job.index_on_complete {
+        return None;
+    }
+    let protection = match state.store.get_protection(&job.protection_id) {
+        Ok(protection) => protection,
+        Err(err) => {
+            log::warn!("cannot schedule index for {backup_job_id}: {err}");
+            return None;
+        }
+    };
+    let host = match state.store.get_host(&protection.host_id) {
+        Ok(host) => host,
+        Err(err) => {
+            log::warn!("cannot schedule index for {backup_job_id}: {err}");
+            return None;
+        }
+    };
+    let value = match protect_server_rpc(
+        state,
+        "copy.list",
+        json!({ "protection_id": protection.id }),
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(err) => {
+            log::warn!("cannot list copies for index scheduling: {err}");
+            return None;
+        }
+    };
+    let leases: Vec<ResourceLease> = match serde_json::from_value(value) {
+        Ok(leases) => leases,
+        Err(err) => {
+            log::warn!("invalid copy list for index scheduling: {err}");
+            return None;
+        }
+    };
+    let Some(copy) = leases
+        .into_iter()
+        .filter(|lease| lease.operation == Operation::Backup)
+        .find(|lease| lease.job_id == backup_job_id)
+        .map(CopyRecord::from_lease)
+    else {
+        log::warn!("no copy found for completed backup {backup_job_id}");
+        return None;
+    };
+    if let Ok(Some(index)) = state.store.get_copy_index(&protection.id, &copy.copy_name) {
+        if matches!(index.state.as_str(), "ready" | "building") {
+            return None;
+        }
+    }
+    match submit_index_job(
+        state.clone(),
+        protection.clone(),
+        host.clone(),
+        copy.copy_id.clone(),
+        copy.copy_name.clone(),
+        copy.format.clone(),
+        copy.copy_type.clone(),
+        false,
+    )
+    .await
+    {
+        Ok(uuid) => Some(uuid),
+        Err(err) => {
+            log::warn!(
+                "failed to submit file-set index for {}: {}",
+                copy.copy_name,
+                err.message
+            );
+            let _ = state.store.upsert_copy_index(&CopyIndexRecord {
+                protection_id: protection.id.clone(),
+                copy_id: copy.copy_id.clone(),
+                copy_name: copy.copy_name.clone(),
+                state: "failed".to_string(),
+                error: err.message,
+                ..CopyIndexRecord::default()
+            });
+            None
+        }
+    }
+}
+
+fn finish_index_job(state: &AppState, job: &JobRecord, result: &Value) {
+    let Some(protection) = state.store.get_protection(&job.protection_id).ok() else {
+        return;
+    };
+    let stats = result.get("stats");
+    let mut record = CopyIndexRecord {
+        protection_id: protection.id.clone(),
+        copy_name: job.source.clone(),
+        state: if job.state == "succeed" {
+            "ready"
+        } else {
+            "failed"
+        }
+        .to_string(),
+        error: if job.state == "succeed" {
+            String::new()
+        } else {
+            job.message.clone()
+        },
+        indexed_at_unix: Some(now_unix()),
+        dirs: stats
+            .and_then(|v| v.get("total_dirs"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        files: stats
+            .and_then(|v| v.get("total_files"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        bytes: stats
+            .and_then(|v| v.get("total_bytes"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        ..CopyIndexRecord::default()
+    };
+    record.entries = record.dirs.saturating_add(record.files);
+    if let Err(err) = state.store.upsert_copy_index(&record) {
+        log::warn!(
+            "failed to persist copy index state for {}: {err}",
+            job.source
+        );
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UnmountRequest {
+    #[serde(default)]
+    sudo_password: String,
+}
+
+async fn unmount_job(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+    Json(request): Json<UnmountRequest>,
+) -> ApiResult<Value> {
+    if request.sudo_password.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "sudo password is required",
+        ));
+    }
+    let mount = state.store.get_job(&job_id).map_err(ApiError::pm)?;
+    if mount.kind != "instant_mount" || mount.mount_point.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "job is not an active live mount",
+        ));
+    }
+    let spec = UnmountTaskSpec {
+        mount_point: mount.mount_point.clone(),
+        protection_id: Some(mount.protection_id.clone()),
+        copy_name: Some(mount.source.clone()),
+        agent_url: Some(mount.agent_url.clone()),
+        sudo_password: Some(request.sudo_password),
+        event_callback: Some(EventCallback {
+            url: format!("{}/internal/pm/jobs", state.public_url),
+            token: state.event_token.clone(),
+        }),
+        verbose: 0,
+    };
+    let value = protect_server_rpc(
+        &state,
+        "task.create_unmount",
+        serde_json::to_value(&spec)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?,
+    )
+    .await
+    .map_err(ApiError::bad_gateway)?;
+    let created: CreatedTask = serde_json::from_value(value.clone())
+        .map_err(|err| ApiError::bad_gateway(format!("invalid unmount response: {err}")))?;
+    state
+        .store
+        .record_job_with_details(
+            &created.uuid,
+            &mount.protection_id,
+            "",
+            &mount.mount_point,
+            &mount.agent_url,
+            &mount.format,
+            &mount.copy_type,
+            "instant_unmount",
+            "pending",
+        )
+        .map_err(ApiError::pm)?;
+    state
+        .store
+        .set_job_mount_point(&created.uuid, &mount.mount_point)
+        .map_err(ApiError::pm)?;
+    let state2 = state.clone();
+    let task_id = created.uuid.clone();
+    tokio::spawn(async move {
+        monitor_job(state2, task_id).await;
+    });
+    Ok(Json(value))
+}
+
+async fn protect_server_rpc(
+    state: &AppState,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params,
+    });
+    let mut request = state
+        .http
+        .post(format!("{}/rpc", state.protect_server_url))
+        .json(&body);
+    if let Some(token) = &state.protect_server_token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| format!("ProtectServer request failed: {err}"))?;
+    if !response.status().is_success() {
+        return Err(format!("ProtectServer returned {}", response.status()));
+    }
+    let envelope: RpcEnvelope = response
+        .json()
+        .await
+        .map_err(|err| format!("invalid ProtectServer response: {err}"))?;
+    if let Some(error) = envelope.error {
+        return Err(format!(
+            "ProtectServer error {}: {}",
+            error.code, error.message
+        ));
+    }
+    envelope
+        .result
+        .ok_or_else(|| "ProtectServer response has no result".to_string())
+}
+
 async fn create_backup_task(
     State(state): State<AppState>,
     Json(request): Json<CreateBackupRequest>,
@@ -910,9 +1817,16 @@ async fn create_backup_task(
             sync: request.sync,
             ..BackupTaskSpec::default()
         };
-        let response = submit_backup_spec(&state, spec, "", &group_id, &host.agent_url)
-            .await
-            .map_err(ApiError::bad_gateway)?;
+        let response = submit_backup_spec(
+            &state,
+            spec,
+            "",
+            &group_id,
+            &host.agent_url,
+            request.create_index,
+        )
+        .await
+        .map_err(ApiError::bad_gateway)?;
         let uuid = response
             .get("uuid")
             .and_then(Value::as_str)
@@ -1065,12 +1979,42 @@ async fn export_job_logs(
             }
             Err(err) => {
                 zip.start_file(format!("{id}/log-error.txt"), options)
-                    .map_err(|zip_err| {
-                        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, zip_err)
-                    })?;
-                zip.write_all(err.message.as_bytes()).map_err(|zip_err| {
-                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, zip_err)
-                })?;
+                    .map_err(|zip_err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, zip_err))?;
+                zip.write_all(err.message.as_bytes())
+                    .map_err(|zip_err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, zip_err))?;
+            }
+        }
+
+        if let Some(agent_url) = job_agent_url(&state, &id) {
+            if let Ok(response) = state
+                .agent_http
+                .get(format!("{agent_url}/tasks/{id}/failures"))
+                .send()
+                .await
+            {
+                if response.status().is_success() {
+                    if let Ok(Value::Array(files)) = response.json::<Value>().await {
+                        for file in files {
+                            let name = file
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .and_then(|name| std::path::Path::new(name).file_name())
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("failures.json");
+                            let content = file
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            zip.start_file(format!("{id}/failures/{name}"), options)
+                                .map_err(|err| {
+                                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err)
+                                })?;
+                            zip.write_all(content.as_bytes()).map_err(|err| {
+                                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err)
+                            })?;
+                        }
+                    }
+                }
             }
         }
     }
@@ -1112,6 +2056,8 @@ struct IncomingJobEvent {
     label: String,
     #[serde(default)]
     params: Value,
+    #[serde(default)]
+    level: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1158,7 +2104,7 @@ async fn ingest_job_events(
         };
         state
             .store
-            .append_job_event(&id, &at, label, &event.params)
+            .append_job_event(&id, &at, label, &event.params, event.level)
             .map_err(ApiError::pm)?;
         accepted += 1;
     }
@@ -1352,7 +2298,15 @@ async fn submit_backup(state: &AppState, protection: &Protection) -> Result<Valu
         },
         ..BackupTaskSpec::default()
     };
-    submit_backup_spec(state, spec, &protection.id, "", &host.agent_url).await
+    submit_backup_spec(
+        state,
+        spec,
+        &protection.id,
+        "",
+        &host.agent_url,
+        protection.auto_index,
+    )
+    .await
 }
 
 async fn submit_backup_spec(
@@ -1361,6 +2315,7 @@ async fn submit_backup_spec(
     protection_id: &str,
     group_id: &str,
     agent_url: &str,
+    index_on_complete: bool,
 ) -> Result<Value, String> {
     let source = spec.source.clone();
     let format = match spec.format {
@@ -1422,8 +2377,12 @@ async fn submit_backup_spec(
             format,
             copy_type,
             "backup",
-            "starting",
+            "pending",
         )
+        .map_err(|err| err.to_string())?;
+    state
+        .store
+        .set_job_index_on_complete(&created.uuid, index_on_complete)
         .map_err(|err| err.to_string())?;
     let state2 = state.clone();
     let task_id = created.uuid.clone();
@@ -1433,7 +2392,48 @@ async fn submit_backup_spec(
     Ok(result)
 }
 
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn pm_job_state(status: &str, result: &Value) -> &'static str {
+    match status {
+        "created" | "starting" => "pending",
+        "running" | "stopping" => "running",
+        "completed" => {
+            let stats = result.get("stats");
+            let partial = stats
+                .and_then(|stats| stats.get("subtasks_failed"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                > 0
+                || stats
+                    .and_then(|stats| stats.get("failed_files"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0
+                || stats
+                    .and_then(|stats| stats.get("failed_dirs"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0;
+            if partial {
+                "partial_succeed"
+            } else {
+                "succeed"
+            }
+        }
+        "failed" | "killed" | "stopped" => "failed",
+        _ => "pending",
+    }
+}
+
 async fn monitor_job(state: AppState, task_id: String) {
+    let mut last_state = String::new();
+    let mut last_message = String::new();
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let body = json!({
@@ -1467,16 +2467,40 @@ async fn monitor_job(state: AppState, task_id: String) {
             continue;
         };
         let status = result.get("state").and_then(Value::as_str).unwrap_or("");
-        if !matches!(status, "completed" | "failed" | "killed" | "stopped") {
-            continue;
-        }
+        let pm_state = pm_job_state(status, &result);
         let message = result
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if let Err(err) = state.store.update_job(&task_id, status, message) {
-            log::warn!("failed to update PM job {task_id}: {err}");
+        if pm_state != last_state || message != last_message {
+            if let Err(err) = state.store.update_job(&task_id, pm_state, message) {
+                log::warn!("failed to update PM job {task_id}: {err}");
+            }
+            last_state = pm_state.to_string();
+            last_message = message.to_string();
         }
-        return;
+        if matches!(status, "completed" | "failed" | "killed" | "stopped") {
+            if let Ok(job) = state.store.get_job(&task_id) {
+                if job.kind == "fileset_index" {
+                    finish_index_job(&state, &job, &result);
+                } else if job.kind == "backup" && pm_state == "succeed" {
+                    let state2 = state.clone();
+                    let backup_id = task_id.clone();
+                    std::thread::spawn(move || {
+                        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        else {
+                            return;
+                        };
+                        let index_task = rt.block_on(maybe_schedule_index(&state2, &backup_id));
+                        if let Some(index_task) = index_task {
+                            rt.block_on(monitor_job(state2, index_task));
+                        }
+                    });
+                }
+            }
+            return;
+        }
     }
 }

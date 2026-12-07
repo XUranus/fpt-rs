@@ -36,7 +36,6 @@ impl SmbShareConfig {
     }
 }
 
-
 /// Multi-volume Samba share set used by the image backend.
 #[derive(Clone)]
 pub struct SmbShareSet {
@@ -103,10 +102,8 @@ impl SmbShareSet {
             return Ok(());
         };
         if self.config.manage_share {
-            self.runner.run(
-                "net",
-                &["conf".to_string(), "delshare".to_string(), share],
-            )?;
+            self.runner
+                .run("net", &["conf".to_string(), "delshare".to_string(), share])?;
             self.reload()?;
         }
         Ok(())
@@ -121,10 +118,8 @@ impl SmbShareSet {
         entries.clear();
         if self.config.manage_share {
             for share in shares {
-                self.runner.run(
-                    "net",
-                    &["conf".to_string(), "delshare".to_string(), share],
-                )?;
+                self.runner
+                    .run("net", &["conf".to_string(), "delshare".to_string(), share])?;
             }
             self.reload()?;
         }

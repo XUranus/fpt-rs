@@ -75,11 +75,12 @@ impl EventReporter {
     /// Return a synchronous event hook for the transfer engine.
     pub fn hook(&self) -> TaskEventHook {
         let tx = self.tx.clone();
-        TaskEventHook::new(move |label, params| {
+        TaskEventHook::new(move |label, level, params| {
             let _ = tx.send(TaskEvent {
                 at: Utc::now().to_rfc3339(),
                 label: label.to_string(),
                 params,
+                level,
             });
         })
     }

@@ -61,11 +61,8 @@ pub async fn run_delete_phase<O: DeletePhaseOps>(
     }
 
     for path in &file_paths {
-        let target_path = crate::path_util::target_relative_path(
-            source_dir_base,
-            target_prefix,
-            path,
-        );
+        let target_path =
+            crate::path_util::target_relative_path(source_dir_base, target_prefix, path);
         match ops.delete_file(&target_path).await {
             Ok(true) => {
                 debug!("{label} deleted file {target_path}");
@@ -81,11 +78,8 @@ pub async fn run_delete_phase<O: DeletePhaseOps>(
 
     dir_paths.sort_by(|a, b| b.cmp(a));
     for path in &dir_paths {
-        let target_path = crate::path_util::target_relative_path(
-            source_dir_base,
-            target_prefix,
-            path,
-        );
+        let target_path =
+            crate::path_util::target_relative_path(source_dir_base, target_prefix, path);
         match ops.delete_dir(&target_path).await {
             Ok(true) => {
                 debug!("{label} deleted dir {target_path}");
@@ -236,11 +230,7 @@ pub async fn run_hardlink_phase<O: HardlinkPhaseOps>(
                 stats.groups_processed += 1;
             }
             HardlinkEntry::File(file) => current_files.push(
-                crate::path_util::target_relative_path(
-                    source_dir_base,
-                    target_prefix,
-                    &file.path,
-                ),
+                crate::path_util::target_relative_path(source_dir_base, target_prefix, &file.path),
             ),
         }
     }

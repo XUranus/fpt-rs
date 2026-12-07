@@ -1,11 +1,11 @@
 use anyhow::{bail, Context, Result};
+use clap::{ArgGroup, Parser, ValueEnum};
+use fpt::scanner::metadata::format::{read_header, CACHE_MAGIC, META_MAGIC};
 use fpt::scanner::metadata::{
     ControlEntry, ControlFileReader, DeleteControlFileReader, DeleteEntryType, DirCacheEntry,
-    DirMeta, FileCacheEntry, FileMeta, FixedSize, HardlinkControlFileReader, HardlinkEntry,
-    FixedDirMeta, FixedFileMeta, MtimeControlFileReader, XMeta,
+    DirMeta, FileCacheEntry, FileMeta, FixedDirMeta, FixedFileMeta, FixedSize,
+    HardlinkControlFileReader, HardlinkEntry, MtimeControlFileReader, XMeta,
 };
-use fpt::scanner::metadata::format::{read_header, CACHE_MAGIC, META_MAGIC};
-use clap::{ArgGroup, Parser, ValueEnum};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,7 +165,9 @@ fn main() -> Result<()> {
     };
 
     let mut output: Box<dyn Write> = match &cli.output {
-        Some(path) => Box::new(File::create(path).with_context(|| format!("create {}", path.display()))?),
+        Some(path) => {
+            Box::new(File::create(path).with_context(|| format!("create {}", path.display()))?)
+        }
         None => Box::new(io::stdout()),
     };
 
@@ -393,7 +395,10 @@ fn inspect_control_file(path: &Path) -> Result<Vec<InspectRecord>> {
         "#FPT_DELETE_CTRL_FILE" => inspect_delete_control(path),
         "#FPT_MTIME_CTRL_FILE" => inspect_mtime_control(path),
         "#FPT_HARDLINK_CTRL_FILE" => inspect_hardlink_control(path),
-        other => bail!("unsupported control file magic {other} in {}", path.display()),
+        other => bail!(
+            "unsupported control file magic {other} in {}",
+            path.display()
+        ),
     }
 }
 
@@ -416,7 +421,8 @@ fn inspect_copy_control(path: &Path) -> Result<Vec<InspectRecord>> {
                 );
             }
             ControlEntry::File(file) => {
-                let full_path = join_logical_path(current_dir.as_deref().unwrap_or("/"), &file.name);
+                let full_path =
+                    join_logical_path(current_dir.as_deref().unwrap_or("/"), &file.name);
                 records.push(
                     InspectRecord::new("control", "copy_file")
                         .with_string("type", "FILE")
@@ -584,7 +590,11 @@ fn write_csv(output: &mut dyn Write, result: &InspectResult) -> Result<()> {
 
 fn write_tab(output: &mut dyn Write, result: &InspectResult) -> Result<()> {
     writeln!(output, "Input        : {}", result.input_path.display())?;
-    writeln!(output, "Detected type: {}", inspect_kind_name(result.detected_kind))?;
+    writeln!(
+        output,
+        "Detected type: {}",
+        inspect_kind_name(result.detected_kind)
+    )?;
     writeln!(output, "Records      : {}", result.records.len())?;
     writeln!(output)?;
 
@@ -644,10 +654,20 @@ fn group_columns(records: &[InspectRecord]) -> Vec<String> {
 }
 
 fn control_tab_columns(records: &[InspectRecord]) -> Vec<String> {
-    let preferred = ["type", "path", "diff", "meta_fid", "meta_offset", "files_count"];
+    let preferred = [
+        "type",
+        "path",
+        "diff",
+        "meta_fid",
+        "meta_offset",
+        "files_count",
+    ];
     let mut columns = Vec::new();
     for column in preferred {
-        if records.iter().any(|record| record.fields.contains_key(column)) {
+        if records
+            .iter()
+            .any(|record| record.fields.contains_key(column))
+        {
             columns.push(column.to_string());
         }
     }
@@ -712,7 +732,10 @@ fn write_tab_table(
 }
 
 fn sanitize_tab_value(value: &str) -> String {
-    value.replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t")
+    value
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
 }
 
 fn inspect_kind_name(kind: InspectInputKind) -> &'static str {

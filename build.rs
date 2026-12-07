@@ -29,7 +29,9 @@ fn embed_manifest() {
     // Create a .rc file that references the manifest
     let rc_content = format!(
         "1 24 \"{}\"",
-        manifest.canonicalize().unwrap_or(manifest.to_path_buf())
+        manifest
+            .canonicalize()
+            .unwrap_or(manifest.to_path_buf())
             .to_string_lossy()
             .replace('\\', "\\\\")
     );

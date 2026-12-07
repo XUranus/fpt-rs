@@ -30,3 +30,30 @@ export function formatDuration(seconds?: number | null) {
 export function errorMessage(err: unknown) {
   return err instanceof Error ? err.message : String(err)
 }
+
+export function normalizeJobState(state: string) {
+  switch (state.toLowerCase()) {
+    case 'created':
+    case 'starting':
+    case 'pending':
+      return 'pending'
+    case 'running':
+    case 'stopping':
+      return 'running'
+    case 'completed':
+    case 'succeed':
+      return 'succeed'
+    case 'partial_succeed':
+      return 'partial_succeed'
+    case 'failed':
+    case 'killed':
+    case 'stopped':
+      return 'failed'
+    default:
+      return state.toLowerCase()
+  }
+}
+
+export function isTerminalJobState(state: string) {
+  return ['succeed', 'failed', 'partial_succeed'].includes(normalizeJobState(state))
+}

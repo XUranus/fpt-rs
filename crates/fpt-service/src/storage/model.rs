@@ -239,7 +239,10 @@ pub enum FsmError {
     },
     Backend(String),
     Unsupported(String),
-    InsufficientCapacity { requested: u64, available: u64 },
+    InsufficientCapacity {
+        requested: u64,
+        available: u64,
+    },
 }
 
 impl fmt::Display for FsmError {

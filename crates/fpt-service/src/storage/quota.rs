@@ -91,7 +91,9 @@ mod tests {
     fn sets_project_and_hard_limit() {
         let runner = Arc::new(RecordingRunner::default());
         let quota = ProjectQuota::with_runner("/srv/fpt", runner.clone());
-        quota.set_limit(Path::new("/srv/fpt/repos/prot-1"), 4096).unwrap();
+        quota
+            .set_limit(Path::new("/srv/fpt/repos/prot-1"), 4096)
+            .unwrap();
         let calls = runner.calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert!(calls[0].1[2].contains("project -s -p"));

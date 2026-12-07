@@ -85,18 +85,16 @@ pub fn client_builder(
     let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(60));
     if let Some(ca) = ca {
         let pem = std::fs::read(ca).map_err(|e| e.to_string())?;
-        builder = builder.add_root_certificate(
-            reqwest::Certificate::from_pem(&pem).map_err(|e| e.to_string())?,
-        );
+        builder = builder
+            .add_root_certificate(reqwest::Certificate::from_pem(&pem).map_err(|e| e.to_string())?);
     }
     match (cert, key) {
         (Some(cert), Some(key)) => {
             let mut pem = std::fs::read(cert).map_err(|e| e.to_string())?;
             pem.push(b'\n');
             pem.extend(std::fs::read(key).map_err(|e| e.to_string())?);
-            builder = builder.identity(
-                reqwest::Identity::from_pem(&pem).map_err(|e| e.to_string())?,
-            );
+            builder =
+                builder.identity(reqwest::Identity::from_pem(&pem).map_err(|e| e.to_string())?);
         }
         (None, None) => {}
         _ => return Err("client certificate and key must be provided together".into()),

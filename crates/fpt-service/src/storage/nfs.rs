@@ -31,7 +31,6 @@ impl NfsExportConfig {
     }
 }
 
-
 /// Multi-volume NFS export set used by the image backend.
 #[derive(Clone)]
 pub struct NfsExportSet {
@@ -267,7 +266,9 @@ impl StorageBackend for NfsExportBackend {
 
 pub(crate) fn validate_line(name: &str, value: &str) -> Result<(), FsmError> {
     if value.is_empty() || value.contains(['\n', '\r', '\0']) {
-        return Err(FsmError::InvalidArgument(format!("invalid {name}: {value:?}")));
+        return Err(FsmError::InvalidArgument(format!(
+            "invalid {name}: {value:?}"
+        )));
     }
     Ok(())
 }

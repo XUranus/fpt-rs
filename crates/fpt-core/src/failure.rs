@@ -158,6 +158,12 @@ pub struct FailureRecorder {
     inner: Arc<Mutex<FailureRecorderInner>>,
 }
 
+impl fmt::Debug for FailureRecorder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FailureRecorder")
+    }
+}
+
 struct FailureRecorderInner {
     format: FailureLogFormat,
     file: File,
@@ -336,4 +342,3 @@ pub fn classify_error_detail(detail: &str) -> String {
 pub fn failure_file_path(dir: &Path, base_name: &str, format: FailureLogFormat) -> PathBuf {
     dir.join(format!("{base_name}.{}", format.extension()))
 }
-
