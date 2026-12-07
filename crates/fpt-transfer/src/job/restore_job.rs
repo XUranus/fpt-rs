@@ -374,6 +374,7 @@ impl BackupRestoreJob for FileRestoreJob {
                     cancel: cfg.cancel.clone(),
                     io_mode: cfg.io_mode,
                     special_file_policy: cfg.special_file_policy,
+                    events: None,
                     direction: crate::job::subtask::SubtaskDirection::Restore {
                         restore_target: restore_target_for_subtasks.clone(),
                         source_base: restore_source_base.clone(),
@@ -691,6 +692,7 @@ fn run_restore_control_phase(
                 cancel: cfg.cancel.clone(),
                 io_mode: cfg.io_mode,
                 special_file_policy: cfg.special_file_policy,
+                events: None,
                 direction: crate::job::subtask::SubtaskDirection::Restore {
                     restore_target: restore_target.clone(),
                     source_base: source_base.clone(),

@@ -76,6 +76,8 @@ automation.
 | `--port` | `3920` | Listen port |
 | `--pm-db` | required | SQLite database path |
 | `--ui-dir` | `web/manager/dist` | Built React UI directory |
+| `--public-url` | `http://127.0.0.1:<port>` | Base URL Agents use for job-event callbacks |
+| `--event-token` | random per startup | Shared token for Agent event callbacks |
 | `--admin-user` | `admin` | Bootstrap administrator username |
 | `--admin-password` | env | Bootstrap password; random if omitted |
 | `--session-ttl-secs` | `43200` | Session lifetime |
@@ -106,6 +108,8 @@ automation.
 | `/api/pm/agent/probe` | Validate URL and test Agent handshake |
 | `/api/pm/hosts/:id/check` | Re-test a registered Agent |
 | `/api/pm/backups` | Create an ad-hoc backup task |
+| `/api/pm/jobs/:id/events` | Structured, user-facing job events |
+| `/api/pm/jobs/export` | ZIP export of selected job logs and events |
 | `/api/pm/*` | Management REST API used by the UI |
 | `/pm/*` | Legacy-compatible management REST API for automation |
 | `/health` | Liveness probe |
@@ -137,6 +141,34 @@ recorded in PM jobs with an empty `protection_id`; the UI labels it as
 Protection-triggered backups and SLAs also route to the Agent recorded on the
 Protection's host. This allows one ProtectServer to dispatch tasks to multiple
 Agents.
+
+## Host inventory
+
+Agent health reports the hostname, OS, OS version, architecture, CPU model,
+CPU count, and memory. ProtectManager stores these fields on the host record, so
+the Agents page can show the OS icon, hardware summary, IP address, and Agent
+management port without exposing the raw Agent URL.
+
+## Job logs
+
+The Jobs page keeps logs out of the detail view. Select one or more jobs and use
+**Export logs** to download a ZIP containing `job.json`, `events.json`, and the
+raw `agent.log` for each task.
+
+## Job events
+
+Agents report structured events such as `job_started`, `scan_progress`,
+`scan_completed`, `backup_progress`, `copy_created`, and `job_completed`.
+Each event carries a stable label plus parameters such as file count, directory
+count, bytes, source, target, and copy UUID. ProtectManager persists them in
+`job_events` and serves them from `GET /api/pm/jobs/:id/events`.
+
+The UI maps labels to localized messages. Raw task logs are loaded from the
+Agent first and fall back to ProtectServer, so Job Details remains usable after
+ProtectServer restarts or forgets an old task.
+
+Events are posted to the manager's internal callback URL. Set `--public-url`
+when the manager is not reachable at `127.0.0.1:<port>` from Agents.
 
 ## Validation and handshake
 

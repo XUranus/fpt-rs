@@ -582,6 +582,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         retry_policy,
         path_filters: scan_filters.compile()?,
         cancel: Default::default(),
+        events: None,
     };
 
     let config = BackupJobConfig {
@@ -619,6 +620,7 @@ fn cmd_backup(args: BackupCliArgs) -> Result<(), Box<dyn std::error::Error>> {
         cancel: Default::default(),
         io_mode: io_mode.into(),
         special_file_policy: special_files.into(),
+        events: None,
     };
 
     println!(

@@ -14,6 +14,8 @@ fpt-manager    ProtectManager: hosts, protections, SLAs, jobs
 fpt-agent      ProtectAgent: backup/restore execution + scheduler
 ```
 
+Agent backends are selected through the [Plugin framework](plugins.md).
+
 The embedded modes remain available for development/tests (`fptserver --fsm-root`,
 `fptserver --pm-db`), but production should use the standalone services.
 

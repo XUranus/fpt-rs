@@ -52,6 +52,7 @@ also accepts static `--token` / `--tokens-file` credentials for automation via
 | `/pm/slas/:id` | PUT / DELETE | Update / delete an SLA |
 | `/pm/jobs` | GET | List job records |
 | `/pm/jobs/:id` | GET | Get one job record |
+| `/pm/jobs/:id/events` | GET | Structured Agent events for a job |
 | `/pm/users` | GET / POST | List / create users (admin) |
 | `/pm/users/:id` | GET / PUT / DELETE | Read / update / delete a user (admin) |
 
@@ -106,6 +107,13 @@ first run is one interval after creation.
 
 `target` is a hint for non-FSM deployments. With `--fsm-root`, ProtectServer
 allocates the copy and overrides the target from the FSM lease.
+
+## Job Events
+
+Agents push structured progress events to ProtectManager during task execution.
+PM stores the raw label and JSON parameters; the web UI applies the localized
+label mapping. This avoids parsing free-form logs and gives users a readable
+timeline such as scan progress, copied file counts, and copy creation.
 
 ## Job Lifecycle
 

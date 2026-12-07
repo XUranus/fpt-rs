@@ -14,7 +14,9 @@
 //! by the AIO pipeline during the subtask phase for both local→NFS and
 //! NFS→NFS backups.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use uuid::Uuid;
 
@@ -91,6 +93,8 @@ pub struct BackupJobConfig {
     pub io_mode: IoMode,
     /// Special-file handling policy.
     pub special_file_policy: SpecialFilePolicy,
+    /// Optional structured task-event hook.
+    pub events: Option<crate::job::progress::TaskEventHook>,
 }
 
 impl Default for BackupJobConfig {
@@ -124,6 +128,7 @@ impl Default for BackupJobConfig {
             cancel: crate::cancel::CancelToken::default(),
             io_mode: IoMode::Auto,
             special_file_policy: SpecialFilePolicy::default(),
+            events: None,
         }
     }
 }
@@ -178,6 +183,12 @@ impl FileBackupJob {
     }
 }
 
+fn emit_event(cfg: &BackupJobConfig, label: &str, params: serde_json::Value) {
+    if let Some(hook) = &cfg.events {
+        hook.emit(label, params);
+    }
+}
+
 impl BackupRestoreJob for FileBackupJob {
     type Error = BackupJobError;
 
@@ -227,9 +238,19 @@ impl BackupRestoreJob for FileBackupJob {
 
         // ── Phase 1: Prerequisites ────────────────────────────────────────────
         log::info!("=== Phase 1: Prerequisites ===");
+        emit_event(
+            cfg,
+            "phase_prereq_started",
+            serde_json::json!({
+                "source": cfg.source.to_string(),
+                "target": cfg.target.to_string(),
+                "format": cfg.format_tag.to_lowercase(),
+            }),
+        );
         BackupPrereqJob::new(&cfg.source, &cfg.target, &repo)
             .run_sync()
             .map_err(BackupJobError::Prereq)?;
+        emit_event(cfg, "phase_prereq_completed", serde_json::json!({}));
 
         log::info!(
             "Backup job started  source={}  target={}  copy_uuid={}",
@@ -246,6 +267,7 @@ impl BackupRestoreJob for FileBackupJob {
 
         // ── Phase 2: Scan ─────────────────────────────────────────────────────
         log::info!("=== Phase 2: Scan ===");
+        emit_event(cfg, "scan_started", serde_json::json!({}));
         let scan_done = repo.has_status(&format!("SCAN_{}.DONE", repo.copy_uuid));
         if cfg.resume_copy.is_some() && !scan_done {
             return Err(BackupJobError::Io(std::io::Error::new(
@@ -294,6 +316,17 @@ impl BackupRestoreJob for FileBackupJob {
             }
             stats
         };
+        emit_event(
+            cfg,
+            "scan_completed",
+            serde_json::json!({
+                "files": scan_stats.total_files,
+                "dirs": scan_stats.total_dirs,
+                "bytes": scan_stats.total_size_bytes,
+                "failed_files": scan_stats.failed_files,
+                "failed_dirs": scan_stats.failed_dirs,
+            }),
+        );
         log::info!("Scan complete: {} — {}", cfg.source, scan_stats);
         if scan_stats.failed_files > 0 || scan_stats.failed_dirs > 0 {
             return Err(BackupJobError::Io(std::io::Error::new(
@@ -314,12 +347,28 @@ impl BackupRestoreJob for FileBackupJob {
 
         // ── Phase 3: Subtasks ─────────────────────────────────────────────────
         let controls = find_restore_control_files(&repo.ctrl_dir);
+        emit_event(
+            cfg,
+            "backup_started",
+            serde_json::json!({ "subtasks": controls.len() }),
+        );
         log::info!(
             "=== Phase 3: Subtasks ({} control file(s)) ===",
             controls.len()
         );
 
         let subtask_result = run_backup_phases(cfg, &repo, &controls);
+        emit_event(
+            cfg,
+            "backup_completed",
+            serde_json::json!({
+                "files": subtask_result.total_files,
+                "dirs": scan_stats.total_dirs,
+                "bytes": subtask_result.total_bytes,
+                "subtasks_ok": subtask_result.ok,
+                "subtasks_failed": subtask_result.failed,
+            }),
+        );
 
         if cfg.verify && cfg.target.is_local() {
             if cfg.aggregate_config.enabled && cfg.incremental_base.is_some() {
@@ -357,6 +406,7 @@ impl BackupRestoreJob for FileBackupJob {
 
         // ── Phase 4: Post-job ─────────────────────────────────────────────────
         log::info!("=== Phase 4: Post-job ===");
+        emit_event(cfg, "post_started", serde_json::json!({}));
         let (chain, chain_copies) = build_manifest_chain(&repo, prepared_base.as_ref());
         let manifest = BackupManifest {
             version: "1.0".to_string(),
@@ -381,6 +431,15 @@ impl BackupRestoreJob for FileBackupJob {
         BackupPostJob::new(&cfg.target, &repo, &manifest)
             .run()
             .map_err(BackupJobError::PostJob)?;
+        emit_event(
+            cfg,
+            "copy_created",
+            serde_json::json!({
+                "copy_uuid": repo.copy_uuid,
+                "copy_name": repo.copy_root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                "copy_root": repo.copy_root.to_string_lossy(),
+            }),
+        );
 
         #[cfg(any(feature = "nfs", feature = "smb"))]
         if cfg.verify && !cfg.target.is_local() {
@@ -422,6 +481,7 @@ impl BackupRestoreJob for FileBackupJob {
             log::info!("Verification passed: {} file(s) checked", stats.checked);
         }
 
+        emit_event(cfg, "cleanup_started", serde_json::json!({}));
         if let Some(base) = &prepared_base {
             if let Some(staging) = &base.staging {
                 if !std::env::var("FPT_KEEP_TEMP")
@@ -449,6 +509,18 @@ impl BackupRestoreJob for FileBackupJob {
             subtask_result.failed,
             subtask_result.total_files,
             subtask_result.total_bytes
+        );
+        emit_event(
+            cfg,
+            "job_completed",
+            serde_json::json!({
+                "copy_uuid": repo.copy_uuid,
+                "files": subtask_result.total_files,
+                "dirs": scan_stats.total_dirs,
+                "bytes": subtask_result.total_bytes,
+                "subtasks_ok": subtask_result.ok,
+                "subtasks_failed": subtask_result.failed,
+            }),
         );
 
         Ok(JobResult {
@@ -724,6 +796,8 @@ fn run_backup_phases(
     repo: &RepoLayout,
     controls: &[(std::path::PathBuf, &'static str)],
 ) -> SubtaskExecResult {
+    let progress_totals: Arc<Mutex<HashMap<String, (u64, u64, u64)>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let mut subtask_records: Vec<SubtaskRecord> = Vec::new();
     let mut ok = 0usize;
     let mut failed = 0usize;
@@ -813,6 +887,44 @@ fn run_backup_phases(
                     crate::logging::add_route(module, &log_path);
                 }
 
+                let subtask_events = cfg.events.as_ref().map(|outer| {
+                    let outer = outer.clone();
+                    let totals = Arc::clone(&progress_totals);
+                    let id = subtask_uuid.clone();
+                    crate::job::progress::TaskEventHook::new(move |label, params| {
+                        if label == "backup_progress" {
+                            let files = params
+                                .get("files")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0);
+                            let dirs = params
+                                .get("dirs")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0);
+                            let bytes = params
+                                .get("bytes")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0);
+                            let (total_files, total_dirs, total_bytes) = {
+                                let mut guard = totals.lock().unwrap_or_else(|p| p.into_inner());
+                                guard.insert(id.clone(), (files, dirs, bytes));
+                                guard.values().fold((0, 0, 0), |acc, item| {
+                                    (acc.0 + item.0, acc.1 + item.1, acc.2 + item.2)
+                                })
+                            };
+                            outer.emit(
+                                "backup_progress",
+                                serde_json::json!({
+                                    "files": total_files,
+                                    "dirs": total_dirs,
+                                    "bytes": total_bytes,
+                                }),
+                            );
+                        } else {
+                            outer.emit(label, params);
+                        }
+                    })
+                });
                 let subtask_cfg = SubtaskConfig {
                     subtask_uuid: subtask_uuid.clone(),
                     control_file: (*ctrl_file).clone(),
@@ -838,6 +950,7 @@ fn run_backup_phases(
                     cancel: cfg.cancel.clone(),
                     io_mode: cfg.io_mode,
                     special_file_policy: cfg.special_file_policy,
+                    events: subtask_events,
                     direction: crate::job::subtask::SubtaskDirection::Backup {
                         source: cfg.source.clone(),
                         target: cfg.target.clone(),

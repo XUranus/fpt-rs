@@ -263,6 +263,19 @@ impl FileScanner for LocalFileScanner {
     type Error = LocalScanError;
 
     fn scan(&self) -> Result<ScanStats, LocalScanError> {
+        self.scan_with_events(None)
+    }
+}
+
+impl LocalFileScanner {
+    /// Scan while publishing periodic progress events.
+    pub fn scan_with_events(
+        &self,
+        events: Option<&crate::job::progress::TaskEventHook>,
+    ) -> Result<ScanStats, LocalScanError> {
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
         let scan_option = self
             .config
             .to_scan_option(self.source.clone(), "/", "local");
@@ -272,24 +285,42 @@ impl FileScanner for LocalFileScanner {
             .map_err(|e| LocalScanError::Enqueue(e.to_string()))?;
 
         let running = scanner.start()?;
+        let started = Instant::now();
+        let mut last_emit = Instant::now();
 
         loop {
             if running.complete() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            if let Some(hook) = events {
+                if last_emit.elapsed() >= Duration::from_secs(2) {
+                    let snap = running.stats();
+                    hook.emit(
+                        "scan_progress",
+                        json!({
+                            "files": snap.tot_files,
+                            "dirs": snap.tot_dirs,
+                            "bytes": snap.tot_size,
+                            "elapsed_secs": started.elapsed().as_secs(),
+                        }),
+                    );
+                    last_emit = Instant::now();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
 
         let snap = running.stats();
         running.wait();
 
-        Ok(ScanStats {
+        let stats = ScanStats {
             total_files: snap.tot_files,
             total_dirs: snap.tot_dirs,
             total_size_bytes: snap.tot_size,
             failed_files: snap.failed_files,
             failed_dirs: snap.failed_dirs,
-        })
+        };
+        Ok(stats)
     }
 }
 

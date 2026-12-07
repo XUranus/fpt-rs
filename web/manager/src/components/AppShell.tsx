@@ -24,6 +24,7 @@ import ShieldOutlinedIcon from '@mui/icons-material/ShieldOutlined'
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined'
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined'
 import ManageAccountsOutlinedIcon from '@mui/icons-material/ManageAccountsOutlined'
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined'
 import MenuIcon from '@mui/icons-material/Menu'
 import CloseIcon from '@mui/icons-material/Close'
 import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined'
@@ -41,7 +42,6 @@ const navItems = [
   { path: '/protections', label: 'nav.protections', icon: <ShieldOutlinedIcon /> },
   { path: '/schedules', label: 'nav.schedules', icon: <ScheduleOutlinedIcon /> },
   { path: '/jobs', label: 'nav.jobs', icon: <HistoryOutlinedIcon /> },
-  { path: '/users', label: 'nav.users', icon: <ManageAccountsOutlinedIcon />, admin: true },
 ]
 
 function Brand({ compact = false }: { compact?: boolean }) {
@@ -89,8 +89,9 @@ export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [anchor, setAnchor] = useState<null | HTMLElement>(null)
   const [languageAnchor, setLanguageAnchor] = useState<null | HTMLElement>(null)
+  const [settingsAnchor, setSettingsAnchor] = useState<null | HTMLElement>(null)
 
-  const visibleItems = navItems.filter((item) => !item.admin || user?.role === 'admin')
+  const visibleItems = navItems
   const isSelected = (path: string) =>
     path === '/' ? location.pathname === '/' : location.pathname.startsWith(path)
 
@@ -171,6 +172,33 @@ export function AppShell() {
           )}
 
           {!desktop && <Box sx={{ flex: 1 }} />}
+
+          <Tooltip title={t('nav.settings')}>
+            <IconButton onClick={(event) => setSettingsAnchor(event.currentTarget)}>
+              <SettingsOutlinedIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+          <Menu
+            anchorEl={settingsAnchor}
+            open={Boolean(settingsAnchor)}
+            onClose={() => setSettingsAnchor(null)}
+            transformOrigin={{ horizontal: 'right', vertical: 'top' }}
+            anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
+          >
+            {user?.role === 'admin' && (
+              <MenuItem
+                onClick={() => {
+                  setSettingsAnchor(null)
+                  go('/users')
+                }}
+              >
+                <ListItemIcon>
+                  <ManageAccountsOutlinedIcon fontSize="small" />
+                </ListItemIcon>
+                {t('nav.users')}
+              </MenuItem>
+            )}
+          </Menu>
 
           <Tooltip title={t('common.language')}>
             <IconButton onClick={(event) => setLanguageAnchor(event.currentTarget)}>
@@ -278,6 +306,20 @@ export function AppShell() {
               </ListItemButton>
             ))}
           </List>
+          {user?.role === 'admin' && (
+            <List>
+              <ListItemButton
+                selected={isSelected('/users')}
+                onClick={() => go('/users')}
+                sx={{ borderRadius: 2, mb: 0.5 }}
+              >
+                <ListItemIcon sx={{ minWidth: 40 }}>
+                  <SettingsOutlinedIcon />
+                </ListItemIcon>
+                <ListItemText primary={t('nav.users')} primaryTypographyProps={{ fontWeight: 700 }} />
+              </ListItemButton>
+            </List>
+          )}
           <Divider sx={{ my: 1 }} />
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 1 }}>
             <Box>

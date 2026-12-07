@@ -459,7 +459,7 @@ impl Scheduler {
                 envelope.request.kind()
             ),
         );
-        let result = run_request(&envelope.request, &cancel);
+        let result = run_request(&envelope.request, &cancel, None);
         let mut snapshot = {
             let (lock, _) = &*self.state;
             let state = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -637,6 +637,7 @@ mod tests {
                 stats_only: false,
                 failure_log_format: None,
                 retry: Default::default(),
+                event_callback: None,
                 verbose: 0,
             }),
         }

@@ -3,6 +3,7 @@ import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Card from '@mui/material/Card'
 import CardContent from '@mui/material/CardContent'
+import Checkbox from '@mui/material/Checkbox'
 import Chip from '@mui/material/Chip'
 import Dialog from '@mui/material/Dialog'
 import DialogActions from '@mui/material/DialogActions'
@@ -21,11 +22,13 @@ import TableBody from '@mui/material/TableBody'
 import TableCell from '@mui/material/TableCell'
 import TableContainer from '@mui/material/TableContainer'
 import TableHead from '@mui/material/TableHead'
+import TablePagination from '@mui/material/TablePagination'
 import TableRow from '@mui/material/TableRow'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import AddIcon from '@mui/icons-material/Add'
 import CloseIcon from '@mui/icons-material/Close'
+import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined'
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined'
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined'
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined'
@@ -177,6 +180,16 @@ export function JobsPage() {
   }, [])
   const [query, setQuery] = useState('')
   const [state, setState] = useState('')
+  const [kind, setKind] = useState('')
+  const [format, setFormat] = useState('')
+  const [copyType, setCopyType] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc')
+  const [page, setPage] = useState(0)
+  const [rowsPerPage, setRowsPerPage] = useState(10)
+  const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set())
+  const [exporting, setExporting] = useState(false)
   const [selectedGroup, setSelectedGroup] = useState<JobGroup | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -212,14 +225,22 @@ export function JobsPage() {
       .sort((left, right) => {
         const leftTime = Math.max(...left.jobs.map((job) => job.created_at_unix))
         const rightTime = Math.max(...right.jobs.map((job) => job.created_at_unix))
-        return rightTime - leftTime
+        return sortOrder === 'desc' ? rightTime - leftTime : leftTime - rightTime
       })
-  }, [jobs])
+  }, [jobs, sortOrder])
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
+    const from = dateFrom ? Math.floor(new Date(`${dateFrom}T00:00:00`).getTime() / 1000) : null
+    const to = dateTo ? Math.floor(new Date(`${dateTo}T23:59:59`).getTime() / 1000) : null
     return groups.filter((group) => {
+      const created = Math.max(...group.jobs.map((job) => job.created_at_unix))
       if (state && groupState(group.jobs) !== state) return false
+      if (kind && !group.jobs.some((job) => job.kind === kind)) return false
+      if (format && !group.jobs.some((job) => job.format === format)) return false
+      if (copyType && !group.jobs.some((job) => job.copy_type === copyType)) return false
+      if (from !== null && created < from) return false
+      if (to !== null && created > to) return false
       if (!needle) return true
       return group.jobs.some(
         (job) =>
@@ -231,7 +252,51 @@ export function JobsPage() {
           protectionName(job.protection_id).toLowerCase().includes(needle),
       )
     })
-  }, [groups, query, state, protections])
+  }, [groups, query, state, kind, format, copyType, dateFrom, dateTo, protections])
+
+  const paged = filtered.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
+  const pageKeys = paged.map((group) => group.key)
+  const allPageSelected = pageKeys.length > 0 && pageKeys.every((key) => selectedGroups.has(key))
+  const somePageSelected = pageKeys.some((key) => selectedGroups.has(key))
+  useEffect(() => {
+    setPage(0)
+  }, [query, state, kind, format, copyType, dateFrom, dateTo])
+  const togglePage = (checked: boolean) => {
+    const next = new Set(selectedGroups)
+    for (const key of pageKeys) {
+      if (checked) next.add(key)
+      else next.delete(key)
+    }
+    setSelectedGroups(next)
+  }
+  const toggleGroup = (key: string, checked: boolean) => {
+    const next = new Set(selectedGroups)
+    if (checked) next.add(key)
+    else next.delete(key)
+    setSelectedGroups(next)
+  }
+  const exportLogs = async () => {
+    const ids = groups
+      .filter((group) => selectedGroups.has(group.key))
+      .flatMap((group) => group.jobs.map((job) => job.id))
+    if (ids.length === 0) return
+    setExporting(true)
+    try {
+      const blob = await api.exportJobLogs(ids)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `fpt-job-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`
+      link.click()
+      URL.revokeObjectURL(url)
+      setSelectedGroups(new Set())
+      setToast({ message: t('jobs.exported', { count: ids.length }), severity: 'success' })
+    } catch (err) {
+      setToast({ message: errorMessage(err), severity: 'error' })
+    } finally {
+      setExporting(false)
+    }
+  }
 
   const openBackupDialog = () => {
     setBackupForm({ ...emptyBackupForm, host_id: hosts[0]?.id ?? '' })
@@ -285,6 +350,16 @@ export function JobsPage() {
                 {t('jobs.newBackup')}
               </Button>
             )}
+            <Button
+              variant="outlined"
+              startIcon={<DownloadOutlinedIcon />}
+              disabled={selectedGroups.size === 0 || exporting}
+              onClick={() => void exportLogs()}
+            >
+              {exporting
+                ? t('common.loading')
+                : `${t('jobs.exportLogs')}${selectedGroups.size ? ` (${selectedGroups.size})` : ''}`}
+            </Button>
             <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={reload}>
               {t('common.refresh')}
             </Button>
@@ -292,7 +367,7 @@ export function JobsPage() {
         }
       />
 
-      <Box sx={{ display: 'flex', gap: 2, mb: 2, flexDirection: { xs: 'column', sm: 'row' } }}>
+      <Box sx={{ display: 'flex', gap: 2, mb: 2, flexWrap: 'wrap' }}>
         <TextField
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -304,13 +379,13 @@ export function JobsPage() {
               </InputAdornment>
             ),
           }}
-          sx={{ maxWidth: { sm: 420 } }}
+          sx={{ flex: '1 1 260px', maxWidth: { sm: 420 } }}
         />
         <TextField
           select
           value={state}
           onChange={(event) => setState(event.target.value)}
-          sx={{ width: { xs: '100%', sm: 190 } }}
+          sx={{ width: { xs: '100%', sm: 160 } }}
           label={t('jobs.state')}
         >
           {states.map((item) => (
@@ -318,6 +393,65 @@ export function JobsPage() {
               {item ? t(`jobs.states.${item}`, { defaultValue: item }) : t('common.all')}
             </MenuItem>
           ))}
+        </TextField>
+        <TextField
+          select
+          value={kind}
+          onChange={(event) => setKind(event.target.value)}
+          sx={{ width: { xs: '100%', sm: 150 } }}
+          label={t('jobs.taskType')}
+        >
+          <MenuItem value="">{t('common.all')}</MenuItem>
+          <MenuItem value="backup">{t('jobs.kinds.backup')}</MenuItem>
+          <MenuItem value="restore">{t('jobs.kinds.restore')}</MenuItem>
+        </TextField>
+        <TextField
+          select
+          value={copyType}
+          onChange={(event) => setCopyType(event.target.value)}
+          sx={{ width: { xs: '100%', sm: 160 } }}
+          label={t('jobs.copyType')}
+        >
+          <MenuItem value="">{t('common.all')}</MenuItem>
+          <MenuItem value="full">{t('jobs.copyTypes.full')}</MenuItem>
+          <MenuItem value="incremental">{t('jobs.copyTypes.incremental')}</MenuItem>
+        </TextField>
+        <TextField
+          select
+          value={format}
+          onChange={(event) => setFormat(event.target.value)}
+          sx={{ width: { xs: '100%', sm: 170 } }}
+          label={t('jobs.format')}
+        >
+          <MenuItem value="">{t('common.all')}</MenuItem>
+          <MenuItem value="common">{t('jobs.formats.common')}</MenuItem>
+          <MenuItem value="aggregated">{t('jobs.formats.aggregated')}</MenuItem>
+        </TextField>
+        <TextField
+          type="date"
+          value={dateFrom}
+          onChange={(event) => setDateFrom(event.target.value)}
+          label={t('jobs.fromDate')}
+          InputLabelProps={{ shrink: true }}
+          sx={{ width: { xs: '100%', sm: 165 } }}
+        />
+        <TextField
+          type="date"
+          value={dateTo}
+          onChange={(event) => setDateTo(event.target.value)}
+          label={t('jobs.toDate')}
+          InputLabelProps={{ shrink: true }}
+          sx={{ width: { xs: '100%', sm: 165 } }}
+        />
+        <TextField
+          select
+          value={sortOrder}
+          onChange={(event) => setSortOrder(event.target.value as 'desc' | 'asc')}
+          sx={{ width: { xs: '100%', sm: 165 } }}
+          label={t('jobs.sort')}
+        >
+          <MenuItem value="desc">{t('jobs.newest')}</MenuItem>
+          <MenuItem value="asc">{t('jobs.oldest')}</MenuItem>
         </TextField>
       </Box>
 
@@ -339,6 +473,13 @@ export function JobsPage() {
               <Table>
                 <TableHead>
                   <TableRow>
+                    <TableCell padding="checkbox">
+                      <Checkbox
+                        checked={allPageSelected}
+                        indeterminate={!allPageSelected && somePageSelected}
+                        onChange={(event) => togglePage(event.target.checked)}
+                      />
+                    </TableCell>
                     <TableCell>{t('jobs.kind')}</TableCell>
                     <TableCell>{t('jobs.source')}</TableCell>
                     <TableCell>{t('jobs.state')}</TableCell>
@@ -348,7 +489,7 @@ export function JobsPage() {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {filtered.map((group) => {
+                  {paged.map((group) => {
                     const primary = group.jobs[0]
                     const state = groupState(group.jobs)
                     const progress = groupProgress(group.jobs)
@@ -359,6 +500,12 @@ export function JobsPage() {
                         onClick={() => setSelectedGroup(group)}
                         sx={{ cursor: 'pointer' }}
                       >
+                        <TableCell padding="checkbox" onClick={(event) => event.stopPropagation()}>
+                          <Checkbox
+                            checked={selectedGroups.has(group.key)}
+                            onChange={(event) => toggleGroup(group.key, event.target.checked)}
+                          />
+                        </TableCell>
                         <TableCell>
                           <Typography fontWeight={600} sx={{ textTransform: 'capitalize' }}>
                             {primary.kind || 'job'}
@@ -396,7 +543,7 @@ export function JobsPage() {
           </Card>
 
           <Stack spacing={2} sx={{ display: { xs: 'flex', md: 'none' } }}>
-            {filtered.map((group) => {
+            {paged.map((group) => {
               const primary = group.jobs[0]
               const state = groupState(group.jobs)
               return (
@@ -407,7 +554,13 @@ export function JobsPage() {
                 >
                   <CardContent>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1 }}>
-                      <Box sx={{ minWidth: 0 }}>
+                      <Checkbox
+                        checked={selectedGroups.has(group.key)}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) => toggleGroup(group.key, event.target.checked)}
+                        sx={{ p: 0.5, ml: -0.5 }}
+                      />
+                      <Box sx={{ minWidth: 0, flex: 1 }}>
                         <Typography fontWeight={700} sx={{ textTransform: 'capitalize' }}>
                           {primary.kind || 'job'}
                         </Typography>
@@ -428,6 +581,18 @@ export function JobsPage() {
               )
             })}
           </Stack>
+          <TablePagination
+            component="div"
+            count={filtered.length}
+            page={Math.min(page, Math.max(0, Math.ceil(filtered.length / rowsPerPage) - 1))}
+            onPageChange={(_, next) => setPage(next)}
+            rowsPerPage={rowsPerPage}
+            onRowsPerPageChange={(event) => {
+              setRowsPerPage(Number(event.target.value))
+              setPage(0)
+            }}
+            rowsPerPageOptions={[5, 10, 25, 50]}
+          />
         </>
       )}
 

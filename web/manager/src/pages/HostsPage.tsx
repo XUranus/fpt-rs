@@ -24,6 +24,10 @@ import NetworkCheckOutlinedIcon from '@mui/icons-material/NetworkCheckOutlined'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined'
 import DnsOutlinedIcon from '@mui/icons-material/DnsOutlined'
+import AppleIcon from '@mui/icons-material/Apple'
+import WindowIcon from '@mui/icons-material/Window'
+import TerminalIcon from '@mui/icons-material/Terminal'
+import ComputerOutlinedIcon from '@mui/icons-material/ComputerOutlined'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
 import type { AgentCheck, Host } from '../api/types'
@@ -38,6 +42,27 @@ import { validateAddress, validateAgentUrl, validateDisplayName } from '../valid
 
 type FormState = { name: string; address: string; agent_url: string }
 const emptyForm: FormState = { name: '', address: '', agent_url: '' }
+
+function agentPort(url: string) {
+  try {
+    const parsed = new URL(url)
+    return parsed.port || (parsed.protocol === 'https:' ? '443' : '80')
+  } catch {
+    return '—'
+  }
+}
+
+function formatMemory(bytes: number) {
+  if (!bytes) return '—'
+  const gib = bytes / 1024 / 1024 / 1024
+  return `${gib.toFixed(gib >= 10 ? 0 : 1)} GiB`
+}
+
+function OsIcon({ os }: { os: string }) {
+  const value = os.toLowerCase()
+  const Icon = value.includes('win') ? WindowIcon : value.includes('mac') ? AppleIcon : value.includes('linux') ? TerminalIcon : ComputerOutlinedIcon
+  return <Icon sx={{ fontSize: 18, color: 'text.secondary' }} />
+}
 
 export function HostsPage() {
   const { t } = useTranslation()
@@ -190,9 +215,10 @@ export function HostsPage() {
               <Table>
                 <TableHead>
                   <TableRow>
-                    <TableCell>{t('common.name')}</TableCell>
-                    <TableCell>{t('common.address')}</TableCell>
-                    <TableCell>{t('hosts.agentUrl')}</TableCell>
+                    <TableCell>{t('hosts.agent')}</TableCell>
+                    <TableCell>{t('hosts.ipAddress')}</TableCell>
+                    <TableCell>{t('hosts.management')}</TableCell>
+                    <TableCell>{t('hosts.hardware')}</TableCell>
                     <TableCell>{t('common.status')}</TableCell>
                     <TableCell>{t('hosts.registeredAt')}</TableCell>
                     <TableCell align="right">{t('common.actions')}</TableCell>
@@ -202,15 +228,27 @@ export function HostsPage() {
                   {hosts.map((host) => (
                     <TableRow key={host.id} hover>
                       <TableCell>
-                        <Typography fontWeight={600}>{host.name}</Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {host.id.slice(0, 8)}
-                        </Typography>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                          <OsIcon os={host.os} />
+                          <Box sx={{ minWidth: 0 }}>
+                            <Typography fontWeight={600}>{host.name}</Typography>
+                            <Typography variant="caption" color="text.secondary" noWrap>
+                              {host.hostname || host.os_version || host.id.slice(0, 8)}
+                            </Typography>
+                          </Box>
+                        </Box>
                       </TableCell>
                       <TableCell>{host.address || '—'}</TableCell>
-                      <TableCell sx={{ maxWidth: 280 }}>
-                        <Typography variant="body2" noWrap>
-                          {host.agent_url || '—'}
+                      <TableCell>
+                        <Typography variant="body2">:{agentPort(host.agent_url)}</Typography>
+                        <Typography variant="caption" color="text.secondary">Agent API</Typography>
+                      </TableCell>
+                      <TableCell sx={{ maxWidth: 300 }}>
+                        <Typography variant="body2" noWrap title={host.cpu_model}>
+                          {host.cpu_model || '—'}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {host.cpu_count ? `${host.cpu_count} ${t('hosts.cores')}` : '—'} · {formatMemory(host.memory_bytes)}
                         </Typography>
                       </TableCell>
                       <TableCell>
@@ -259,16 +297,19 @@ export function HostsPage() {
               <Card key={host.id} sx={{ border: 1, borderColor: 'divider' }}>
                 <CardContent>
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography fontWeight={700}>{host.name}</Typography>
-                      <Typography variant="body2" color="text.secondary" noWrap>
-                        {host.address || '—'}
-                      </Typography>
+                    <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <OsIcon os={host.os} />
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography fontWeight={700}>{host.name}</Typography>
+                        <Typography variant="body2" color="text.secondary" noWrap>
+                          {host.hostname || host.os_version || host.address || '—'}
+                        </Typography>
+                      </Box>
                     </Box>
                     <StatusChip status={host.status} />
                   </Box>
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                    {host.agent_url || '—'}
+                    {host.address || '—'}:{agentPort(host.agent_url)} · {host.cpu_count ? `${host.cpu_count} ${t('hosts.cores')}` : '—'} · {formatMemory(host.memory_bytes)}
                   </Typography>
                   <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1 }}>
                     <IconButton

@@ -63,6 +63,7 @@ pub mod control_files;
 pub mod location;
 pub(crate) mod postjob;
 pub(crate) mod prereq;
+pub mod progress;
 pub mod repo;
 pub mod restore_impls;
 pub mod restore_job;
@@ -71,6 +72,7 @@ pub mod scanner_impls;
 pub(crate) mod subtask;
 pub mod traits;
 
+pub use progress::TaskEventHook;
 pub use traits::{
     BackupRestoreJob, FileBackup, FileRestore, FileScanner, JobResult, ScanStats, TransferStats,
 };

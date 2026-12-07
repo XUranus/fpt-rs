@@ -86,6 +86,8 @@ pub struct SubtaskConfig {
     pub io_mode: IoMode,
     /// Special-file handling policy.
     pub special_file_policy: SpecialFilePolicy,
+    /// Optional structured task-event hook.
+    pub events: Option<crate::job::progress::TaskEventHook>,
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +164,8 @@ pub fn run_backup_subtask(
     .retry_policy(config.retry_policy)
     .cancel(config.cancel.clone())
     .io_mode(config.io_mode)
-    .special_file_policy(config.special_file_policy);
+    .special_file_policy(config.special_file_policy)
+    .events(config.events.clone());
 
     FileBackupExecutor::new(backup_cfg, source.clone(), target.clone())
         .run()

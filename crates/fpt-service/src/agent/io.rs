@@ -90,6 +90,7 @@ mod tests {
                 stats_only: false,
                 failure_log_format: None,
                 retry: Default::default(),
+                event_callback: None,
                 verbose: 0,
             }),
         }

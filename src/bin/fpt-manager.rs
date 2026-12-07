@@ -1,22 +1,23 @@
 use axum::{
     body::Body,
     extract::{Path, Query, Request, State},
-    http::{header, StatusCode, Uri},
+    http::{header, HeaderMap, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Extension, Json, Router,
 };
 use clap::Parser;
-use fpt::agent::{BackupFormatArg, BackupTaskSpec};
+use fpt::agent::{AgentSystemInfo, BackupFormatArg, BackupTaskSpec, EventCallback};
 use fpt::auth::{required_role, Auth, Role};
 use fpt::protect_manager::{
     validate_backup_inputs, validate_backup_paths, CreateHost, CreateProtection, CreateSla,
-    CreateUser, Host, JobRecord, PmError, PmStore, Protection, Sla, UpdateHost, UpdateProtection,
-    UpdateSla, UpdateUser, User,
+    CreateUser, Host, JobEvent, JobRecord, PmError, PmStore, Protection, Sla, UpdateHost,
+    UpdateProtection, UpdateSla, UpdateUser, User,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +67,12 @@ struct Cli {
     admin_password: Option<String>,
     #[arg(long, default_value_t = DEFAULT_SESSION_TTL_SECS)]
     session_ttl_secs: u64,
+    /// Public base URL advertised to Agents for event callbacks.
+    #[arg(long)]
+    public_url: Option<String>,
+    /// Shared token used by Agents when posting job events.
+    #[arg(long)]
+    event_token: Option<String>,
     #[arg(long, default_value = "web/manager/dist")]
     ui_dir: PathBuf,
     /// Additional browser origins allowed to call the API (e.g. Tauri dev server).
@@ -83,6 +90,8 @@ struct AppState {
     http: reqwest::Client,
     agent_http: reqwest::Client,
     agent_check_timeout_secs: u64,
+    public_url: String,
+    event_token: String,
 }
 
 #[derive(Clone)]
@@ -164,6 +173,7 @@ struct AgentCheck {
     latency_ms: u128,
     tasks: Option<u64>,
     error: Option<String>,
+    system: Option<AgentSystemInfo>,
 }
 
 #[derive(Debug, Serialize)]
@@ -260,6 +270,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .transpose()?;
     let ui_index = cli.ui_dir.join("index.html");
     let ui_index = ui_index.is_file().then_some(ui_index);
+    let public_url = cli
+        .public_url
+        .clone()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}", cli.port))
+        .trim_end_matches('/')
+        .to_string();
+    let event_token = cli
+        .event_token
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let state = Arc::new(AppState {
         store,
         auth,
@@ -281,6 +301,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(cli.agent_check_timeout_secs.max(1)))
         .build()?,
         agent_check_timeout_secs: cli.agent_check_timeout_secs.max(1),
+        public_url,
+        event_token,
     });
 
     let pm = Router::new()
@@ -308,8 +330,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/slas", get(list_slas).post(create_sla))
         .route("/slas/:id", get(get_sla).put(update_sla).delete(delete_sla))
         .route("/jobs", get(list_jobs))
+        .route("/jobs/export", post(export_job_logs))
         .route("/jobs/:id", get(get_job))
         .route("/jobs/:id/logs", get(get_job_logs))
+        .route("/jobs/:id/events", get(get_job_events))
         .route("/jobs/:id/live", get(get_job_live))
         .route("/users", get(list_users).post(create_user))
         .route(
@@ -329,6 +353,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let public = Router::new()
         .route("/health", get(health))
+        .route("/internal/pm/jobs/:id/events", post(ingest_job_events))
         .route("/api/auth/login", post(login));
 
     let mut app = Router::new()
@@ -634,11 +659,7 @@ async fn check_host(
 ) -> ApiResult<AgentCheck> {
     let host = state.store.get_host(&id).map_err(ApiError::pm)?;
     let check = probe_agent(&state, &host.agent_url).await;
-    let status = if check.ok { "online" } else { "unreachable" };
-    state
-        .store
-        .set_host_status(&id, status)
-        .map_err(ApiError::pm)?;
+    apply_host_check(&state, &id, &check).map_err(ApiError::pm)?;
     Ok(Json(check))
 }
 
@@ -664,17 +685,20 @@ async fn system_info(State(state): State<AppState>) -> ApiResult<SystemInfo> {
 
 async fn update_host_status(state: &AppState, mut host: Host) -> Host {
     let check = probe_agent(state, &host.agent_url).await;
-    let status = if check.ok { "online" } else { "unreachable" };
-    match state.store.set_host_status(&host.id, status) {
-        Ok(updated) => {
-            host.status = updated.status;
-            host
-        }
+    match apply_host_check(state, &host.id, &check) {
+        Ok(updated) => updated,
         Err(err) => {
             log::warn!("failed to persist agent status for {}: {err}", host.id);
-            host.status = status.to_string();
+            host.status = check.status.clone();
             host
         }
+    }
+}
+
+fn apply_host_check(state: &AppState, id: &str, check: &AgentCheck) -> Result<Host, PmError> {
+    match &check.system {
+        Some(system) => state.store.set_host_probe(id, &check.status, system),
+        None => state.store.set_host_status(id, &check.status),
     }
 }
 
@@ -703,6 +727,7 @@ async fn probe_agent(state: &AppState, agent_url: &str) -> AgentCheck {
                 latency_ms: elapsed,
                 tasks: None,
                 error: Some(format!("agent connection failed: {err}")),
+                system: None,
             }
         }
     };
@@ -713,6 +738,7 @@ async fn probe_agent(state: &AppState, agent_url: &str) -> AgentCheck {
             latency_ms: elapsed,
             tasks: None,
             error: Some(format!("agent returned HTTP {}", response.status())),
+            system: None,
         };
     }
     let envelope: RpcEnvelope = match response.json().await {
@@ -724,6 +750,7 @@ async fn probe_agent(state: &AppState, agent_url: &str) -> AgentCheck {
                 latency_ms: elapsed,
                 tasks: None,
                 error: Some(format!("invalid agent handshake response: {err}")),
+                system: None,
             }
         }
     };
@@ -734,6 +761,7 @@ async fn probe_agent(state: &AppState, agent_url: &str) -> AgentCheck {
             latency_ms: elapsed,
             tasks: None,
             error: Some(format!("agent error {}: {}", error.code, error.message)),
+            system: None,
         };
     }
     let Some(result) = envelope.result else {
@@ -743,9 +771,14 @@ async fn probe_agent(state: &AppState, agent_url: &str) -> AgentCheck {
             latency_ms: elapsed,
             tasks: None,
             error: Some("agent handshake returned no result".into()),
+            system: None,
         };
     };
     let healthy = result.get("status").and_then(Value::as_str) == Some("ok");
+    let system = result
+        .get("system")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok());
     AgentCheck {
         ok: healthy,
         status: if healthy { "online" } else { "unreachable" }.into(),
@@ -756,6 +789,7 @@ async fn probe_agent(state: &AppState, agent_url: &str) -> AgentCheck {
         } else {
             Some("agent health report is not ok".into())
         },
+        system,
     }
 }
 
@@ -876,7 +910,7 @@ async fn create_backup_task(
             sync: request.sync,
             ..BackupTaskSpec::default()
         };
-        let response = submit_backup_spec(&state, spec, "", &group_id)
+        let response = submit_backup_spec(&state, spec, "", &group_id, &host.agent_url)
             .await
             .map_err(ApiError::bad_gateway)?;
         let uuid = response
@@ -884,10 +918,7 @@ async fn create_backup_task(
             .and_then(Value::as_str)
             .ok_or_else(|| ApiError::bad_gateway("ProtectServer response has no task UUID"))?
             .to_string();
-        tasks.push(BackupTaskRef {
-            uuid,
-            source: path,
-        });
+        tasks.push(BackupTaskRef { uuid, source: path });
     }
     Ok(Json(BackupGroupResponse { group_id, tasks }))
 }
@@ -909,7 +940,10 @@ async fn browse_host(
     if !response.status().is_success() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            response.text().await.unwrap_or_else(|_| "agent browse failed".into()),
+            response
+                .text()
+                .await
+                .unwrap_or_else(|_| "agent browse failed".into()),
         ));
     }
     let value = response
@@ -931,32 +965,228 @@ async fn get_job_logs(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<String, ApiError> {
+    fetch_job_logs(&state, &id).await
+}
+
+async fn fetch_job_logs(state: &AppState, id: &str) -> Result<String, ApiError> {
+    let mut errors = Vec::new();
+
+    // Prefer the Agent that executed the task. This keeps the log available
+    // even when ProtectServer has restarted or no longer retains the task.
+    if let Some(agent_url) = job_agent_url(state, id) {
+        match state
+            .agent_http
+            .get(format!("{agent_url}/tasks/{id}/logs"))
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => {
+                return response
+                    .text()
+                    .await
+                    .map_err(|err| ApiError::bad_gateway(format!("invalid agent logs: {err}")));
+            }
+            Ok(response) => errors.push(format!(
+                "agent returned {} for task logs",
+                response.status()
+            )),
+            Err(err) => errors.push(format!("agent logs request failed: {err}")),
+        }
+    }
+
     let mut request = state
         .http
         .get(format!("{}/tasks/{id}/logs", state.protect_server_url));
     if let Some(token) = &state.protect_server_token {
         request = request.bearer_auth(token);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|err| ApiError::bad_gateway(format!("ProtectServer logs request failed: {err}")))?;
-    if !response.status().is_success() {
-        return Err(ApiError::bad_gateway(format!(
-            "ProtectServer returned {} for task logs",
-            response.status()
-        )));
+    match request.send().await {
+        Ok(response) if response.status().is_success() => response
+            .text()
+            .await
+            .map_err(|err| ApiError::bad_gateway(format!("invalid task logs: {err}"))),
+        Ok(response) => Err(ApiError::bad_gateway(format!(
+            "ProtectServer returned {} for task logs{}",
+            response.status(),
+            format_errors(&errors)
+        ))),
+        Err(err) => Err(ApiError::bad_gateway(format!(
+            "ProtectServer logs request failed: {err}{}",
+            format_errors(&errors)
+        ))),
     }
-    response
-        .text()
-        .await
-        .map_err(|err| ApiError::bad_gateway(format!("invalid task logs: {err}")))
 }
 
-async fn get_job_live(
+#[derive(Debug, Deserialize)]
+struct ExportJobsRequest {
+    ids: Vec<String>,
+}
+
+async fn export_job_logs(
+    State(state): State<AppState>,
+    Json(request): Json<ExportJobsRequest>,
+) -> Result<Response, ApiError> {
+    if request.ids.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "no jobs selected"));
+    }
+    if request.ids.len() > 100 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "select at most 100 jobs",
+        ));
+    }
+
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for id in request.ids {
+        let job = state.store.get_job(&id).map_err(ApiError::pm)?;
+        let job_json = serde_json::to_vec_pretty(&job)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+        zip.start_file(format!("{id}/job.json"), options)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+        zip.write_all(&job_json)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+
+        let events = state.store.list_job_events(&id).map_err(ApiError::pm)?;
+        let events_json = serde_json::to_vec_pretty(&events)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+        zip.start_file(format!("{id}/events.json"), options)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+        zip.write_all(&events_json)
+            .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+
+        match fetch_job_logs(&state, &id).await {
+            Ok(logs) => {
+                zip.start_file(format!("{id}/agent.log"), options)
+                    .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+                zip.write_all(logs.as_bytes())
+                    .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+            }
+            Err(err) => {
+                zip.start_file(format!("{id}/log-error.txt"), options)
+                    .map_err(|zip_err| {
+                        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, zip_err)
+                    })?;
+                zip.write_all(err.message.as_bytes()).map_err(|zip_err| {
+                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, zip_err)
+                })?;
+            }
+        }
+    }
+
+    let bytes = zip
+        .finish()
+        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))?
+        .into_inner();
+    let filename = format!(
+        "fpt-job-logs-{}.zip",
+        chrono::Utc::now().format("%Y%m%d-%H%M%S")
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .body(Body::from(bytes))
+        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err))
+}
+
+async fn get_job_events(
     State(state): State<AppState>,
     Path(id): Path<String>,
+) -> ApiResult<Vec<JobEvent>> {
+    state
+        .store
+        .list_job_events(&id)
+        .map(Json)
+        .map_err(ApiError::pm)
+}
+
+#[derive(Debug, Deserialize)]
+struct IncomingJobEvent {
+    #[serde(default)]
+    at: String,
+    label: String,
+    #[serde(default)]
+    params: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct IncomingJobEvents {
+    events: Vec<IncomingJobEvent>,
+}
+
+async fn ingest_job_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(batch): Json<IncomingJobEvents>,
 ) -> ApiResult<Value> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    if token != state.event_token {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid event token",
+        ));
+    }
+    if batch.events.len() > 100 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "too many events in one request",
+        ));
+    }
+    let mut accepted = 0usize;
+    for event in batch.events {
+        let label = event.label.trim();
+        if label.is_empty() || label.len() > 128 {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid event label",
+            ));
+        }
+        let at = if event.at.trim().is_empty() {
+            chrono::Utc::now().to_rfc3339()
+        } else {
+            event.at
+        };
+        state
+            .store
+            .append_job_event(&id, &at, label, &event.params)
+            .map_err(ApiError::pm)?;
+        accepted += 1;
+    }
+    Ok(Json(json!({ "accepted": accepted })))
+}
+
+fn job_agent_url(state: &AppState, id: &str) -> Option<String> {
+    let job = state.store.get_job(id).ok()?;
+    if !job.agent_url.trim().is_empty() {
+        return Some(job.agent_url);
+    }
+    if job.protection_id.is_empty() {
+        return None;
+    }
+    let protection = state.store.get_protection(&job.protection_id).ok()?;
+    let host = state.store.get_host(&protection.host_id).ok()?;
+    (!host.agent_url.trim().is_empty()).then_some(host.agent_url)
+}
+
+fn format_errors(errors: &[String]) -> String {
+    if errors.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", errors.join("; "))
+    }
+}
+
+async fn get_job_live(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -970,30 +1200,49 @@ async fn get_job_live(
     if let Some(token) = &state.protect_server_token {
         request = request.bearer_auth(token);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|err| ApiError::bad_gateway(format!("ProtectServer task request failed: {err}")))?;
-    if !response.status().is_success() {
-        return Err(ApiError::bad_gateway(format!(
-            "ProtectServer returned {} for task",
-            response.status()
-        )));
+    let server_result = async {
+        let response = request.send().await.map_err(|err| {
+            ApiError::bad_gateway(format!("ProtectServer task request failed: {err}"))
+        })?;
+        if !response.status().is_success() {
+            return Err(ApiError::bad_gateway(format!(
+                "ProtectServer returned {} for task",
+                response.status()
+            )));
+        }
+        let envelope: RpcEnvelope = response.json().await.map_err(|err| {
+            ApiError::bad_gateway(format!("invalid ProtectServer response: {err}"))
+        })?;
+        if let Some(error) = envelope.error {
+            return Err(ApiError::bad_gateway(format!(
+                "ProtectServer error {}: {}",
+                error.code, error.message
+            )));
+        }
+        envelope
+            .result
+            .ok_or_else(|| ApiError::bad_gateway("ProtectServer response has no result"))
     }
-    let envelope: RpcEnvelope = response
-        .json()
-        .await
-        .map_err(|err| ApiError::bad_gateway(format!("invalid ProtectServer response: {err}")))?;
-    if let Some(error) = envelope.error {
-        return Err(ApiError::bad_gateway(format!(
-            "ProtectServer error {}: {}",
-            error.code, error.message
-        )));
+    .await;
+    if server_result.is_ok() {
+        return server_result.map(Json);
     }
-    envelope
-        .result
-        .map(Json)
-        .ok_or_else(|| ApiError::bad_gateway("ProtectServer response has no result"))
+
+    if let Some(agent_url) = job_agent_url(&state, &id) {
+        let response = state
+            .agent_http
+            .get(format!("{agent_url}/tasks/{id}"))
+            .send()
+            .await
+            .map_err(|err| ApiError::bad_gateway(format!("agent task request failed: {err}")))?;
+        if response.status().is_success() {
+            let value = response.json::<Value>().await.map_err(|err| {
+                ApiError::bad_gateway(format!("invalid agent task response: {err}"))
+            })?;
+            return Ok(Json(value));
+        }
+    }
+    server_result.map(Json)
 }
 
 async fn create_sla(
@@ -1094,7 +1343,7 @@ async fn submit_backup(state: &AppState, protection: &Protection) -> Result<Valu
     let spec = BackupTaskSpec {
         source: protection.source.clone(),
         target: protection.target.clone(),
-        agent_url: Some(host.agent_url),
+        agent_url: Some(host.agent_url.clone()),
         protection_id: Some(protection.id.clone()),
         retention_secs: protection.retention_secs,
         format: match protection.format.as_str() {
@@ -1103,16 +1352,30 @@ async fn submit_backup(state: &AppState, protection: &Protection) -> Result<Valu
         },
         ..BackupTaskSpec::default()
     };
-    submit_backup_spec(state, spec, &protection.id, "").await
+    submit_backup_spec(state, spec, &protection.id, "", &host.agent_url).await
 }
 
 async fn submit_backup_spec(
     state: &AppState,
-    spec: BackupTaskSpec,
+    mut spec: BackupTaskSpec,
     protection_id: &str,
     group_id: &str,
+    agent_url: &str,
 ) -> Result<Value, String> {
     let source = spec.source.clone();
+    let format = match spec.format {
+        BackupFormatArg::Common => "common",
+        BackupFormatArg::Aggregated => "aggregated",
+    };
+    let copy_type = if spec.incremental_base.is_some() {
+        "incremental"
+    } else {
+        "full"
+    };
+    spec.event_callback = Some(EventCallback {
+        url: format!("{}/internal/pm/jobs", state.public_url),
+        token: state.event_token.clone(),
+    });
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -1150,11 +1413,14 @@ async fn submit_backup_spec(
         serde_json::from_value(result.clone()).map_err(|err| err.to_string())?;
     state
         .store
-        .record_job_with_meta(
+        .record_job_with_details(
             &created.uuid,
             protection_id,
             group_id,
             &source,
+            agent_url,
+            format,
+            copy_type,
             "backup",
             "starting",
         )

@@ -11,6 +11,13 @@ pub struct Host {
     pub address: String,
     pub agent_url: String,
     pub status: String,
+    pub hostname: String,
+    pub os: String,
+    pub os_version: String,
+    pub arch: String,
+    pub cpu_model: String,
+    pub cpu_count: u32,
+    pub memory_bytes: u64,
     pub created_at_unix: u64,
 }
 
@@ -113,11 +120,23 @@ pub struct JobRecord {
     pub protection_id: String,
     pub group_id: String,
     pub source: String,
+    pub agent_url: String,
+    pub format: String,
+    pub copy_type: String,
     pub kind: String,
     pub state: String,
     pub message: String,
     pub created_at_unix: u64,
     pub updated_at_unix: u64,
+}
+
+/// A structured, user-facing event reported by an Agent for a job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobEvent {
+    pub seq: i64,
+    pub at: String,
+    pub label: String,
+    pub params: serde_json::Value,
 }
 
 fn default_true() -> bool {

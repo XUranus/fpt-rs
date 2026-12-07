@@ -129,6 +129,8 @@ pub struct ScanConfig {
     pub path_filters: Option<ScanPathFilterSet>,
     /// Cooperative cancellation token.
     pub cancel: crate::cancel::CancelToken,
+    /// Optional structured progress event hook.
+    pub events: Option<crate::job::progress::TaskEventHook>,
 }
 
 impl Default for ScanConfig {
@@ -151,6 +153,7 @@ impl Default for ScanConfig {
             retry_policy: RetryPolicy::default(),
             path_filters: None,
             cancel: crate::cancel::CancelToken::default(),
+            events: None,
         }
     }
 }
@@ -207,7 +210,7 @@ impl<'a> ScanJob<'a> {
             .clone();
 
         let scanner = LocalFileScanner::new(source_path, self.scanner_config());
-        Ok(scanner.scan()?)
+        Ok(scanner.scan_with_events(self.config.events.as_ref())?)
     }
 
     /// Run the scan via an [`NfsFileScanner`] (blocking; creates Tokio runtime internally).

@@ -18,11 +18,28 @@ export type Host = {
   address: string
   agent_url: string
   status: string
+  hostname: string
+  os: string
+  os_version: string
+  arch: string
+  cpu_model: string
+  cpu_count: number
+  memory_bytes: number
   created_at_unix: number
 }
 
 export type CreateHost = Pick<Host, 'name' | 'address' | 'agent_url'>
 export type UpdateHost = Partial<CreateHost>
+
+export type AgentSystemInfo = {
+  hostname: string
+  os: string
+  os_version: string
+  arch: string
+  cpu_model: string
+  cpu_count: number
+  memory_bytes: number
+}
 
 export type AgentCheck = {
   ok: boolean
@@ -30,6 +47,7 @@ export type AgentCheck = {
   latency_ms: number
   tasks: number | null
   error: string | null
+  system?: AgentSystemInfo | null
 }
 
 export type SystemInfo = {
@@ -104,11 +122,21 @@ export type JobRecord = {
   protection_id: string
   group_id: string
   source: string
+  agent_url: string
+  format: string
+  copy_type: string
   kind: string
   state: string
   message: string
   created_at_unix: number
   updated_at_unix: number
+}
+
+export type JobEvent = {
+  seq: number
+  at: string
+  label: string
+  params: Record<string, unknown>
 }
 
 export type User = SessionUser & {

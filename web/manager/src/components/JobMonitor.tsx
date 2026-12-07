@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import Alert from '@mui/material/Alert'
+import { useEffect, useState } from 'react'
 import Box from '@mui/material/Box'
 import Chip from '@mui/material/Chip'
 import LinearProgress from '@mui/material/LinearProgress'
@@ -9,34 +8,12 @@ import CheckCircleIcon from '@mui/icons-material/CheckCircle'
 import CircleOutlinedIcon from '@mui/icons-material/CircleOutlined'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
-import type { JobRecord, TaskSnapshot } from '../api/types'
-import { formatUnix } from '../utils'
+import type { JobEvent, JobRecord, TaskSnapshot } from '../api/types'
 import { StatusChip } from './StatusChip'
 
 const terminal = new Set(['completed', 'failed', 'killed', 'stopped'])
 const active = new Set(['created', 'starting', 'running', 'stopping'])
 const phaseProgress = [0, 12, 32, 78, 94]
-
-function phaseFromLogs(logs: string) {
-  const matches = [...logs.matchAll(/===\s*Phase\s+(\d)[^=]*===/g)]
-  if (matches.length === 0) return 0
-  return Number(matches[matches.length - 1][1])
-}
-
-function statsFromLogs(logs: string) {
-  let files = 0
-  let bytes = 0
-  let failed = 0
-  let subtasks = 0
-  for (const match of logs.matchAll(/complete:\s*(\d+)\s+files,\s*(\d+)\s+bytes,\s*(\d+)\s+dirs,\s*(\d+)\s+failed/g)) {
-    files += Number(match[1])
-    bytes += Number(match[2])
-    failed += Number(match[4])
-    subtasks += 1
-  }
-  const started = [...logs.matchAll(/Subtask .* starting/g)].length
-  return { files, bytes, failed, subtasks: Math.max(subtasks, started) }
-}
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
@@ -45,29 +22,52 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
+function eventTime(at: string) {
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return at
+  return date.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function eventNumber(value: unknown) {
+  return typeof value === 'number' ? value : Number(value ?? 0) || 0
+}
+
+function eventShape(event: JobEvent) {
+  const params = event.params ?? {}
+  return {
+    source: String(params.source ?? ''),
+    target: String(params.target ?? ''),
+    format: String(params.format ?? ''),
+    copy_uuid: String(params.copy_uuid ?? ''),
+    copy_name: String(params.copy_name ?? ''),
+    message: String(params.message ?? ''),
+    files: eventNumber(params.files),
+    dirs: eventNumber(params.dirs),
+    bytes: formatBytes(eventNumber(params.bytes)),
+    failed_files: eventNumber(params.failed_files),
+    failed_dirs: eventNumber(params.failed_dirs),
+    subtasks: eventNumber(params.subtasks),
+    subtasks_ok: eventNumber(params.subtasks_ok),
+    subtasks_failed: eventNumber(params.subtasks_failed),
+  }
+}
+
 export function JobMonitor({ job }: { job: JobRecord }) {
   const { t } = useTranslation()
-  const [logs, setLogs] = useState('')
+  const [events, setEvents] = useState<JobEvent[]>([])
   const [live, setLive] = useState<TaskSnapshot | null>(null)
-  const [logError, setLogError] = useState<string | null>(null)
-  const logRef = useRef<HTMLPreElement | null>(null)
   const isActive = active.has(job.state)
 
   useEffect(() => {
     let cancelled = false
     const load = async () => {
-      try {
-        const [text, snapshot] = await Promise.all([
-          api.getJobLogs(job.id),
-          api.getJobLive(job.id).catch(() => null),
-        ])
-        if (!cancelled) {
-          setLogs(text)
-          setLive(snapshot)
-          setLogError(null)
-        }
-      } catch (err) {
-        if (!cancelled) setLogError(err instanceof Error ? err.message : String(err))
+      const [snapshot, jobEvents] = await Promise.all([
+        api.getJobLive(job.id).catch(() => null),
+        api.getJobEvents(job.id).catch(() => [] as JobEvent[]),
+      ])
+      if (!cancelled) {
+        setLive(snapshot)
+        setEvents(jobEvents)
       }
     }
     void load()
@@ -78,28 +78,20 @@ export function JobMonitor({ job }: { job: JobRecord }) {
     }
   }, [job.id, isActive])
 
-  useEffect(() => {
-    if (logRef.current && isActive) {
-      logRef.current.scrollTop = logRef.current.scrollHeight
-    }
-  }, [logs, isActive])
-
-  const phase = phaseFromLogs(logs)
+  const phase = events.some((event) => event.label === 'backup_started') ? 3 : events.some((event) => event.label === 'scan_started') ? 2 : events.length > 0 ? 1 : 0
   const terminalState = terminal.has(job.state)
   const progress = terminalState ? 100 : phaseProgress[Math.min(phase, 4)] || (isActive ? 6 : 0)
-  const parsed = useMemo(() => statsFromLogs(logs), [logs])
   const liveStats = live?.stats.type === 'transfer' ? live.stats : null
-  const files = liveStats?.total_files ?? parsed.files
-  const bytes = liveStats?.total_bytes ?? parsed.bytes
-  const failed = liveStats?.failed_files ?? parsed.failed
-  const subtasks = liveStats?.subtasks_ok ?? parsed.subtasks
+  const files = liveStats?.total_files ?? 0
+  const bytes = liveStats?.total_bytes ?? 0
+  const failed = liveStats?.failed_files ?? 0
+  const subtasks = liveStats?.subtasks_ok ?? 0
   const phases = [
     t('jobs.phasePrereq'),
     t('jobs.phaseScan'),
     t('jobs.phaseSubtasks'),
     t('jobs.phasePost'),
   ]
-  const visibleLogs = logs.split('\n').slice(-900).join('\n')
 
   return (
     <Stack spacing={2}>
@@ -162,35 +154,72 @@ export function JobMonitor({ job }: { job: JobRecord }) {
 
       <Box>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
-          <Typography fontWeight={700}>{t('jobs.log')}</Typography>
-          {live?.started_at && (
-            <Typography variant="caption" color="text.secondary">
-              {formatUnix(Math.floor(Date.parse(live.started_at) / 1000))}
-            </Typography>
-          )}
+          <Typography fontWeight={700}>{t('jobs.events')}</Typography>
+          <Typography variant="caption" color="text.secondary">
+            {events.length ? t('jobs.eventsCount', { count: events.length }) : ''}
+          </Typography>
         </Box>
-        {logError && <Alert severity="error" sx={{ mb: 1 }}>{logError}</Alert>}
-        <Box
-          component="pre"
-          ref={logRef}
-          sx={{
-            m: 0,
-            p: 1.5,
-            minHeight: 180,
-            maxHeight: 360,
-            overflow: 'auto',
-            borderRadius: 2,
-            bgcolor: '#07101d',
-            color: '#a7f3d0',
-            fontSize: 11.5,
-            lineHeight: 1.55,
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-          }}
-        >
-          {visibleLogs || t('jobs.noLogs')}
-        </Box>
+        {events.length === 0 ? (
+          <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
+            {t('jobs.noEvents')}
+          </Typography>
+        ) : (
+          <Stack
+            spacing={0}
+            sx={{
+              border: 1,
+              borderColor: 'divider',
+              borderRadius: 2,
+              maxHeight: 320,
+              overflow: 'auto',
+              px: 1.5,
+              py: 1,
+            }}
+          >
+            {events.map((event) => {
+              const values = eventShape(event)
+              const failed = event.label.includes('failed')
+              const completed = event.label.includes('completed')
+              return (
+                <Box
+                  key={event.seq}
+                  sx={{
+                    display: 'grid',
+                    gridTemplateColumns: '76px 18px minmax(0, 1fr)',
+                    alignItems: 'start',
+                    py: 0.65,
+                  }}
+                >
+                  <Typography variant="caption" color="text.secondary" sx={{ pt: 0.15 }}>
+                    {eventTime(event.at)}
+                  </Typography>
+                  <Box sx={{ display: 'flex', justifyContent: 'center', pt: 0.55 }}>
+                    <Box
+                      sx={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        bgcolor: failed ? 'error.main' : completed ? 'success.main' : 'primary.main',
+                      }}
+                    />
+                  </Box>
+                  <Typography
+                    variant="body2"
+                    color={failed ? 'error.main' : 'text.primary'}
+                    sx={{ lineHeight: 1.55 }}
+                  >
+                    {t(`jobs.eventLabels.${event.label}`, {
+                      defaultValue: event.label,
+                      ...values,
+                    })}
+                  </Typography>
+                </Box>
+              )
+            })}
+          </Stack>
+        )}
       </Box>
+
     </Stack>
   )
 }

@@ -11,7 +11,7 @@ use crate::cancel::CancelToken;
 use crate::failure::{failure_file_path, FailureLogConfig, FailureLogFormat};
 use crate::job::{
     BackupJobConfig, BackupRestoreJob, DataLocation, FileBackupJob, FileRestoreJob,
-    RestoreJobConfig, ScanConfig, TempRepoConfig,
+    RestoreJobConfig, ScanConfig, TaskEventHook, TempRepoConfig,
 };
 use crate::local::Scanner;
 use crate::scanner::ScanOption;
@@ -19,17 +19,15 @@ use crate::scanner::ScanOption;
 pub fn run_request(
     request: &TaskRequest,
     cancel: &CancelToken,
+    events: Option<&TaskEventHook>,
 ) -> Result<TaskStats, Box<dyn std::error::Error>> {
-    match request {
-        TaskRequest::Scan(spec) => run_scan_task(spec, cancel),
-        TaskRequest::Backup(spec) => run_backup_task(spec, cancel),
-        TaskRequest::Restore(spec) => run_restore_task(spec, cancel),
-    }
+    crate::agent::plugin::PluginRegistry::with_builtins().run(request, cancel, events)
 }
 
 pub fn run_scan_task(
     spec: &ScanTaskSpec,
     cancel: &CancelToken,
+    events: Option<&TaskEventHook>,
 ) -> Result<TaskStats, Box<dyn std::error::Error>> {
     let location = parse_data_location(
         &spec.source,
@@ -88,13 +86,40 @@ pub fn run_scan_task(
             let mut scanner = Scanner::new(scan_option);
             scanner.enqueue_path(path)?;
             let running = scanner.start()?;
+            let mut last_emit = std::time::Instant::now();
             while !running.complete() {
+                if let Some(hook) = events {
+                    if last_emit.elapsed() >= Duration::from_secs(2) {
+                        let progress = running.stats();
+                        hook.emit(
+                            "scan_progress",
+                            serde_json::json!({
+                                "files": progress.tot_files,
+                                "dirs": progress.tot_dirs,
+                                "bytes": progress.tot_size,
+                            }),
+                        );
+                        last_emit = std::time::Instant::now();
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(200));
             }
             let snap = running.stats();
             running.wait();
             if cancel.is_cancelled() {
                 return Err("task cancelled".into());
+            }
+            if let Some(hook) = events {
+                hook.emit(
+                    "scan_completed",
+                    serde_json::json!({
+                        "files": snap.tot_files,
+                        "dirs": snap.tot_dirs,
+                        "bytes": snap.tot_size,
+                        "failed_files": snap.failed_files,
+                        "failed_dirs": snap.failed_dirs,
+                    }),
+                );
             }
             Ok(TaskStats::Scan {
                 total_files: snap.tot_files,
@@ -142,6 +167,7 @@ pub fn run_scan_task(
 pub fn run_backup_task(
     spec: &BackupTaskSpec,
     _cancel: &CancelToken,
+    events: Option<&TaskEventHook>,
 ) -> Result<TaskStats, Box<dyn std::error::Error>> {
     let source = parse_data_location(
         &spec.source,
@@ -191,6 +217,7 @@ pub fn run_backup_task(
         retry_policy,
         path_filters: spec.scan_filters.compile()?,
         cancel: _cancel.clone(),
+        events: events.cloned(),
     };
     let config = BackupJobConfig {
         source,
@@ -228,6 +255,7 @@ pub fn run_backup_task(
         cancel: _cancel.clone(),
         io_mode: spec.io_mode,
         special_file_policy: spec.special_file_policy,
+        events: events.cloned(),
     };
     let result = FileBackupJob::new(config).run()?;
     Ok(TaskStats::Transfer {

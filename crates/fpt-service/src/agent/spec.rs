@@ -192,6 +192,8 @@ pub struct ScanTaskSpec {
     #[serde(default)]
     pub retry: RetryPolicySpec,
     #[serde(default)]
+    pub event_callback: Option<EventCallback>,
+    #[serde(default)]
     pub verbose: u8,
 }
 
@@ -291,6 +293,8 @@ pub struct BackupTaskSpec {
     #[serde(default)]
     pub retry: RetryPolicySpec,
     #[serde(default)]
+    pub event_callback: Option<EventCallback>,
+    #[serde(default)]
     pub verbose: u8,
 }
 
@@ -329,6 +333,7 @@ impl Default for BackupTaskSpec {
             buffer_size_kb: default_buffer_size_kb(),
             failure_log_format: None,
             retry: RetryPolicySpec::default(),
+            event_callback: None,
             verbose: 0,
         }
     }
@@ -402,6 +407,8 @@ pub struct RestoreTaskSpec {
     #[serde(default)]
     pub nfs_gid: Option<u32>,
     #[serde(default)]
+    pub event_callback: Option<EventCallback>,
+    #[serde(default)]
     pub verbose: u8,
 }
 
@@ -429,12 +436,58 @@ impl TaskRequest {
             Self::Restore(spec) => spec.verbose,
         }
     }
+
+    pub fn event_callback(&self) -> Option<&EventCallback> {
+        match self {
+            Self::Scan(spec) => spec.event_callback.as_ref(),
+            Self::Backup(spec) => spec.event_callback.as_ref(),
+            Self::Restore(spec) => spec.event_callback.as_ref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskEnvelope {
     pub uuid: String,
     pub request: TaskRequest,
+}
+
+/// Where an Agent should POST structured job events.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventCallback {
+    /// ProtectManager base URL, e.g. `http://127.0.0.1:3920/internal/pm/jobs`.
+    pub url: String,
+    /// Shared internal token used by ProtectManager to authenticate Agent events.
+    pub token: String,
+}
+
+/// Hardware and operating-system information reported by an Agent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentSystemInfo {
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub os_version: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub cpu_model: String,
+    #[serde(default)]
+    pub cpu_count: u32,
+    #[serde(default)]
+    pub memory_bytes: u64,
+}
+
+/// One structured event emitted by an Agent task.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskEvent {
+    #[serde(default)]
+    pub at: String,
+    pub label: String,
+    #[serde(default)]
+    pub params: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

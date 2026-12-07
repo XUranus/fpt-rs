@@ -433,24 +433,38 @@ fn record_task_job(state: &AppState, snapshot: &TaskStatusSnapshot) {
     let Some(pm) = state.config.pm.as_ref() else {
         return;
     };
-    let (kind, protection_id, source) = match &snapshot.request {
+    let (kind, protection_id, source, format, copy_type) = match &snapshot.request {
         TaskRequest::Backup(spec) => (
             "backup",
             spec.protection_id.clone().unwrap_or_default(),
             spec.source.clone(),
+            match spec.format {
+                crate::agent::BackupFormatArg::Common => "common",
+                crate::agent::BackupFormatArg::Aggregated => "aggregated",
+            },
+            if spec.incremental_base.is_some() {
+                "incremental"
+            } else {
+                "full"
+            },
         ),
         TaskRequest::Restore(spec) => (
             "restore",
             spec.protection_id.clone().unwrap_or_default(),
             spec.copy_source.clone(),
+            "",
+            "",
         ),
         TaskRequest::Scan(_) => return,
     };
-    if let Err(err) = pm.record_job_with_meta(
+    if let Err(err) = pm.record_job_with_details(
         &snapshot.uuid,
         &protection_id,
         "",
         &source,
+        "",
+        format,
+        copy_type,
         kind,
         task_state_name(snapshot.state),
     ) {

@@ -14,10 +14,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::agent::spec::AgentSystemInfo;
 use crate::auth::Role;
 use crate::protect_manager::model::{
-    CreateHost, CreateProtection, CreateSla, CreateUser, Host, JobRecord, Protection, Sla,
-    UpdateHost, UpdateProtection, UpdateSla, UpdateUser, User,
+    CreateHost, CreateProtection, CreateSla, CreateUser, Host, JobEvent, JobRecord, Protection,
+    Sla, UpdateHost, UpdateProtection, UpdateSla, UpdateUser, User,
 };
 use crate::protect_manager::validation::{
     normalize_host, normalize_protection, validate_agent_url, validate_sla_interval,
@@ -85,6 +86,13 @@ impl PmStore {
                 address TEXT NOT NULL DEFAULT '',
                 agent_url TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'unknown',
+                hostname TEXT NOT NULL DEFAULT '',
+                os TEXT NOT NULL DEFAULT '',
+                os_version TEXT NOT NULL DEFAULT '',
+                arch TEXT NOT NULL DEFAULT '',
+                cpu_model TEXT NOT NULL DEFAULT '',
+                cpu_count INTEGER NOT NULL DEFAULT 0,
+                memory_bytes INTEGER NOT NULL DEFAULT 0,
                 created_at_unix INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS protections (
@@ -112,12 +120,23 @@ impl PmStore {
                 protection_id TEXT NOT NULL DEFAULT '',
                 group_id TEXT NOT NULL DEFAULT '',
                 source TEXT NOT NULL DEFAULT '',
+                agent_url TEXT NOT NULL DEFAULT '',
+                format TEXT NOT NULL DEFAULT '',
+                copy_type TEXT NOT NULL DEFAULT '',
                 kind TEXT NOT NULL,
                 state TEXT NOT NULL,
                 message TEXT NOT NULL DEFAULT '',
                 created_at_unix INTEGER NOT NULL,
                 updated_at_unix INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS job_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                at TEXT NOT NULL,
+                label TEXT NOT NULL,
+                params_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS job_events_job_id ON job_events(job_id, seq);
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -136,6 +155,7 @@ impl PmStore {
             CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions(user_id);
             "#,
         )?;
+        ensure_hosts_columns(&conn)?;
         ensure_jobs_columns(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -157,17 +177,32 @@ impl PmStore {
             address,
             agent_url,
             status: "registered".to_string(),
+            hostname: String::new(),
+            os: String::new(),
+            os_version: String::new(),
+            arch: String::new(),
+            cpu_model: String::new(),
+            cpu_count: 0,
+            memory_bytes: 0,
             created_at_unix: now_unix(),
         };
         self.lock().execute(
-            "INSERT INTO hosts (id,name,address,agent_url,status,created_at_unix)
-             VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO hosts (id,name,address,agent_url,status,
+             hostname,os,os_version,arch,cpu_model,cpu_count,memory_bytes,created_at_unix)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![
                 host.id,
                 host.name,
                 host.address,
                 host.agent_url,
                 host.status,
+                host.hostname,
+                host.os,
+                host.os_version,
+                host.arch,
+                host.cpu_model,
+                host.cpu_count as i64,
+                host.memory_bytes as i64,
                 host.created_at_unix as i64
             ],
         )?;
@@ -218,6 +253,43 @@ impl PmStore {
         self.get_host(id)
     }
 
+    pub fn set_host_probe(
+        &self,
+        id: &str,
+        status: &str,
+        system: &AgentSystemInfo,
+    ) -> Result<Host, PmError> {
+        let allowed = [
+            "registered",
+            "online",
+            "offline",
+            "unreachable",
+            "unconfigured",
+        ];
+        if !allowed.contains(&status) {
+            return Err(PmError::Invalid(format!("invalid host status: {status}")));
+        }
+        let changed = self.lock().execute(
+            "UPDATE hosts SET status=?2,hostname=?3,os=?4,os_version=?5,arch=?6,
+             cpu_model=?7,cpu_count=?8,memory_bytes=?9 WHERE id=?1",
+            params![
+                id,
+                status,
+                system.hostname,
+                system.os,
+                system.os_version,
+                system.arch,
+                system.cpu_model,
+                system.cpu_count as i64,
+                system.memory_bytes as i64
+            ],
+        )?;
+        if changed == 0 {
+            return Err(PmError::NotFound(format!("host {id}")));
+        }
+        self.get_host(id)
+    }
+
     pub fn normalize_agent_url(&self, agent_url: &str) -> Result<String, PmError> {
         validate_agent_url(agent_url)
     }
@@ -244,36 +316,22 @@ impl PmStore {
     pub fn list_hosts(&self) -> Result<Vec<Host>, PmError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id,name,address,agent_url,status,created_at_unix FROM hosts ORDER BY created_at_unix",
+            "SELECT id,name,address,agent_url,status,hostname,os,os_version,arch,
+             cpu_model,cpu_count,memory_bytes,created_at_unix
+             FROM hosts ORDER BY created_at_unix",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(Host {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                address: row.get(2)?,
-                agent_url: row.get(3)?,
-                status: row.get(4)?,
-                created_at_unix: row.get::<_, i64>(5)? as u64,
-            })
-        })?;
+        let rows = stmt.query_map([], map_host)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn get_host(&self, id: &str) -> Result<Host, PmError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id,name,address,agent_url,status,created_at_unix FROM hosts WHERE id=?1",
+            "SELECT id,name,address,agent_url,status,hostname,os,os_version,arch,
+             cpu_model,cpu_count,memory_bytes,created_at_unix
+             FROM hosts WHERE id=?1",
             params![id],
-            |row| {
-                Ok(Host {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    address: row.get(2)?,
-                    agent_url: row.get(3)?,
-                    status: row.get(4)?,
-                    created_at_unix: row.get::<_, i64>(5)? as u64,
-                })
-            },
+            map_host,
         )
         .optional()?
         .ok_or_else(|| PmError::NotFound(format!("host {id}")))
@@ -580,25 +638,102 @@ impl PmStore {
         kind: &str,
         state: &str,
     ) -> Result<(), PmError> {
+        self.record_job_with_context(id, protection_id, group_id, source, "", kind, state)
+    }
+
+    pub fn record_job_with_context(
+        &self,
+        id: &str,
+        protection_id: &str,
+        group_id: &str,
+        source: &str,
+        agent_url: &str,
+        kind: &str,
+        state: &str,
+    ) -> Result<(), PmError> {
+        self.record_job_with_details(
+            id,
+            protection_id,
+            group_id,
+            source,
+            agent_url,
+            "",
+            "",
+            kind,
+            state,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_job_with_details(
+        &self,
+        id: &str,
+        protection_id: &str,
+        group_id: &str,
+        source: &str,
+        agent_url: &str,
+        format: &str,
+        copy_type: &str,
+        kind: &str,
+        state: &str,
+    ) -> Result<(), PmError> {
         let now = now_unix();
         self.lock().execute(
             "INSERT INTO jobs
-             (id,protection_id,group_id,source,kind,state,message,created_at_unix,updated_at_unix)
-             VALUES (?1,?2,?3,?4,?5,?6,'',?7,?7)
+             (id,protection_id,group_id,source,agent_url,format,copy_type,kind,state,message,created_at_unix,updated_at_unix)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'',?10,?10)
              ON CONFLICT(id) DO UPDATE SET state=excluded.state,
              protection_id=excluded.protection_id, group_id=excluded.group_id,
-             source=excluded.source, updated_at_unix=excluded.updated_at_unix",
+             source=excluded.source, agent_url=excluded.agent_url,
+             format=excluded.format, copy_type=excluded.copy_type,
+             updated_at_unix=excluded.updated_at_unix",
             params![
                 id,
                 protection_id,
                 group_id,
                 source,
+                agent_url,
+                format,
+                copy_type,
                 kind,
                 state,
                 now as i64
             ],
         )?;
         Ok(())
+    }
+
+    pub fn append_job_event(
+        &self,
+        job_id: &str,
+        at: &str,
+        label: &str,
+        params: &serde_json::Value,
+    ) -> Result<(), PmError> {
+        let params_json = serde_json::to_string(params)
+            .map_err(|err| PmError::Invalid(format!("event params: {err}")))?;
+        self.lock().execute(
+            "INSERT INTO job_events (job_id,at,label,params_json) VALUES (?1,?2,?3,?4)",
+            params![job_id, at, label, params_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_job_events(&self, job_id: &str) -> Result<Vec<JobEvent>, PmError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT seq,at,label,params_json FROM job_events WHERE job_id=?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![job_id], |row| {
+            let params_json: String = row.get(3)?;
+            Ok(JobEvent {
+                seq: row.get(0)?,
+                at: row.get(1)?,
+                label: row.get(2)?,
+                params: serde_json::from_str(&params_json).unwrap_or(serde_json::Value::Null),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn update_job(&self, id: &str, state: &str, message: &str) -> Result<(), PmError> {
@@ -613,7 +748,7 @@ impl PmStore {
     pub fn list_jobs(&self) -> Result<Vec<JobRecord>, PmError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id,protection_id,group_id,source,kind,state,message,created_at_unix,updated_at_unix
+            "SELECT id,protection_id,group_id,source,agent_url,format,copy_type,kind,state,message,created_at_unix,updated_at_unix
              FROM jobs ORDER BY created_at_unix DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -622,11 +757,14 @@ impl PmStore {
                 protection_id: row.get(1)?,
                 group_id: row.get(2)?,
                 source: row.get(3)?,
-                kind: row.get(4)?,
-                state: row.get(5)?,
-                message: row.get(6)?,
-                created_at_unix: row.get::<_, i64>(7)? as u64,
-                updated_at_unix: row.get::<_, i64>(8)? as u64,
+                agent_url: row.get(4)?,
+                format: row.get(5)?,
+                copy_type: row.get(6)?,
+                kind: row.get(7)?,
+                state: row.get(8)?,
+                message: row.get(9)?,
+                created_at_unix: row.get::<_, i64>(10)? as u64,
+                updated_at_unix: row.get::<_, i64>(11)? as u64,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -635,7 +773,7 @@ impl PmStore {
     pub fn get_job(&self, id: &str) -> Result<JobRecord, PmError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id,protection_id,group_id,source,kind,state,message,created_at_unix,updated_at_unix
+            "SELECT id,protection_id,group_id,source,agent_url,format,copy_type,kind,state,message,created_at_unix,updated_at_unix
              FROM jobs WHERE id=?1",
             params![id],
             |row| {
@@ -644,11 +782,14 @@ impl PmStore {
                     protection_id: row.get(1)?,
                     group_id: row.get(2)?,
                     source: row.get(3)?,
-                    kind: row.get(4)?,
-                    state: row.get(5)?,
-                    message: row.get(6)?,
-                    created_at_unix: row.get::<_, i64>(7)? as u64,
-                    updated_at_unix: row.get::<_, i64>(8)? as u64,
+                    agent_url: row.get(4)?,
+                    format: row.get(5)?,
+                    copy_type: row.get(6)?,
+                    kind: row.get(7)?,
+                    state: row.get(8)?,
+                    message: row.get(9)?,
+                    created_at_unix: row.get::<_, i64>(10)? as u64,
+                    updated_at_unix: row.get::<_, i64>(11)? as u64,
                 })
             },
         )
@@ -989,6 +1130,54 @@ fn ensure_jobs_columns(conn: &Connection) -> Result<(), PmError> {
     if !columns.iter().any(|name| name == "source") {
         conn.execute_batch("ALTER TABLE jobs ADD COLUMN source TEXT NOT NULL DEFAULT ''")?;
     }
+    if !columns.iter().any(|name| name == "agent_url") {
+        conn.execute_batch("ALTER TABLE jobs ADD COLUMN agent_url TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !columns.iter().any(|name| name == "format") {
+        conn.execute_batch("ALTER TABLE jobs ADD COLUMN format TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !columns.iter().any(|name| name == "copy_type") {
+        conn.execute_batch("ALTER TABLE jobs ADD COLUMN copy_type TEXT NOT NULL DEFAULT ''")?;
+    }
+    Ok(())
+}
+
+fn map_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<Host> {
+    Ok(Host {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        address: row.get(2)?,
+        agent_url: row.get(3)?,
+        status: row.get(4)?,
+        hostname: row.get(5)?,
+        os: row.get(6)?,
+        os_version: row.get(7)?,
+        arch: row.get(8)?,
+        cpu_model: row.get(9)?,
+        cpu_count: row.get::<_, i64>(10)? as u32,
+        memory_bytes: row.get::<_, i64>(11)? as u64,
+        created_at_unix: row.get::<_, i64>(12)? as u64,
+    })
+}
+
+fn ensure_hosts_columns(conn: &Connection) -> Result<(), PmError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(hosts)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (name, definition) in [
+        ("hostname", "TEXT NOT NULL DEFAULT ''"),
+        ("os", "TEXT NOT NULL DEFAULT ''"),
+        ("os_version", "TEXT NOT NULL DEFAULT ''"),
+        ("arch", "TEXT NOT NULL DEFAULT ''"),
+        ("cpu_model", "TEXT NOT NULL DEFAULT ''"),
+        ("cpu_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("memory_bytes", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !columns.iter().any(|column| column == name) {
+            conn.execute_batch(&format!("ALTER TABLE hosts ADD COLUMN {name} {definition}"))?;
+        }
+    }
     Ok(())
 }
 
@@ -1082,6 +1271,43 @@ mod tests {
         let job = pm.get_job("job-1").unwrap();
         assert_eq!(job.state, "completed");
         assert_eq!(job.message, "done");
+    }
+
+    #[test]
+    fn job_events_roundtrip_in_order() {
+        let pm = store();
+        pm.record_job_with_context(
+            "job-1",
+            "prot-1",
+            "",
+            "/data",
+            "http://127.0.0.1:3900",
+            "backup",
+            "running",
+        )
+        .unwrap();
+        pm.append_job_event(
+            "job-1",
+            "2026-12-07T11:00:00Z",
+            "job_started",
+            &serde_json::json!({"source": "/data"}),
+        )
+        .unwrap();
+        pm.append_job_event(
+            "job-1",
+            "2026-12-07T11:01:00Z",
+            "scan_completed",
+            &serde_json::json!({"files": 2}),
+        )
+        .unwrap();
+        let events = pm.list_job_events("job-1").unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].label, "job_started");
+        assert_eq!(events[1].params["files"], 2);
+        assert_eq!(
+            pm.get_job("job-1").unwrap().agent_url,
+            "http://127.0.0.1:3900"
+        );
     }
 
     #[test]

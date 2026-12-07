@@ -279,6 +279,7 @@ fn dispatch_rpc(state: &AppState, request: &RpcRequest) -> Result<Value, (i64, S
         "agent.health" => Ok(json!({
             "status": "ok",
             "tasks": state.scheduler.list().len(),
+            "system": fpt::agent::system::collect(),
         })),
         other => Err((-32601, format!("unknown method: {other}"))),
     }
@@ -380,6 +381,7 @@ async fn get_health(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "status": "ok",
         "tasks": state.scheduler.list().len(),
+        "system": fpt::agent::system::collect(),
     }))
 }
 

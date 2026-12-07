@@ -8,6 +8,7 @@ import type {
   CreateUser,
   AgentCheck,
   Host,
+  JobEvent,
   JobRecord,
   LoginResponse,
   Protection,
@@ -118,7 +119,30 @@ export const api = {
   listJobs: () => request<JobRecord[]>('/pm/jobs'),
   getJob: (id: string) => request<JobRecord>(`/pm/jobs/${id}`),
   getJobLogs: (id: string) => requestText(`/pm/jobs/${id}/logs`),
+  getJobEvents: (id: string) => request<JobEvent[]>(`/pm/jobs/${id}/events`),
   getJobLive: (id: string) => request<TaskSnapshot>(`/pm/jobs/${id}/live`),
+  exportJobLogs: async (ids: string[]) => {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    const token = platform.tokenStore.get()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    const response = await fetch(`${platform.apiBaseUrl}/pm/jobs/export`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ids }),
+    })
+    if (response.status === 401) unauthorizedHandler?.()
+    if (!response.ok) {
+      let message = response.statusText || `HTTP ${response.status}`
+      try {
+        const body = (await response.json()) as { error?: string }
+        if (body.error) message = body.error
+      } catch {
+        // Keep the status text.
+      }
+      throw new ApiError(response.status, message)
+    }
+    return response.blob()
+  },
   browseHost: (hostId: string, path: string) =>
     request<FsListing>(`/pm/hosts/${hostId}/browse?path=${encodeURIComponent(path)}`),
 
