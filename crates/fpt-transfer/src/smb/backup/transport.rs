@@ -137,6 +137,31 @@ impl crate::backup::aio::transport::SourceReader for SmbSource {
                 Ok(unc) => unc,
                 Err(e) => return Err((block, e)),
             };
+            let remaining = block.file_size.saturating_sub(block.src_offset) as usize;
+            let len = remaining.min(clamp_copy_buffer_size(this.buffer_size));
+            let will_be_last = block.src_offset.saturating_add(len as u64) >= block.file_size;
+            if block.src_offset == 0 && will_be_last && len > 0 {
+                let args = smb_client::FileCreateArgs::make_open_existing(
+                    smb_client::FileAccessMask::new().with_generic_read(true),
+                );
+                match this
+                    .pool
+                    .client()
+                    .read_file_compound(&unc, &args, len as u32, 0)
+                    .await
+                {
+                    Ok((data, _file_id)) => {
+                        block.src_offset = data.len() as u64;
+                        block.is_last = true;
+                        block.data = data;
+                        return Ok(block);
+                    }
+                    Err(e) => {
+                        log::debug!("SMB compound read failed for {unc}, falling back: {e}");
+                    }
+                }
+            }
+
             let slot = this.slot_for(&block.src_path).await;
             let mut guard = slot.lock().await;
 

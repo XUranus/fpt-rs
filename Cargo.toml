@@ -56,8 +56,9 @@ required-features = ["smb"]
 debug = true
 
 [patch.crates-io]
-smb = { git = "https://github.com/XUranus/smb-rs", rev = "fe8eb82d30d0e93dca432b64c2c57adb748b19ac" }
+smb = { path = "vendor/smb-rs/crates/smb" }
 
 [workspace]
 members = ["crates/repoclone", "crates/fpt-core", "crates/fpt-scanner", "crates/fpt-transfer", "crates/fpt-service"]
+exclude = ["vendor/smb-rs"]
 resolver = "2"

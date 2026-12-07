@@ -55,7 +55,7 @@
 | local → SMB | 700.86 s | 7.1 MiB/s | 83.6 | 完成 |
 | NFS → local | 30.58 s | 162.6 MiB/s | 1,916.4 | 完成 |
 | NFS → NFS | 126.25 s | 39.4 MiB/s | 464.2 | 完成 |
-| SMB → local | >1500 s | — | — | 超时，已写 3.18 GiB |
+| SMB → local | 234.72 s | 21.2 MiB/s | 249.7 | 完成（SMB2 compound） |
 | NFS → SMB | — | — | — | 未完成 |
 | SMB → NFS | — | — | — | 未完成 |
 | SMB → SMB | — | — | — | 未完成 |
@@ -70,7 +70,7 @@
 | local → SMB | 42.59 s | 116.8 MiB/s | 1,375.9 | 完成 |
 | NFS → local | 28.08 s | 177.1 MiB/s | 2,087.2 | 完成 |
 | NFS → NFS | 60.71 s | 81.9 MiB/s | 965.3 | 完成 |
-| SMB → local | 468.40 s | 10.6 MiB/s | 125.1 | 完成 |
+| SMB → local | 209.26 s | 23.8 MiB/s | 280.0 | 完成（SMB2 compound） |
 | NFS → SMB | — | — | — | 未完成 |
 | SMB → NFS | — | — | — | 未完成 |
 | SMB → SMB | — | — | — | 未完成 |
@@ -120,7 +120,7 @@ qcow2 通过 ProtectServer embedded FSM 分配卷，容器内 `qemu-nbd` + XFS�
 2. **NFS 目标比 NFS 源更慢**：`local→NFS` 普通格式 60.1 MiB/s，而 `NFS→local` 为 162.6 MiB/s；NFS 目标端写入仍是主要瓶颈。
 3. **SMB 普通格式对大量小文件极慢**：`local→SMB` common 仅 7.1 MiB/s、83.6 文件/s，5 GiB 需要约 11.7 分钟。
 4. **聚合格式显著改善 SMB 目标**：同样 `local→SMB`，aggregated 提升到 116.8 MiB/s、42.6 s，约为 common 的 16 倍。
-5. **SMB 源仍是最大瓶颈**：`SMB→local` common 在 1500 s 内只写完 3.18 GiB；aggregated 完成 4.86 GiB 用 468 s（10.6 MiB/s）。原生 SMB 客户端逐文件 open/read/close 是主因。
+5. **SMB 源已通过 SMB2 compound 大幅改善**：`SMB→local` common 从超时（1500 s 仅 3.18 GiB）降到 234.72 s（21.2 MiB/s）；aggregated 从 468.40 s 降到 209.26 s（23.8 MiB/s）。
 6. **聚合恢复写 SMB 的并发预算已修复**：优化前 aggregated 为 1222 s（4.1 MiB/s），第二轮优化后为 211.5 s（23.5 MiB/s），与 common 的 210.8 s 基本持平。
 7. **qcow2 存储开销约为本地目录的 1.5–2 倍**：`local→qcow2` common 204.8 MiB/s，`qcow2→local` common 97.0 MiB/s；聚合恢复本地仍可达 295 MiB/s。
 
@@ -214,9 +214,9 @@ link_count=58600 total=556333.025 ms avg=9.494 ms
 
 ## 7. 下一步优化建议（按收益排序）
 
-1. **优化原生 SMB 小文件读取**
-   - 现状：4K 文件约 83 文件/s，5 万文件需要约 10 分钟。
-   - 方向：批量/流水线 open-read-close；评估按 `file_id` 打开；SMB→SMB 使用 server-side copy；必要时提供 CIFS 挂载快速路径。
+1. **继续缩小 SMB 与 CIFS 的剩余差距**
+   - 现状：compound 后 209 s / 23.8 MiB/s，CIFS 约 161.6 s / 30.8 MiB/s，剩余约 1.3x。
+   - 方向：credit window、lease/oplock、OPEN_BY_FILE_ID、去掉 CREATE contexts、SMB→SMB server-side copy。
 2. **优化 qcow2 → NFS 恢复**
    - 现状：普通格式 50.8 MiB/s，聚合格式已提升到 59.9 MiB/s。
    - 方向：恢复端 NFS 并发与 qcow2 读路径联合调优。
@@ -272,6 +272,30 @@ SMB2 没有“一次读取多个文件”的批量数据操作。每个文件至
 3. SMB→SMB 使用 `srv_copy`（FSCTL_SRV_COPYCHUNK），避免数据进入客户端。
 4. 受控的本地 CIFS 挂载快速路径：当 SMB share 已在本机挂载时，直接走挂载点。
 
+### 8.5 SMB2 compound CREATE+READ+CLOSE 实现
+
+已在 `smb-rs` 本地 fork 实现真正的 SMB2 related-operation compounding：
+
+- 一次 transport send 内串联 `CREATE + READ + CLOSE`，设置 `NextCommand`、8 字节对齐、`SMB2_FLAGS_RELATED_OPERATIONS`。
+- READ/CLOSE 使用 `FileId::FULL`，由服务端替换为 CREATE 返回的 FileId。
+- 每个子请求独立签名，签名包含 `NextCommand` 和 padding。
+- 接收端按 `NextCommand` 拆分 compound response，再按 message id 分发给各 waiter。
+- 修复了 handler 链：Tree → Session → Channel → Connection 都必须转发 `sendo_compound`，否则会退化为逐条发送并返回 `STATUS_FILE_CLOSED`。
+
+smb-rs 本地提交：`bdc59a8`。
+Patched source 已 vendored 到 `vendor/smb-rs/`，FPT 通过 `[patch.crates-io]` 使用。
+
+复测结果：
+
+| 场景 | 优化前 | compound 后 | 提升 |
+|---|---:|---:|---:|
+| `SMB→local` common | >1500 s（3.18 GiB 超时） | 234.72 s / 21.2 MiB/s | 完成 |
+| `SMB→local` aggregated | 468.40 s / 10.6 MiB/s | 209.26 s / 23.8 MiB/s | 2.24x |
+
+与内核 CIFS 公平 `cp -a`（161.6 s / 30.8 MiB/s / 362 文件/s）相比，aggregated 已从 2.8x 差距缩小到约 1.3x；文件/s 从 131 提升到 280。
+
+数据校验：compound 备份恢复正常；`fsdiff --compare-mtime` 检查 58,890 个条目完全一致。
+
 ## 9. 复现
 
 ```bash
@@ -297,6 +321,6 @@ python3 tests/perf/bench_matrix.py \
   --restore-targets local --formats common,aggregated --storage dir
 ```
 
-第二轮/第三轮复测结果 JSON：`tests/perf/results/raw/baseline-smb-restore-r2.jsonl`、`tests/perf/results/raw/qcow2-r2.jsonl`、`tests/perf/results/raw/baseline-nfs-write-r2.jsonl`。
+复测结果 JSON：`tests/perf/results/raw/baseline-smb-restore-r2.jsonl`、`tests/perf/results/raw/qcow2-r2.jsonl`、`tests/perf/results/raw/baseline-nfs-write-r2.jsonl`、`tests/perf/results/raw/smb-compound-r4.jsonl`。
 
 单次结果 JSON 位于 `tests/perf/results/raw/`，完整报告由脚本生成到运行目录 `report.md`。
