@@ -20,6 +20,7 @@ import { PageHeader } from '../components/PageHeader'
 import { StatusChip } from '../components/StatusChip'
 import { ErrorBlock, LoadingBlock } from '../components/Feedback'
 import { TopologyScene } from '../components/dashboard/TopologyScene'
+import { DataCoreScene } from '../components/dashboard/DataCoreScene'
 import { useApiData } from '../hooks/useApiData'
 import { formatRelative, formatUnix } from '../utils'
 import './dashboard-page.css'
@@ -199,18 +200,35 @@ export function DashboardPage() {
             </Box>
           </Box>
 
-          <Box className="hud-grid" sx={{ mt: 2.5 }}>
-            <HudStat label={t('dashboard.hosts')} value={hosts.length} detail={t('dashboard.onlineCount', { count: onlineHosts })} icon={<DnsOutlinedIcon />} />
-            <HudStat label={t('dashboard.protections')} value={protections.length} detail={t('dashboard.enabledProtections', { count: enabled })} icon={<ShieldOutlinedIcon />} />
-            <HudStat label={t('dashboard.schedules')} value={slas.length} icon={<ScheduleOutlinedIcon />} />
-            <HudStat label={t('dashboard.activeJobs')} value={activeJobs.length} icon={<BoltOutlinedIcon />} />
-            <HudStat label={t('dashboard.successRate')} value={successRate} suffix="%" detail={`${successful.length}/${finished.length}`} icon={<CheckCircleOutlinedIcon />} />
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.15fr) minmax(320px, 0.85fr)' },
+              gap: 2,
+              mt: 2.5,
+              alignItems: 'stretch',
+            }}
+          >
+            <DataCoreScene
+              hosts={hosts}
+              protections={protections.length}
+              activeJobs={activeJobs.length}
+              successRate={successRate}
+              mode={mode}
+            />
+            <Box className="hud-grid hud-grid--side">
+              <HudStat label={t('dashboard.hosts')} value={hosts.length} detail={t('dashboard.onlineCount', { count: onlineHosts })} icon={<DnsOutlinedIcon />} />
+              <HudStat label={t('dashboard.protections')} value={protections.length} detail={t('dashboard.enabledProtections', { count: enabled })} icon={<ShieldOutlinedIcon />} />
+              <HudStat label={t('dashboard.schedules')} value={slas.length} icon={<ScheduleOutlinedIcon />} />
+              <HudStat label={t('dashboard.activeJobs')} value={activeJobs.length} icon={<BoltOutlinedIcon />} />
+              <HudStat label={t('dashboard.successRate')} value={successRate} suffix="%" detail={`${successful.length}/${finished.length}`} icon={<CheckCircleOutlinedIcon />} />
+            </Box>
           </Box>
 
           <Box
             sx={{
               display: 'grid',
-              gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.6fr) minmax(300px, 0.7fr)' },
+              gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.55fr) minmax(300px, 0.75fr)' },
               gap: 2,
               mt: 2,
             }}

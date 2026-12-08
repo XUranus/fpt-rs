@@ -1,8 +1,25 @@
+const TIMEZONE_KEY = 'fpt.pm.timezone'
+let activeTimeZone = typeof window === 'undefined' ? '' : window.localStorage.getItem(TIMEZONE_KEY) ?? ''
+
+export function getActiveTimeZone() {
+  return activeTimeZone
+}
+
+export function setActiveTimeZone(timeZone: string) {
+  activeTimeZone = timeZone
+  if (typeof window !== 'undefined') {
+    if (timeZone) window.localStorage.setItem(TIMEZONE_KEY, timeZone)
+    else window.localStorage.removeItem(TIMEZONE_KEY)
+    window.dispatchEvent(new Event('fpt-timezone-changed'))
+  }
+}
+
 export function formatUnix(unix?: number | null) {
   if (!unix) return '—'
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
     timeStyle: 'short',
+    ...(activeTimeZone ? { timeZone: activeTimeZone } : {}),
   }).format(new Date(unix * 1000))
 }
 

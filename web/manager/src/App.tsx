@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import CssBaseline from '@mui/material/CssBaseline'
 import { ThemeProvider } from '@mui/material/styles'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
@@ -11,6 +11,7 @@ import { JobsPage } from './pages/JobsPage'
 import { LoginPage } from './pages/LoginPage'
 import { ProtectionsPage } from './pages/ProtectionsPage'
 import { SchedulesPage } from './pages/SchedulesPage'
+import { SettingsPage } from './pages/SettingsPage'
 import { UsersPage } from './pages/UsersPage'
 import { buildTheme, type ColorMode } from './theme'
 import { ColorModeContext } from './theme-mode'
@@ -23,6 +24,12 @@ export default function App() {
     if (saved === 'light' || saved === 'dark') return saved
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   })
+  const [, setPreferenceRevision] = useState(0)
+  useEffect(() => {
+    const refresh = () => setPreferenceRevision((value) => value + 1)
+    window.addEventListener('fpt-timezone-changed', refresh)
+    return () => window.removeEventListener('fpt-timezone-changed', refresh)
+  }, [])
   const theme = useMemo(() => buildTheme(mode), [mode])
   const colorMode = useMemo(
     () => ({
@@ -58,6 +65,8 @@ export default function App() {
                 <Route path="/protections" element={<ProtectionsPage />} />
                 <Route path="/schedules" element={<SchedulesPage />} />
                 <Route path="/jobs" element={<JobsPage />} />
+                <Route path="/settings" element={<Navigate to="/settings/general" replace />} />
+                <Route path="/settings/:section" element={<SettingsPage />} />
                 <Route
                   path="/users"
                   element={

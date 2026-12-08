@@ -9,11 +9,11 @@ import Divider from '@mui/material/Divider'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
-import ShieldOutlinedIcon from '@mui/icons-material/ShieldOutlined'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../auth/AuthContext'
 import { errorMessage } from '../utils'
+import { BrandMark } from '../components/BrandMark'
 
 export function LoginPage() {
   const { t } = useTranslation()
@@ -64,19 +64,7 @@ export function LoginPage() {
         }}
       >
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-          <Box
-            sx={{
-              width: 44,
-              height: 44,
-              borderRadius: '14px',
-              display: 'grid',
-              placeItems: 'center',
-              bgcolor: 'rgba(94,234,212,0.16)',
-              border: '1px solid rgba(94,234,212,0.3)',
-            }}
-          >
-            <ShieldOutlinedIcon />
-          </Box>
+          <BrandMark size={48} />
           <Typography variant="h3" sx={{ fontSize: '1.1rem' }}>
             {t('appName')}
           </Typography>
@@ -115,19 +103,7 @@ export function LoginPage() {
         <Card sx={{ width: '100%', maxWidth: 430, border: 1, borderColor: 'divider' }}>
           <CardContent sx={{ p: { xs: 3, sm: 4.5 } }}>
             <Box sx={{ display: { xs: 'flex', md: 'none' }, alignItems: 'center', gap: 1.2, mb: 3 }}>
-              <Box
-                sx={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: '12px',
-                  display: 'grid',
-                  placeItems: 'center',
-                  color: '#fff',
-                  background: 'linear-gradient(135deg, #0f766e 0%, #1d4ed8 100%)',
-                }}
-              >
-                <ShieldOutlinedIcon fontSize="small" />
-              </Box>
+              <BrandMark size={40} />
               <Typography fontWeight={800}>{t('appName')}</Typography>
             </Box>
 

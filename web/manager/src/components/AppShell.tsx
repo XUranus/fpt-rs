@@ -27,14 +27,11 @@ import ManageAccountsOutlinedIcon from '@mui/icons-material/ManageAccountsOutlin
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined'
 import MenuIcon from '@mui/icons-material/Menu'
 import CloseIcon from '@mui/icons-material/Close'
-import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined'
-import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined'
 import LogoutOutlinedIcon from '@mui/icons-material/LogoutOutlined'
-import LanguageOutlinedIcon from '@mui/icons-material/LanguageOutlined'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../auth/AuthContext'
-import { useColorMode } from '../theme-mode'
+import { BrandMark } from './BrandMark'
 
 const navItems = [
   { path: '/', label: 'nav.dashboard', icon: <DashboardOutlinedIcon /> },
@@ -42,27 +39,15 @@ const navItems = [
   { path: '/protections', label: 'nav.protections', icon: <ShieldOutlinedIcon /> },
   { path: '/schedules', label: 'nav.schedules', icon: <ScheduleOutlinedIcon /> },
   { path: '/jobs', label: 'nav.jobs', icon: <HistoryOutlinedIcon /> },
+  { path: '/settings/general', label: 'nav.settings', icon: <SettingsOutlinedIcon /> },
+  { path: '/users', label: 'nav.users', icon: <ManageAccountsOutlinedIcon />, adminOnly: true },
 ]
 
 function Brand({ compact = false }: { compact?: boolean }) {
   const { t } = useTranslation()
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, minWidth: 0 }}>
-      <Box
-        sx={{
-          width: 38,
-          height: 38,
-          borderRadius: '12px',
-          display: 'grid',
-          placeItems: 'center',
-          color: '#fff',
-          flexShrink: 0,
-          background: 'linear-gradient(135deg, #0f766e 0%, #1d4ed8 100%)',
-          boxShadow: '0 8px 24px rgba(15,118,110,0.24)',
-        }}
-      >
-        <ShieldOutlinedIcon fontSize="small" />
-      </Box>
+      <BrandMark size={compact ? 36 : 42} />
       {!compact && (
         <Box sx={{ minWidth: 0 }}>
           <Typography fontWeight={800} noWrap sx={{ letterSpacing: '-0.02em', lineHeight: 1.1 }}>
@@ -78,22 +63,23 @@ function Brand({ compact = false }: { compact?: boolean }) {
 }
 
 export function AppShell() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const theme = useTheme()
   const desktop = useMediaQuery(theme.breakpoints.up('md'))
   const wide = useMediaQuery(theme.breakpoints.up('lg'))
-  const { mode, toggle } = useColorMode()
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [anchor, setAnchor] = useState<null | HTMLElement>(null)
-  const [languageAnchor, setLanguageAnchor] = useState<null | HTMLElement>(null)
-  const [settingsAnchor, setSettingsAnchor] = useState<null | HTMLElement>(null)
 
-  const visibleItems = navItems
+  const visibleItems = navItems.filter((item) => !item.adminOnly || user?.role === 'admin')
   const isSelected = (path: string) =>
-    path === '/' ? location.pathname === '/' : location.pathname.startsWith(path)
+    path === '/'
+      ? location.pathname === '/'
+      : path.startsWith('/settings')
+        ? location.pathname.startsWith('/settings')
+        : location.pathname.startsWith(path)
 
   const go = (path: string) => {
     navigate(path)
@@ -108,7 +94,7 @@ export function AppShell() {
         elevation={0}
         sx={{
           backdropFilter: 'blur(18px)',
-          bgcolor: mode === 'dark' ? 'rgba(11,18,32,0.84)' : 'rgba(255,255,255,0.82)',
+          bgcolor: theme.palette.mode === 'dark' ? 'rgba(11,18,32,0.84)' : 'rgba(255,255,255,0.82)',
           borderBottom: 1,
           borderColor: 'divider',
         }}
@@ -172,69 +158,6 @@ export function AppShell() {
           )}
 
           {!desktop && <Box sx={{ flex: 1 }} />}
-
-          <Tooltip title={t('nav.settings')}>
-            <IconButton onClick={(event) => setSettingsAnchor(event.currentTarget)}>
-              <SettingsOutlinedIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-          <Menu
-            anchorEl={settingsAnchor}
-            open={Boolean(settingsAnchor)}
-            onClose={() => setSettingsAnchor(null)}
-            transformOrigin={{ horizontal: 'right', vertical: 'top' }}
-            anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
-          >
-            {user?.role === 'admin' && (
-              <MenuItem
-                onClick={() => {
-                  setSettingsAnchor(null)
-                  go('/users')
-                }}
-              >
-                <ListItemIcon>
-                  <ManageAccountsOutlinedIcon fontSize="small" />
-                </ListItemIcon>
-                {t('nav.users')}
-              </MenuItem>
-            )}
-          </Menu>
-
-          <Tooltip title={t('common.language')}>
-            <IconButton onClick={(event) => setLanguageAnchor(event.currentTarget)}>
-              <LanguageOutlinedIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-          <Menu
-            anchorEl={languageAnchor}
-            open={Boolean(languageAnchor)}
-            onClose={() => setLanguageAnchor(null)}
-          >
-            <MenuItem
-              selected={i18n.language === 'en'}
-              onClick={() => {
-                void i18n.changeLanguage('en')
-                setLanguageAnchor(null)
-              }}
-            >
-              English
-            </MenuItem>
-            <MenuItem
-              selected={i18n.language === 'zh-CN'}
-              onClick={() => {
-                void i18n.changeLanguage('zh-CN')
-                setLanguageAnchor(null)
-              }}
-            >
-              简体中文
-            </MenuItem>
-          </Menu>
-
-          <Tooltip title={mode === 'dark' ? t('common.light') : t('common.dark')}>
-            <IconButton onClick={toggle}>
-              {mode === 'dark' ? <LightModeOutlinedIcon fontSize="small" /> : <DarkModeOutlinedIcon fontSize="small" />}
-            </IconButton>
-          </Tooltip>
 
           {desktop ? (
             <>
@@ -306,20 +229,6 @@ export function AppShell() {
               </ListItemButton>
             ))}
           </List>
-          {user?.role === 'admin' && (
-            <List>
-              <ListItemButton
-                selected={isSelected('/users')}
-                onClick={() => go('/users')}
-                sx={{ borderRadius: 2, mb: 0.5 }}
-              >
-                <ListItemIcon sx={{ minWidth: 40 }}>
-                  <SettingsOutlinedIcon />
-                </ListItemIcon>
-                <ListItemText primary={t('nav.users')} primaryTypographyProps={{ fontWeight: 700 }} />
-              </ListItemButton>
-            </List>
-          )}
           <Divider sx={{ my: 1 }} />
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 1 }}>
             <Box>

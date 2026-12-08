@@ -54,6 +54,15 @@ export type SystemInfo = {
   mode: 'standalone' | 'distributed'
   version: string
   protect_server_url: string
+  public_url: string
+  manager_host: string
+  manager_port: number
+  database_type: string
+  database_path: string
+  database_size_bytes: number
+  ui_dir: string
+  session_ttl_secs: number
+  sla_tick_secs: number
   hosts_total: number
   hosts_online: number
 }

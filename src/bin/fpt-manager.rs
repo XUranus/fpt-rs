@@ -96,6 +96,11 @@ struct AppState {
     agent_check_timeout_secs: u64,
     public_url: String,
     event_token: String,
+    pm_db_path: PathBuf,
+    listen_host: String,
+    listen_port: u16,
+    ui_dir: PathBuf,
+    sla_tick_secs: u64,
 }
 
 #[derive(Clone)]
@@ -187,6 +192,15 @@ struct SystemInfo {
     mode: &'static str,
     version: &'static str,
     protect_server_url: String,
+    public_url: String,
+    manager_host: String,
+    manager_port: u16,
+    database_type: &'static str,
+    database_path: String,
+    database_size_bytes: u64,
+    ui_dir: String,
+    session_ttl_secs: u64,
+    sla_tick_secs: u64,
     hosts_total: usize,
     hosts_online: usize,
 }
@@ -309,6 +323,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         agent_check_timeout_secs: cli.agent_check_timeout_secs.max(1),
         public_url,
         event_token,
+        pm_db_path: cli.pm_db.clone(),
+        listen_host: cli.host.clone(),
+        listen_port: cli.port,
+        ui_dir: cli.ui_dir.clone(),
+        sla_tick_secs: cli.sla_tick_secs.max(1),
     });
 
     let pm = Router::new()
@@ -699,6 +718,9 @@ async fn system_info(State(state): State<AppState>) -> ApiResult<SystemInfo> {
     } else {
         hosts.iter().any(|host| !is_loopback_url(&host.agent_url))
     };
+    let database_size_bytes = std::fs::metadata(&state.pm_db_path)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
     Ok(Json(SystemInfo {
         mode: if distributed {
             "distributed"
@@ -707,6 +729,15 @@ async fn system_info(State(state): State<AppState>) -> ApiResult<SystemInfo> {
         },
         version: env!("CARGO_PKG_VERSION"),
         protect_server_url: state.protect_server_url.clone(),
+        public_url: state.public_url.clone(),
+        manager_host: state.listen_host.clone(),
+        manager_port: state.listen_port,
+        database_type: "SQLite (rusqlite bundled)",
+        database_path: state.pm_db_path.to_string_lossy().into_owned(),
+        database_size_bytes,
+        ui_dir: state.ui_dir.to_string_lossy().into_owned(),
+        session_ttl_secs: state.session_ttl_secs,
+        sla_tick_secs: state.sla_tick_secs,
         hosts_total: hosts.len(),
         hosts_online: hosts.iter().filter(|host| host.status == "online").count(),
     }))
